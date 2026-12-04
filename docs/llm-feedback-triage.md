@@ -701,3 +701,4 @@ that cite `feedback theme N` / `L#n` point at the replaced page:
 ## Not Saengharness's, or by design
 - #16 `rev` is missing in Git Bash. #14 the cwd resets per call. #47 code_search caps at 250 (narrow
   the glob). #68 compile time.
+- cpp 2026-12-04 row #3 (sync-docs guard fires although docs were already touched in the same change): won't fix, owner 2026-12-04. The guard stays armed on code changes alone and does not check docs, because a small doc touch must not let a change skip the full docs pass and miss the important facts. A `docs_touched` exemption was built and reverted the same day.

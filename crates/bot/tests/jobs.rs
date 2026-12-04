@@ -4508,6 +4508,31 @@ async fn the_prompt_names_the_suite_gate_from_the_same_flag_the_hook_reads() {
     );
 }
 
+/// The suite gate line reads the owner text the hook judges: a gate-resumed prompt whose
+/// `Resume condition:` line says "run the tests" must not grant the suite.
+#[tokio::test]
+async fn the_suite_gate_line_ignores_the_resume_condition_of_a_gate_resumed_prompt() {
+    let r = rig(&["ok"]);
+    let repo = r.tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    r.jobs
+        .shared()
+        .sessions
+        .save_pending_repo(CID, &repo.to_string_lossy());
+    let resumed = format!(
+        "{}\nQuestion: which parser first?\nOwner answer: the json one\nResume condition: run the tests after the answer\n{}",
+        bot::gate::RESUME_HEADER,
+        bot::gate::RESUME_END
+    );
+    r.jobs.start(job(&resumed, Some(13)), 0);
+    settle(&r.jobs).await;
+    let prompt = r.prompts().pop().expect("a prompt");
+    assert!(
+        prompt.contains(bot::rule_check::suite_gate_line(false)),
+        "resume condition must not grant the suite: {prompt}"
+    );
+}
+
 /// ROADMAP §4: a feedback ask is about the harness, not the work: it leaves no experience row and
 /// queues no observer, while an owner turn in the same rig still does.
 #[tokio::test]

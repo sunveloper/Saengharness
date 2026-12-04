@@ -31,6 +31,13 @@ fn class(path: &str) -> Class {
 }
 
 #[test]
+fn githooks_is_vcs_only_at_the_root() {
+    assert_eq!(class(".githooks/pre-commit"), Class::Vcs);
+    assert_eq!(class("a/.git/config"), Class::Vcs);
+    assert_ne!(class("vendors/x/.githooks/pre-commit"), Class::Vcs);
+}
+
+#[test]
 fn every_row_of_the_class_table_classifies() {
     let s = session().to_string_lossy().into_owned();
     let table: &[(&str, Class)] = &[

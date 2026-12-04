@@ -269,6 +269,95 @@ pub fn drift_brief(session_dir: &Path, brief: &mut crate::brief::Brief) {
     }
 }
 
+/// A `review`/`re_review` brief runs in the worktree of the coder that owns `brief.work_item`
+/// (the Notebook item's owner, else the coder with the highest-`seq` record for the item). Adds
+/// the `Run every command with cwd = ..` and `Diff to review: ..` context lines and returns that
+/// worktree. `None` = not a review brief, or no owner coder with a cwd: brief unchanged.
+pub fn review_brief(
+    session_dir: &Path,
+    parent_cwd: &Path,
+    brief: &mut crate::brief::Brief,
+) -> Option<PathBuf> {
+    if brief.kind != "review" && brief.kind != "re_review" {
+        return None;
+    }
+    let item = brief.work_item.clone();
+    let agents = super::agents::agents_dir(session_dir);
+    let owned = |name: &str| {
+        let dir = agents.join(name);
+        crate::brief::read_record(&dir)
+            .filter(|r| r.role == "coder" && r.brief.work_item == item)
+            .map(|r| (r, dir))
+    };
+    let from_item = load(session_dir)
+        .items
+        .iter()
+        .find(|i| i.id == item && !i.owner_agent.is_empty())
+        .and_then(|i| owned(&i.owner_agent));
+    let found = from_item.or_else(|| {
+        std::fs::read_dir(&agents)
+            .ok()? // silent-ok: no agents dir = no coder yet
+            .filter_map(|e| e.ok()) // silent-ok: an unreadable entry is not an owner
+            .filter_map(|e| owned(&e.file_name().to_string_lossy()))
+            .max_by_key(|(r, _)| r.seq)
+    });
+    let cwd = found.as_ref().and_then(|(_, dir)| {
+        super::agents::read_meta(dir)
+            .and_then(|m| m.cwd)
+            .filter(|c| !c.is_empty())
+    });
+    let (Some((record, _)), Some(cwd)) = (found, cwd) else {
+        log(
+            Level::Info,
+            "notebook: review brief has no owner coder",
+            json!({"op": "brief", "outcome": "review_no_owner", "work_item": item, "kind": brief.kind}),
+        );
+        return None;
+    };
+    // After a revision `record.base` is the previous report_head: the item's first base is the
+    // merge-base of the parent tree and the coder worktree. Main-only repos keep the seeded snapshot.
+    let merge_base = (!crate::shell_guard::main_only())
+        .then(|| merge_base(parent_cwd, Path::new(&cwd)))
+        .flatten();
+    let (base, source) = match merge_base {
+        Some(b) => (b, "merge_base"),
+        None => (record.base.clone(), "record"),
+    };
+    log(
+        Level::Info,
+        "notebook: review brief base",
+        json!({"op": "brief", "work_item": item, "base": base, "base_source": source, "cwd": cwd}),
+    );
+    let mut add = |line: String| {
+        if !brief.context.contains(&line) {
+            brief.context.push(line);
+        }
+    };
+    add(format!("Run every command with cwd = {cwd}"));
+    if !base.is_empty() {
+        add(format!("Diff to review: `git diff {base}..HEAD`"));
+    }
+    Some(PathBuf::from(cwd))
+}
+
+/// `git merge-base <parent HEAD> HEAD` run in the coder worktree `wt`; `None` on any failure.
+fn merge_base(parent_cwd: &Path, wt: &Path) -> Option<String> {
+    let git = |dir: &Path, args: &[&str]| match crate::shell_guard::git_out(dir, args) {
+        Ok(s) if !s.is_empty() => Some(s),
+        other => {
+            let error = other.err().unwrap_or_else(|| "empty output".into());
+            log(
+                Level::Warn,
+                "notebook: review merge-base failed",
+                json!({"op": "brief", "git": args, "dir": dir.display().to_string(), "error": error, "next": "base = the coder record's base"}),
+            );
+            None
+        }
+    };
+    let parent_head = git(parent_cwd, &["rev-parse", "HEAD"])?;
+    git(wt, &["merge-base", &parent_head, "HEAD"])
+}
+
 /// The EGM persona a drift review runs with (`assets/egm/agents/codebase_details.md`).
 pub const DRIFT_PERSONA: &str = "codebase_details";
 

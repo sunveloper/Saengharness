@@ -1523,7 +1523,10 @@ steps", `FOLLOWUP_STYLE_GUIDANCE`) under the ask_user bullet: end the final answ
   multi-item block — `[This turn: full suite and builds allowed (the owner asked, or this is a
   goal loop turn); run them without asking]` or `[This turn: full suite and builds blocked (run
   only the test files you touch); …]` — the same predicate R6 uses (`suite_allowed` =
-  `allow_suite || ASKED_SUITE`), INFO `rule hook: suite gate line allowed=<bool>`;
+  `allow_suite || ASKED_SUITE`) on the same owner text the hook judges (`gate::owner_text`: a
+  gate-resumed prompt drops its header and `Resume condition:` line), INFO
+  `rule hook: suite gate line allowed=<bool>`; test
+  `jobs.rs::the_suite_gate_line_ignores_the_resume_condition_of_a_gate_resumed_prompt`;
   `rule_check::SUITE_GATE_HEADER` sits in `transcript::INJECTED_BLOCK_HEADERS`. Test
   `crates/bot/tests/jobs.rs::the_prompt_names_the_suite_gate_from_the_same_flag_the_hook_reads`;
   smoke S11.257. `claude_env::rule_hook_context` returns its path only when
