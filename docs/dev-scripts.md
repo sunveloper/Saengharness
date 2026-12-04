@@ -472,7 +472,7 @@ cargo xtask check-push     # .githooks/pre-push, git's push lines on stdin
   Pass: `check-push ok`.
 - Exit 0 pass, 1 rule failure, 2 option given / unparsable push line / git failure.
 - Gotcha: the hooks run only where `core.hooksPath` = `.githooks` ([git-hooks](#git-hooks)).
-- GitHub side (owner, 2026-12-04; the repo is public): two rulesets on the default branch, read with `gh api repos/sunveloper/Saengharness/rulesets`. They die with the repo: the one recreated on 2026-12-04 has none yet (`TODO.md` PB.2). A private repo needs a paid GitHub plan for them.
+- GitHub side (owner, 2026-12-04; the repo is public): two rulesets on the default branch, read with `gh api repos/sunveloper/Saengharness/rulesets`. They die with the repo: create them again after a recreate (done 2026-12-04 for the current one). A private repo needs a paid GitHub plan for them.
   - `main: no force push, no deletion`: no bypass, the owner included. A force push to `main` on the owner's order needs this ruleset disabled first and enabled again after.
   - `main: pull request with 1 approval (admin may push)`: a new push to the PR drops the approval. Repository admins bypass it, so `cargo xtask merge` still pushes `main` directly.
   - Create: save each object below to a file, `gh api -X POST repos/sunveloper/Saengharness/rulesets --input <file>`; check with `gh api repos/sunveloper/Saengharness/rules/branches/main --jq '.[].type'` (`deletion`, `non_fast_forward`, `pull_request`). `actor_id` 5 = the repository admin role.

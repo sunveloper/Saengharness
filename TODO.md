@@ -7,7 +7,7 @@ result with measured numbers; a fully ticked section moves verbatim to `docs/don
 
 ## Open work — public repo and leftovers of the clean-up (2026-12-04)
 - [x] PB.1 one-commit history for the recreated repo, so no personal data of the old commits is published. Done 2026-12-04: new `.git`, same tree as before, noreply address only. Steps: [agent-lessons](docs/agent-lessons.md#first-commit-of-a-fresh-history-into-an-empty-remote-2026-12-04).
-- [ ] PB.2 create the two rulesets on the new repo: [check-branch, GitHub side](docs/dev-scripts.md#check-branch) — verify: `gh api repos/sunveloper/Saengharness/rules/branches/main --jq '.[].type'` prints `deletion`, `non_fast_forward`, `pull_request`.
+- [x] PB.2 two rulesets on the new repo: [check-branch, GitHub side](docs/dev-scripts.md#check-branch). Done 2026-12-04 with the documented commands; `rules/branches/main` prints `deletion`, `non_fast_forward`, `pull_request` (1 approval).
 - [ ] PB.3 stale smoke `smoke_git_hooks::pre_commit_rejects_a_test_without_a_smoke` (confirmed): expects the hook to reject a test with no staged smoke; `check-smoke` left the hook chain 2026-11-27. Call `cargo xtask check-smoke` by hand in the smoke, or delete those legs — verify: that smoke.
 - [ ] PB.4 stale smoke `smoke_git_hooks::the_hook_skips_the_coverage_gate_and_the_manual_check_still_gates` (confirmed): asserts `gate ok: 10 check(s)`, `CHECKS` in `xtask/src/gate.rs` has 8 — verify: that smoke.
 - [ ] PB.5 stale smoke `smoke_git_hooks::the_worktree_task_adds_the_branch_and_copies_the_dev_config` (confirmed by reading): the task copies only what `.worktreeinclude` lists and the temp checkout has no such file. Write one holding `.dev/config.toml` — verify: that smoke.
