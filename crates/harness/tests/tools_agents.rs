@@ -2124,3 +2124,94 @@ fn brief_keys_are_schema_properties_and_nested_brief_is_an_alias() {
         assert!(t.aliases().contains(&"brief"));
     }
 }
+
+/// A coder `coder-1` owns W1 in worktree `wt` (base `abc1234`); returns the review brief of W1.
+fn review_setup(c: &ToolCtx, wt: &str) -> harness::brief::Brief {
+    use harness::brief;
+    let s = &c.session_dir;
+    let d = agents::agents_dir(s).join("coder-1");
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(
+        d.join("agent.json"),
+        json!({"description": "d", "model": "m1", "agent": "coder", "cwd": wt}).to_string(),
+    )
+    .unwrap();
+    let mut owned = brief::parse(
+        &json!({"work_item": "W1", "kind": "new", "goal": "Add x."}),
+        "coder",
+    )
+    .unwrap();
+    owned.work_item = "W1".into();
+    brief::write_record(
+        &d,
+        &brief::BriefRecord {
+            brief: owned,
+            role: "coder".into(),
+            base: "abc1234".into(),
+            seq: 1,
+            ..brief::BriefRecord::default()
+        },
+    );
+    brief::parse(
+        &json!({"work_item": "W1", "kind": "review", "goal": "Review W1."}),
+        "reviewer",
+    )
+    .unwrap()
+}
+
+#[test]
+fn review_brief_without_cwd_gets_the_coders_worktree_and_diff() {
+    let tmp = tempfile::tempdir().unwrap();
+    let c = ctx(tmp.path());
+    let mut b = review_setup(&c, "/wt/w1");
+    let got = agents::review_cwd(
+        &c.session_dir,
+        &c.cwd,
+        "orchestrator",
+        true,
+        None,
+        Some(&mut b),
+    );
+    assert_eq!(got, Ok(Some("/wt/w1".to_string())));
+    assert!(
+        b.context
+            .contains(&"Run every command with cwd = /wt/w1".to_string()),
+        "{:?}",
+        b.context
+    );
+    assert!(
+        b.context
+            .contains(&"Diff to review: `git diff abc1234..HEAD`".to_string()),
+        "{:?}",
+        b.context
+    );
+}
+
+#[test]
+fn review_brief_with_another_cwd_is_refused_naming_the_right_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let c = ctx(tmp.path());
+    let mut b = review_setup(&c, "/wt/w1");
+    let err = agents::review_cwd(
+        &c.session_dir,
+        &c.cwd,
+        "orchestrator",
+        true,
+        Some("/wt/other"),
+        Some(&mut b),
+    )
+    .unwrap_err();
+    assert!(err.contains("/wt/w1"), "{err}");
+    // A non-review brief is left alone.
+    let mut other = b.clone();
+    other.kind = "new".into();
+    let got = agents::review_cwd(
+        &c.session_dir,
+        &c.cwd,
+        "orchestrator",
+        true,
+        Some("/wt/other"),
+        Some(&mut other),
+    );
+    assert_eq!(got, Ok(None));
+}
