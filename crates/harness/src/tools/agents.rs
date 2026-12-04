@@ -415,7 +415,44 @@ fn agent_dir(session_dir: &Path, name: &str) -> PathBuf {
     agents_dir(session_dir).join(name)
 }
 
-fn read_meta(dir: &Path) -> Option<Meta> {
+/// The cwd a read-only review brief of the orchestrator runs in: the owner coder's worktree
+/// (context lines added to `brief`). `Err` = the caller named another cwd. `Ok(None)` = no change.
+pub fn review_cwd(
+    session_dir: &Path,
+    parent_cwd: &Path,
+    parent: &str,
+    read_only: bool,
+    cwd_arg: Option<&str>,
+    brief: Option<&mut crate::brief::Brief>,
+) -> Result<Option<String>, String> {
+    let Some(brief) = brief else { return Ok(None) };
+    if !read_only || crate::roles::Role::of(parent) != Some(crate::roles::Role::Orchestrator) {
+        return Ok(None);
+    }
+    let Some(owner) = super::notebook::review_brief(session_dir, parent_cwd, brief) else {
+        return Ok(None);
+    };
+    let owner_s = owner.to_string_lossy().into_owned();
+    let Some(given) = cwd_arg else {
+        return Ok(Some(owner_s));
+    };
+    let norm = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let given_full = super::paths::resolve(parent_cwd, given).full;
+    if given != worktree::NEW_CWD && norm(&given_full) == norm(&owner) {
+        return Ok(Some(owner_s));
+    }
+    log(
+        Level::Warn,
+        "agent: brief refused",
+        json!({"op": "brief", "reason": "review_cwd_mismatch", "cwd": given, "owner_cwd": owner_s, "work_item": brief.work_item, "next": "not started"}),
+    );
+    Err(format!(
+        "A {} brief for {} runs in the worktree of its coder: pass cwd = {owner_s} (or omit cwd), not `{given}`.",
+        brief.kind, brief.work_item
+    ))
+}
+
+pub(super) fn read_meta(dir: &Path) -> Option<Meta> {
     let text = std::fs::read_to_string(dir.join(META_FILE)).ok()?; // silent-ok: no meta = not an agent folder
     serde_json::from_str(&text).ok() // silent-ok: a hand-edited meta is skipped, the session stays
 }
@@ -1630,6 +1667,21 @@ impl Tool for AgentTool {
                 Ok(b) => b,
                 Err(refused) => return Ok(refused),
             };
+            // A read-only review brief runs in its coder's worktree (design: review cwd).
+            let mut brief = brief;
+            let mut args = args;
+            match review_cwd(
+                &ctx.session_dir,
+                &ctx.cwd,
+                &parent_agent,
+                args.read_only,
+                args.cwd.as_deref(),
+                brief.as_mut(),
+            ) {
+                Ok(Some(owner)) => args.cwd = Some(owner),
+                Ok(None) => {}
+                Err(why) => return Ok(error_message(why)),
+            }
             // The worktree guard (owner 2026-11-16): a child of a repo turn edits only in its
             // own worktree on its own branch, or reads only. Decided before any folder exists.
             // main-only repo (design main-only-repos D4): the new worktree is seeded with this

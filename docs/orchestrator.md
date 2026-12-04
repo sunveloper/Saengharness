@@ -255,6 +255,8 @@ role can still write any file through `run_terminal_command` (documented ceiling
   agent_state → vcs → path rules → extension → shebang (`#!`, extensionless file only) →
   gitignored = `generated` → `unknown`. The gitignore check is last on purpose: a gitignored
   `src/` stays `source`, so a `.gitignore` line never unlocks a write.
+- A `.githooks` segment is `vcs` only as the first root-relative segment (the repo's hooks dir); a
+  nested `vendors/x/.githooks` takes its normal class.
 - Normalized: `\` → `/`, `.`/`..` folded lexically against the root, case folded on Windows only
   (`cfg!(windows)`); file names and extensions always fold. A path outside the root keeps the
   name/extension rules (and `.git` anywhere) but no root-anchored rule (`docs/`, `scripts/`, ...).
@@ -1522,6 +1524,17 @@ branch flow of [Merge and handover](#merge-and-handover) unchanged.
   `cargo test -p common --test all process_git`; `cargo test -p bot --test all orchestrator_phase`.
 
 ## Brief and report
+- Review brief cwd: an orchestrator `agent` call with `read_only` and a brief `kind` `review` or
+  `re_review` runs in the worktree of the coder that owns `brief.work_item` (Notebook item
+  `owner_agent`, else the coder record of that item with the highest `seq`; its `agent.json`
+  `cwd`): `agents::review_cwd` -> `notebook::review_brief` sets the child's cwd when none is
+  given and adds `Run every command with cwd = <wt>` and ``Diff to review: `git diff <base>..HEAD` ``
+  (`<base>` = `git merge-base <parent HEAD> HEAD` run in the coder worktree, i.e. the item's first
+  base; fallback and main-only repos: the coder's `BriefRecord.base`; INFO `op=brief
+  base_source=merge_base|record`) to the brief context, skipping lines already present. A `cwd` that is not that
+  worktree is refused naming the right path (WARN `op=brief reason=review_cwd_mismatch`). No owner
+  coder with a cwd: brief unchanged, INFO `op=brief outcome=review_no_owner`. Drift briefs are separate
+  (`notebook::drift_brief`).
 - Result digest (triage item 21, [design](designs/orchestrator-result-digest.md)): for an
   orchestrator parent, a role child's `task_output` / foreground `agent` result with a parseable
   `SAENGHARNESS_REPORT` line is `brief::result_digest` (status, acceptance, defects, `Blocked:`

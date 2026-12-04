@@ -1807,8 +1807,11 @@ impl Jobs {
         // about a project's suite. Stripped from the transcript like every block.
         let prompt = match sessions.load_pending_repo(cid) {
             Some(_) => {
-                let allowed =
-                    common::rule_hook::suite_allowed(&job.prompt, job.kind.allows_suite());
+                // Same owner text the hook judges (`gate::owner_text`), not the raw resume block.
+                let allowed = common::rule_hook::suite_allowed(
+                    &crate::gate::owner_text(&job.prompt),
+                    job.kind.allows_suite(),
+                );
                 tracing::info!(job = %id, channel = cid, allowed, "rule hook: suite gate line");
                 format!("{prompt}\n\n{}", rule_check::suite_gate_line(allowed))
             }
