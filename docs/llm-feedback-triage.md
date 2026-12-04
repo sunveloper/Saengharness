@@ -666,6 +666,23 @@ that cite `feedback theme N` / `L#n` point at the replaced page:
   rewritten docs gets those files restored by the guard, dropping the orchestrator's uncommitted
   doc edits (2026-12-03). Commit own doc edits before starting a read-only child.
 
+### 31. saengclaw-agent + cpp 2026-12-04 rows (build .123356) — DONE 2026-12-04 (main `7b68537`)
+- saengclaw #1 #6 (fixed, code): a read-only `review`/`re_review` brief of the orchestrator gets the
+  owner coder's worktree as cwd plus `Run every command with cwd = ..` and ``Diff to review: `git
+  diff <merge-base>..HEAD` `` (`notebook::review_brief`, `agents::review_cwd`); a wrong cwd is
+  refused (`review_cwd_mismatch`). Tests `harness/tools_agents::*review_brief*`.
+- saengclaw #3 (fixed, code): `.githooks` is `vcs` only as the first root-relative segment
+  (`policy/class.rs`); a vendored `.githooks` takes its normal class. Test
+  `common/policy::githooks_is_vcs_only_at_the_root`.
+- cpp #2 (fixed, code): the suite gate line judged the raw prompt, the R6 hook
+  `gate::owner_text`; both read `owner_text` now. Test
+  `bot/jobs::the_suite_gate_line_ignores_the_resume_condition_of_a_gate_resumed_prompt`. Not
+  confirmed from logs: the cpp thread ran under another bot whose log dir was empty.
+- cpp #3: won't fix (see "Not Saengharness's, or by design").
+- Not fixed, by design: saengclaw #2 (elided output: the marker names the stash path), #4
+  (one-off model JSON fault), #5 (a brief cannot grant `vcs` writes); cpp #1 (`read_files` honours
+  per-entry offset/limit; suspected malformed args from the model, unconfirmed).
+
 ## Owner call
 - Item 29 #2/#4: an owner-approved one-off source write by the orchestrator (an approval-card key
   for `write_file`/`str_replace` on one path). Today code goes to a coder only; open-shell D3 kept it.

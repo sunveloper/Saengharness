@@ -994,3 +994,11 @@ this page is only for what bites every task. Append; correct a fact only with "(
 - Fix: `install.ps1` ignores a saved config file that is gone and goes on ([install](dev-scripts.md#install) step 0); only a `-Config` passed by hand still fails. Smoke S10.38. With an older `install.ps1`: press `2` (start over).
 - Same change: the install no longer deletes `target\`, which made every install a cold build.
 - Lesson: an absolute path kept in a state file is a hint. Check that it still exists before using it, and say what was ignored.
+
+## Rewriting commit authors: `rebase --exec` fails `check-branch` (2026-12-04)
+
+- Symptom: `git push` of a work branch refused with `GH007: Your push would publish a private email address`. Then `git rebase --rebase-merges origin/main --exec "git commit --amend --no-edit --reset-author"` stopped at the first commit: `check-branch: detached HEAD; commit on a YYYY-MM-DD-HHMMSS branch`.
+- Root cause (confirmed): the clone had no repo-local `user.email` or `core.hooksPath`, so the commits took the global address and `check-author` never ran. During a rebase HEAD is detached, and the pre-commit gate (`check-branch`, `xtask/src/check_branch.rs`) refuses every commit made there, the `--exec` amend included.
+- Fix: `git config user.email <owner noreply>` and `git config core.hooksPath .githooks` ([git-hooks](dev-scripts.md#git-hooks)), `git rebase --abort`. Then make a fresh branch from `origin/main` in its own worktree and, for each commit to keep, run `git cherry-pick <sha>` and `git commit --amend --no-edit --reset-author` while on that branch. The gate runs on each commit. Drop merge commits and any commit/revert pair. Check that `git diff --stat <old branch> HEAD` is empty and that `git log --format='%ae %ce' origin/main..HEAD` shows only the noreply address.
+- Gotcha: the gate may refuse a commit that only makes sense together with the next one. Squash that pair.
+- Lesson: set `user.email` and `core.hooksPath` before the first commit in every new clone. Never rewrite authors with a rebase on this repo.
