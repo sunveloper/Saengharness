@@ -176,10 +176,17 @@ impl Class {
             None => Vec::new(),
         };
         let dirs = &segments[..segments.len().saturating_sub(1)];
+        // `.githooks` is the repo's own hooks dir only as the first root-relative segment; a nested
+        // one (a vendored repo's) is a normal path. `.git` is Vcs anywhere.
         let any_vcs =
             |s: &str| s.eq_ignore_ascii_case(".git") || s.eq_ignore_ascii_case(".githooks");
         let vcs = match &rel {
-            Some(_) => segments.iter().any(|s| any_vcs(s)),
+            Some(_) => {
+                segments.iter().any(|s| s.eq_ignore_ascii_case(".git"))
+                    || segments
+                        .first()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(".githooks"))
+            }
             None => full.split('/').any(any_vcs),
         };
         if vcs {
