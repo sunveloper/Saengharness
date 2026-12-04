@@ -1,0 +1,108 @@
+Found 84 matches
+src/server/alpha.rs:
+  Line 10:     let result = dispatch_request(&ctx, req_1).await?;
+  Line 17:     let result = dispatch_request(&ctx, req_2).await?;
+  Line 24:     let result = dispatch_request(&ctx, req_3).await?;
+  Line 31:     let result = dispatch_request(&ctx, req_4).await?;
+  Line 38:     let result = dispatch_request(&ctx, req_5).await?;
+  Line 45:     let result = dispatch_request(&ctx, req_6).await?;
+  Line 52:     let result = dispatch_request(&ctx, req_7).await?;
+
+src/server/beta.rs:
+  Line 10:     let result = dispatch_request(&ctx, req_8).await?;
+  Line 17:     let result = dispatch_request(&ctx, req_9).await?;
+  Line 24:     let result = dispatch_request(&ctx, req_10).await?;
+  Line 31:     let result = dispatch_request(&ctx, req_11).await?;
+  Line 38:     let result = dispatch_request(&ctx, req_12).await?;
+  Line 45:     let result = dispatch_request(&ctx, req_13).await?;
+  Line 52:     let result = dispatch_request(&ctx, req_14).await?;
+
+src/server/gamma.rs:
+  Line 10:     let result = dispatch_request(&ctx, req_15).await?;
+  Line 17:     let result = dispatch_request(&ctx, req_16).await?;
+  Line 24:     let result = dispatch_request(&ctx, req_17).await?;
+  Line 31:     let result = dispatch_request(&ctx, req_18).await?;
+  Line 38:     let result = dispatch_request(&ctx, req_19).await?;
+  Line 45:     let result = dispatch_request(&ctx, req_20).await?;
+  Line 52:     let result = dispatch_request(&ctx, req_21).await?;
+
+src/client/alpha.rs:
+  Line 10:     let result = dispatch_request(&ctx, req_22).await?;
+  Line 17:     let result = dispatch_request(&ctx, req_23).await?;
+  Line 24:     let result = dispatch_request(&ctx, req_24).await?;
+  Line 31:     let result = dispatch_request(&ctx, req_25).await?;
+  Line 38:     let result = dispatch_request(&ctx, req_26).await?;
+  Line 45:     let result = dispatch_request(&ctx, req_27).await?;
+  Line 52:     let result = dispatch_request(&ctx, req_28).await?;
+
+src/client/beta.rs:
+  Line 10:     let result = dispatch_request(&ctx, req_29).await?;
+  Line 17:     let result = dispatch_request(&ctx, req_30).await?;
+  Line 24:     let result = dispatch_request(&ctx, req_31).await?;
+  Line 31:     let result = dispatch_request(&ctx, req_32).await?;
+  Line 38:     let result = dispatch_request(&ctx, req_33).await?;
+  Line 45:     let result = dispatch_request(&ctx, req_34).await?;
+  Line 52:     let result = dispatch_request(&ctx, req_35).await?;
+
+src/client/gamma.rs:
+  Line 10:     let result = dispatch_request(&ctx, req_36).await?;
+  Line 17:     let result = dispatch_request(&ctx, req_37).await?;
+  Line 24:     let result = dispatch_request(&ctx, req_38).await?;
+  Line 31:     let result = dispatch_request(&ctx, req_39).await?;
+  Line 38:     // error: route table not initialised
+  Line 45:     let result = dispatch_request(&ctx, req_41).await?;
+  Line 52:     let result = dispatch_request(&ctx, req_42).await?;
+
+src/util/alpha.rs:
+  Line 10:     let result = dispatch_request(&ctx, req_43).await?;
+  Line 17:     let result = dispatch_request(&ctx, req_44).await?;
+  Line 24:     let result = dispatch_request(&ctx, req_45).await?;
+  Line 31:     let result = dispatch_request(&ctx, req_46).await?;
+  Line 38:     let result = dispatch_request(&ctx, req_47).await?;
+  Line 45:     let result = dispatch_request(&ctx, req_48).await?;
+  Line 52:     let result = dispatch_request(&ctx, req_49).await?;
+
+src/util/beta.rs:
+  Line 10:     let result = dispatch_request(&ctx, req_50).await?;
+  Line 17:     let result = dispatch_request(&ctx, req_51).await?;
+  Line 24:     let result = dispatch_request(&ctx, req_52).await?;
+  Line 31:     let result = dispatch_request(&ctx, req_53).await?;
+  Line 38:     let result = dispatch_request(&ctx, req_54).await?;
+  Line 45:         return Err(anyhow!("fatal: retry budget exhausted"));
+  Line 52:     let result = dispatch_request(&ctx, req_56).await?;
+
+src/util/gamma.rs:
+  Line 10:     let result = dispatch_request(&ctx, req_57).await?;
+  Line 17:     let result = dispatch_request(&ctx, req_58).await?;
+  Line 24:     let result = dispatch_request(&ctx, req_59).await?;
+  Line 31:     let result = dispatch_request(&ctx, req_60).await?;
+  Line 38:     let result = dispatch_request(&ctx, req_61).await?;
+  Line 45:     let result = dispatch_request(&ctx, req_62).await?;
+  Line 52:     let result = dispatch_request(&ctx, req_63).await?;
+
+src/store/alpha.rs:
+  Line 10:     let result = dispatch_request(&ctx, req_64).await?;
+  Line 17:     let result = dispatch_request(&ctx, req_65).await?;
+  Line 24:     let result = dispatch_request(&ctx, req_66).await?;
+  Line 31:     let result = dispatch_request(&ctx, req_67).await?;
+  Line 38:     let result = dispatch_request(&ctx, req_68).await?;
+  Line 45:     let result = dispatch_request(&ctx, req_69).await?;
+  Line 52:     let result = dispatch_request(&ctx, req_70).await?;
+
+src/store/beta.rs:
+  Line 10:     let result = dispatch_request(&ctx, req_71).await?;
+  Line 17:     let result = dispatch_request(&ctx, req_72).await?;
+  Line 24:     let result = dispatch_request(&ctx, req_73).await?;
+  Line 31:     let result = dispatch_request(&ctx, req_74).await?;
+  Line 38:     let result = dispatch_request(&ctx, req_75).await?;
+  Line 45:     let result = dispatch_request(&ctx, req_76).await?;
+  Line 52:     let result = dispatch_request(&ctx, req_77).await?;
+
+src/store/gamma.rs:
+  Line 10:     let result = dispatch_request(&ctx, req_78).await?;
+  Line 17:     let result = dispatch_request(&ctx, req_79).await?;
+  Line 24:     let result = dispatch_request(&ctx, req_80).await?;
+  Line 31:     let result = dispatch_request(&ctx, req_81).await?;
+  Line 38:     let result = dispatch_request(&ctx, req_82).await?;
+  Line 45:     // error: tail needle
+  Line 52:     let result = dispatch_request(&ctx, req_84).await?;

@@ -1,0 +1,36 @@
+# agy-api — retired record
+
+**Retired 2026-12-02: Gemini/agy can no longer be used at all.** This page records what the
+feature was and where each piece went; nothing here describes live behaviour.
+
+## What it was
+
+`bot::agy_api` served `POST /agy/v1/chat/completions` (streaming and one-shot) and
+`GET /agy/v1/models` on the memory-API socket (`SAENGHARNESS_LOUNGE_PORT`, [memory-api](memory-api.md)).
+It rebuilt the exact envelope a real `agy` (Antigravity CLI) turn sends — consumer OAuth client,
+pinned CLI User-Agent, protobuf-JSON bootstrap metadata, tier-suffixed wire model — against
+Google's Cloud Code endpoints, spending the CLI's own OAuth token
+(`~/.gemini/antigravity-cli/antigravity-oauth-token`, else its Credential Manager entry
+`gemini:antigravity`). A harness profile reached it as a plain OpenAI provider through
+`[provider_agy] base_url = "http://127.0.0.1:<port>/agy/v1"`. Based on OmniRoute `1ac00b05`
+(`open-sse/executors/antigravity.ts` and its siblings).
+
+The owner accepted the risk that Google's terms expect Antigravity traffic from the IDE/CLI, so
+sending this identity from another client could get the account suspended.
+
+## What replaced it
+
+- `crates/bot/src/agy_api/` is deleted; the two `/agy/v1/*` routes are in no router, no
+  `web_docs::ROUTES` row and no `docs/openapi.yaml` path, and `docs/web-routes.md` lists neither.
+- `[saengharness] agy_code_api` is gone from `config.example.toml`; an older `config.toml` may still
+  hold the line, and repair leaves it alone. [config](config.md#agy-settings-botagyagysettingsfrom_settings).
+- `[provider_agy]` and the four `[profile_agy*]` blocks left `config.example.toml`.
+  `dashboard::provider_options` and `profile_panel::provider_shown` hide the provider even when an
+  older `config.toml` still holds it.
+- The `agy` backend left `backend_taxonomy::BACKENDS` and `dispatch::BACKENDS`; a turn on it
+  refuses with `Gemini (agy) is disabled` (`crates/bot/src/backends/agy_turn.rs`), and the
+  Gemini sub-agent tool (`gemini_subagent`, `bot::mcp_subagent`) refuses the same way and is no
+  longer registered or written into a claude `--mcp-config`.
+- The retained, unreachable code is `crates/bot/src/agy/`, `crates/bot/src/agy.rs`,
+  `crates/bot/src/backends/agy_turn.rs` and `crates/bot/src/mcp_subagent.rs`; their own unit
+  tests still cover it ([agy](agy.md)).

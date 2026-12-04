@@ -1,0 +1,7 @@
+Resolving deltas: 100% (212/212), done.
+Downloading demo-sdk-4.2.0.tar.gz
+  0%[                    ]       0 B/s<CR>  5%[=>                  ]  1.2 MB/s<CR> 12%[==>                 ]  2.4 MB/s<CR> 25%[=====>              ]  3.1 MB/s<CR> 38%[=======>            ]  3.3 MB/s<CR> 51%[==========>         ]  3.4 MB/s<CR> 64%[============>       ]  3.5 MB/s<CR> 77%[===============>    ]  3.6 MB/s<CR> 90%[==================> ]  3.6 MB/s<CR>100%[===================>]  3.7 MB/s
+Download complete.
+Extracting archive...
+ [1/4] unpack lib<CR> [2/4] unpack bin<CR> [3/4] unpack share<CR> [4/4] unpack docs
+Done.

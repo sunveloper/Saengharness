@@ -1,0 +1,371 @@
+//! Curated memory, owner side (M4.11). Doc: `docs/curated-memory.md` ("Owner side").
+//!
+//! `!memory` lists both stores, resolves staged writes and flips the runtime write-approval
+//! switch; the pending card shows ✅/❌ per record (`saengharness:memory:{ok|no}:<id>`). The turn
+//! hooks wrap every backend run: failed marker writes come back once, every Nth owner turn gets
+//! the review nudge, and `SAENGHARNESS_MEMORY` lines are applied and stripped from the reply. All
+//! logic lives in `memory::curated`; this module only renders and wires it. Every method is
+//! blocking (SQLite): async callers go through `spawn_blocking`.
+
+use std::path::Path;
+use std::sync::MutexGuard;
+
+use common::store::{Db, StoreError};
+use memory::curated::{
+    CuratedSettings, MemoryTurns, ObservationRows, PENDING_CARD_MAX, PendingRecord, Store, Target,
+    usage_line,
+};
+use rusqlite::Connection;
+use twilight_model::channel::message::component::{ActionRow, Button, ButtonStyle};
+use twilight_model::channel::message::embed::EmbedFooter;
+use twilight_model::channel::message::{Component, Embed, EmojiReactionType};
+
+use crate::cards::PREFIX;
+use crate::kill_job::is_error_result;
+use crate::out::Message;
+use crate::t;
+
+/// Router kind: `saengharness:memory:{ok|no}:<pending id>`.
+pub const KIND: &str = "memory";
+pub const COMMAND: &str = "!memory";
+pub fn usage() -> &'static str {
+    t!(
+        th: "ใช้: `!memory` · `!memory pending` · `!memory approve <id|all>` · `!memory reject <id|all>` · `!memory approval on|off`",
+        en: "Usage: `!memory` · `!memory pending` · `!memory approve <id|all>` · `!memory reject <id|all>` · `!memory approval on|off`"
+    )
+}
+pub fn none_pending() -> &'static str {
+    t!(th: "ไม่มี memory รออนุมัติ", en: "No memory awaiting approval")
+}
+const GOLD: u32 = 0xF1C40F;
+const DARK_GREY: u32 = 0x607D8B;
+/// Discord: 5 buttons per row.
+const ROW_BUTTONS: usize = 5;
+
+/// What `!memory <args>` answers.
+pub enum Reply {
+    Text(String),
+    /// `!memory pending`: the card, posted as a normal message.
+    Card(Message),
+}
+
+/// A card button's result: `error` (a `❌` line) goes to the channel, `card` replaces the card.
+pub struct CardClick {
+    pub error: Option<String>,
+    pub card: Message,
+}
+
+/// The owner-side memory state: one DB handle and the per-channel turn state.
+pub struct MemoryUi {
+    conn: Db,
+    /// The DB path, for the harness `memory` tool's own connection.
+    db: std::path::PathBuf,
+    settings: CuratedSettings,
+    turns: MemoryTurns,
+}
+
+/// The memory project key of a thread's bound folder (`goal_repo_key`); `None` = no repo bound.
+pub fn project_of(repo_path: Option<&str>) -> Option<String> {
+    let path = repo_path.filter(|p| !p.trim().is_empty())?;
+    let key = common::repo_identity::global().resolve(path).repo_key;
+    (!key.is_empty()).then_some(key)
+}
+
+impl MemoryUi {
+    /// Opens `db` (`Paths::db`) with the memory crate's migrations.
+    pub fn open(db: &Path, settings: CuratedSettings) -> Result<Self, StoreError> {
+        let conn = common::store::open(db, &[memory::MIGRATIONS])?;
+        Ok(Self {
+            conn: Db::new(conn),
+            db: db.to_path_buf(),
+            settings,
+            turns: MemoryTurns::new(settings.write_approval),
+        })
+    }
+
+    fn with_store<T>(&self, project: Option<&str>, f: impl FnOnce(&mut Store) -> T) -> T {
+        let mut conn: MutexGuard<Connection> = self.conn.conn();
+        let mut store = Store::new(&mut conn, &ObservationRows, project, &self.settings);
+        f(&mut store)
+    }
+
+    /// The runtime write-approval switch (the one resolver every renderer reads).
+    pub fn approval(&self) -> bool {
+        self.turns.approval()
+    }
+
+    /// The env of the harness `memory` tool for a thread whose project key is `project`: the
+    /// DB, the project (`""` = no repo), the resolved approval switch, the limits.
+    pub fn harness_env(&self, project: Option<&str>) -> Vec<(String, String)> {
+        crate::memory_tool::harness_env(&self.db, project, &self.settings, self.approval())
+    }
+
+    /// The system-prompt memory block for a thread (`Store::session_block`); for the M4.10
+    /// prompt injection.
+    pub fn session_block(&self, project: Option<&str>) -> String {
+        self.with_store(project, |s| s.session_block())
+    }
+
+    // ── turn hooks ─────────────────────────────────────────────────────────
+
+    /// Before a run: the channel's failed marker writes (once), then the review nudge on every
+    /// `nudge_interval`-th owner message turn (`owner_turn` false = a card turn; harness
+    /// backends are skipped: the harness nudges itself via
+    /// `bot::memory_tool::review_nudge`, docs/harness.md#memory-tool). Returns `(prompt, review turn)`.
+    pub fn before_turn(
+        &self,
+        prompt: &str,
+        channel: u64,
+        owner_turn: bool,
+        backend: &str,
+    ) -> (String, bool) {
+        let prompt = self.turns.inject_feedback(prompt, channel);
+        if !owner_turn || crate::harness::backend_profile(backend).is_some() {
+            return (prompt, false);
+        }
+        self.turns
+            .review_nudge(&prompt, channel, self.settings.nudge_interval)
+    }
+
+    /// After a run: applies and strips the `SAENGHARNESS_MEMORY` lines of a non-error reply and
+    /// appends the owner notices.
+    pub fn after_turn(
+        &self,
+        result: &str,
+        channel: u64,
+        project: Option<&str>,
+        review_turn: bool,
+    ) -> String {
+        if is_error_result(result) {
+            return result.to_owned();
+        }
+        let (clean, notices) = self.with_store(project, |store| {
+            self.turns
+                .apply_markers(result, channel, store, review_turn)
+        });
+        if notices.is_empty() {
+            clean
+        } else {
+            format!("{clean}\n\n{}", notices.join("\n"))
+        }
+    }
+
+    // ── !memory ────────────────────────────────────────────────────────────
+
+    /// `!memory <args>` for a thread whose project key is `project`.
+    pub fn command(&self, project: Option<&str>, args: &str) -> Reply {
+        let parts: Vec<&str> = args.split_whitespace().collect();
+        let sub = parts
+            .first()
+            .map_or("list".to_owned(), |s| s.to_lowercase());
+        match (sub.as_str(), parts.len()) {
+            ("list", 0 | 1) => Reply::Text(self.list_text(project)),
+            ("pending", 1) => Reply::Card(self.card()),
+            (verb @ ("approve" | "reject"), 2) => {
+                Reply::Text(self.resolve(parts[1], verb == "approve").join("\n"))
+            }
+            ("approval", 2) if matches!(parts[1].to_lowercase().as_str(), "on" | "off") => {
+                self.turns.set_approval(parts[1].eq_ignore_ascii_case("on"));
+                Reply::Text(
+                    if self.approval() {
+                        t!(
+                            th: "🔒 memory write ทุกครั้งต้องรออนุมัติ (จนกว่าจะ restart)",
+                            en: "🔒 every memory write needs approval (until restart)"
+                        )
+                    } else {
+                        t!(
+                            th: "🔓 memory write เขียนทันที ยกเว้น replace/remove ในรอบ review (จนกว่าจะ restart)",
+                            en: "🔓 memory writes land at once, except replace/remove in a review round (until restart)"
+                        )
+                    }
+                    .to_owned(),
+                )
+            }
+            _ => Reply::Text(usage().to_owned()),
+        }
+    }
+
+    /// Both stores, user first: off, unbound, or the usage head plus numbered entries.
+    pub fn list_text(&self, project: Option<&str>) -> String {
+        self.with_store(project, |store| {
+            [Target::User, Target::Memory]
+                .map(|target| {
+                    let name = target.store_name();
+                    let (enabled, limit) = match target {
+                        Target::User => (self.settings.user_enabled, self.settings.user_limit),
+                        Target::Memory => {
+                            (self.settings.memory_enabled, self.settings.memory_limit)
+                        }
+                    };
+                    if !enabled {
+                        return t!(
+                            th: format!("**{name}** — ปิดอยู่"),
+                            en: format!("**{name}** — off")
+                        );
+                    }
+                    if target == Target::Memory && project.is_none() {
+                        return t!(
+                            th: format!("**{name}** — เธรดนี้ยังไม่ได้ผูก repo"),
+                            en: format!("**{name}** — this thread is not bound to a repo")
+                        );
+                    }
+                    let entries = store.entries(target);
+                    let head = format!("**{name}** ({})", usage_line(&entries, limit));
+                    if entries.is_empty() {
+                        return format!("{head}\n{}", t!(th: "(ว่าง)", en: "(empty)"));
+                    }
+                    let lines: Vec<String> = entries
+                        .iter()
+                        .enumerate()
+                        .map(|(i, e)| format!("{}. {e}", i + 1))
+                        .collect();
+                    format!("{head}\n{}", lines.join("\n"))
+                })
+                .join("\n\n")
+        })
+    }
+
+    /// Approves or rejects one record or `all`; one `✅`/`❌` line each. Approve applies in the
+    /// repo the record was staged for, so no thread project is needed.
+    fn resolve(&self, id: &str, approve: bool) -> Vec<String> {
+        let lines = self.with_store(None, |store| {
+            let ids: Vec<String> = if id == "all" {
+                store.list_pending().into_iter().map(|r| r.id).collect()
+            } else {
+                vec![id.to_owned()]
+            };
+            ids.iter()
+                .map(|pid| {
+                    let error = if approve {
+                        let outcome = store.approve(pid);
+                        (!outcome.success).then(|| outcome.error.unwrap_or_default()) // silent-ok: failed approve without error text shows an empty reason, Option
+                    } else {
+                        (!store.reject(pid)).then(|| format!("No pending memory write '{pid}'."))
+                    };
+                    match error {
+                        None => format!("✅ `{pid}`"),
+                        Some(error) => format!("❌ `{pid}`: {error}"),
+                    }
+                })
+                .collect::<Vec<_>>()
+        });
+        tracing::info!(
+            count = lines.len(),
+            outcome = if approve { "approve" } else { "reject" },
+            "memory: pending resolved"
+        );
+        if lines.is_empty() {
+            vec![none_pending().to_owned()]
+        } else {
+            lines
+        }
+    }
+
+    // ── the pending card ───────────────────────────────────────────────────
+
+    /// The pending card over every staged record, as of now.
+    pub fn card(&self) -> Message {
+        let records = self.with_store(None, |store| store.list_pending());
+        Message {
+            embeds: vec![pending_embed(&records)],
+            components: pending_buttons(&records),
+            ..Message::default()
+        }
+    }
+
+    /// A card button; `None` = not a memory card id.
+    pub fn click(&self, custom_id: &str) -> Option<CardClick> {
+        let rest = custom_id.strip_prefix(PREFIX)?.strip_prefix(KIND)?;
+        let (action, id) = rest.strip_prefix(':')?.split_once(':')?;
+        let approve = match action {
+            "ok" => true,
+            "no" => false,
+            _ => return None,
+        };
+        let line = self.resolve(id, approve).swap_remove(0);
+        Some(CardClick {
+            error: line.starts_with('❌').then_some(line),
+            card: self.card(),
+        })
+    }
+}
+
+/// The card's embed: the first [`PENDING_CARD_MAX`] records, then an overflow line.
+pub fn pending_embed(records: &[PendingRecord]) -> Embed {
+    let mut lines: Vec<String> = records
+        .iter()
+        .take(PENDING_CARD_MAX)
+        .map(|r| format!("`{}` {}", r.id, r.summary))
+        .collect();
+    if records.len() > PENDING_CARD_MAX {
+        let more = records.len() - PENDING_CARD_MAX;
+        lines.push(t!(
+            th: format!("…อีก {more} รายการ — `{COMMAND} approve all` / `reject all`"),
+            en: format!("…{more} more — `{COMMAND} approve all` / `reject all`")
+        ));
+    }
+    let description = if lines.is_empty() {
+        none_pending().to_owned()
+    } else {
+        lines.join("\n")
+    };
+    Embed {
+        author: None,
+        color: Some(if records.is_empty() { DARK_GREY } else { GOLD }),
+        description: Some(description),
+        fields: Vec::new(),
+        footer: Some(EmbedFooter {
+            icon_url: None,
+            proxy_icon_url: None,
+            text: t!(th: "✅ เขียนจริง · ❌ ทิ้ง", en: "✅ Write it · ❌ Discard").to_owned(),
+        }),
+        image: None,
+        kind: "rich".to_owned(),
+        provider: None,
+        thumbnail: None,
+        timestamp: None,
+        title: Some(t!(
+            th: format!("💾 Memory รออนุมัติ ({})", records.len()),
+            en: format!("💾 Memory awaiting approval ({})", records.len())
+        )),
+        url: None,
+        video: None,
+    }
+}
+
+/// ✅ then ❌ per shown record, labelled with its id, five per row.
+pub fn pending_buttons(records: &[PendingRecord]) -> Vec<Component> {
+    let buttons: Vec<Component> = records
+        .iter()
+        .take(PENDING_CARD_MAX)
+        .flat_map(|r| {
+            [
+                ("ok", "✅", ButtonStyle::Success),
+                ("no", "❌", ButtonStyle::Danger),
+            ]
+            .map(|(action, emoji, style)| {
+                Component::Button(Button {
+                    id: None,
+                    custom_id: Some(format!("{PREFIX}{KIND}:{action}:{}", r.id)),
+                    disabled: false,
+                    emoji: Some(EmojiReactionType::Unicode {
+                        name: emoji.to_owned(),
+                    }),
+                    label: Some(r.id.clone()),
+                    style,
+                    url: None,
+                    sku_id: None,
+                })
+            })
+        })
+        .collect();
+    buttons
+        .chunks(ROW_BUTTONS)
+        .map(|row| {
+            Component::ActionRow(ActionRow {
+                id: None,
+                components: row.to_vec(),
+            })
+        })
+        .collect()
+}

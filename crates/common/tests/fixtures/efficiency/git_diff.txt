@@ -1,0 +1,127 @@
+diff --git a/crates/harness/src/events.rs b/crates/harness/src/events.rs
+index ecd1df3a..733d1954 100644
+--- a/crates/harness/src/events.rs
++++ b/crates/harness/src/events.rs
+--- a/crates/harness/src/events.rs
++++ b/crates/harness/src/events.rs
+@@ -114,10 +114,14 @@ pub enum Event {
+         tool: String,
+         paths: Vec<String>,
+         classes: Vec<String>,
+-        /// Enforcement layer (2 = pre-call file guard).
++        /// Enforcement layer (2 = pre-call file guard; 3-5 = shell guard, M3).
+         layer: u8,
+         /// Lines in `<session dir>/orchestrator/violations.jsonl`, this one included.
+         strike: u32,
++        /// The denied change was undone (layers 4-5); `false` = nothing was written.
++        restored: bool,
++        /// The restore failed: the thread needs the owner (no auto-resume).
++        quarantined: bool,
+     },
+ }
+ 
+diff --git a/crates/harness/src/policy_guard.rs b/crates/harness/src/policy_guard.rs
+index 2df01446..9bfcf47c 100644
+--- a/crates/harness/src/policy_guard.rs
++++ b/crates/harness/src/policy_guard.rs
+--- a/crates/harness/src/policy_guard.rs
++++ b/crates/harness/src/policy_guard.rs
+@@ -44,6 +44,8 @@ pub struct Refusal {
+     pub layer: u8,
+     /// The denied change was undone (layers 4-5); `false` = nothing was written.
+     pub restored: bool,
++    /// The restore failed (verify or file lock): the thread needs the owner.
++    pub quarantined: bool,
+ }
+ 
+ /// The `policy_violation` event of a refusal (`classes` = its ids, `strike` = its line).
+@@ -55,6 +57,8 @@ pub fn event(refusal: &Refusal, classes: Vec<String>, strike: u32) -> crate::eve
+         classes,
+         layer: refusal.layer,
+         strike,
++        restored: refusal.restored,
++        quarantined: refusal.quarantined,
+     }
+ }
+ 
+@@ -175,6 +179,7 @@ pub fn judge(
+                     reason,
+                     layer: LAYER,
+                     restored: false,
++                    quarantined: false,
+                 });
+             }
+         }
+@@ -315,6 +320,7 @@ pub fn record(
+         "paths": refusal.paths,
+         "classes": refusal.classes.iter().map(|c| c.id()).collect::<Vec<_>>(),
+         "restored": refusal.restored,
++        "quarantined": refusal.quarantined,
+         "strike": strike,
+     });
+     let file = violations_file(session_dir);
+diff --git a/crates/harness/tests/policy_guard.rs b/crates/harness/tests/policy_guard.rs
+index 5b1425e5..1e499782 100644
+--- a/crates/harness/tests/policy_guard.rs
++++ b/crates/harness/tests/policy_guard.rs
+--- a/crates/harness/tests/policy_guard.rs
++++ b/crates/harness/tests/policy_guard.rs
+@@ -202,7 +202,8 @@ async fn an_orchestrator_source_edit_stops_the_turn_and_writes_nothing() {
+     assert_eq!(
+         events[0],
+         json!({"type": "policy_violation", "role": "orchestrator", "tool": "str_replace",
+-               "paths": ["src/lib.rs"], "classes": ["source"], "layer": 2, "strike": 1})
++               "paths": ["src/lib.rs"], "classes": ["source"], "layer": 2, "strike": 1,
++               "restored": false, "quarantined": false})
+     );
+     // A second violation in the same session is strike 2.
+     let (base, _) = serve(vec![calls_reply(&[(
+diff --git a/docs/harness.md b/docs/harness.md
+index e12164ad..523521f6 100644
+--- a/docs/harness.md
++++ b/docs/harness.md
+--- a/docs/harness.md
++++ b/docs/harness.md
+@@ -1516,8 +1516,8 @@ posts a card (`DeleteButton::Always`) to the dashboard channel. Pure module; the
+ messageHistoryLength}`, `text{text}`, `error{message,source?}`, `tool_call{toolCallId,toolName,
+ input}`, `tool_result{toolCallId,toolName,output}`, `finish{agentId,totalCost}`,
+ `ask_user{id,questions[{question,options?}]}`, `reasoning_chunk{agentId,chunk}`,
+-`policy_violation{role,tool,paths,classes,layer,strike}` (2026-11-25, a role's refused file
+-write, [guard engine](orchestrator.md#guard-engine); human mode `[policy] <role>: <tool> on
++`policy_violation{role,tool,paths,classes,layer,strike,restored,quarantined}` (2026-11-25, a role's refused file
++write; `restored`/`quarantined` scaffold for M3/M4, [guard engine](orchestrator.md#guard-engine); human mode `[policy] <role>: <tool> on
+ <paths> refused`),
+ `usage{agentId,input,output,cacheHit,cacheWrite?,tokPerS?}` (2026-10-27: run-cumulative token
+ snapshot after every finished call and at most every 5 s mid-stream; `input` includes `cacheHit`
+diff --git a/docs/orchestrator.md b/docs/orchestrator.md
+index abddb6ce..dbc58561 100644
+--- a/docs/orchestrator.md
++++ b/docs/orchestrator.md
+--- a/docs/orchestrator.md
++++ b/docs/orchestrator.md
+@@ -305,7 +305,8 @@ role can still write any file through `run_terminal_command` (documented ceiling
+ 
+ ### Seams
+ - Scaffold 2026-11-25 (before O.M3 ∥ O.M4 ∥ O.M5). `policy_guard::Refusal` carries `layer`
+-  (2 = this module) and `restored`; `policy_guard::event` builds `policy_violation`; the violation line, log and event read both. `policy_guard::warning(
++  (2 = this module), `restored` and `quarantined`; `policy_guard::event` builds `policy_violation`
++  (now also `restored`, `quarantined`: the bot's M4 flow reads them, M3 sets them); the violation line, log and event read both. `policy_guard::warning(
+   refusal, strike, session_dir)`: `Detected by`/`State` from `shell_guard::{detected_by,
+   state_line}`, `of n` from `policy_guard::strikes_before_owner()`, `Do instead` from
+   `tools::notebook::do_instead`. The refusal tool result's guard tag = `shell_guard::guard_id`.
+diff --git a/tests/smoke_orchestrator_guard.rs b/tests/smoke_orchestrator_guard.rs
+index 8052bac0..d3f7babe 100644
+--- a/tests/smoke_orchestrator_guard.rs
++++ b/tests/smoke_orchestrator_guard.rs
+--- a/tests/smoke_orchestrator_guard.rs
++++ b/tests/smoke_orchestrator_guard.rs
+@@ -115,7 +115,8 @@ fn an_orchestrator_source_edit_exits_5_and_a_docs_write_lands() {
+     assert_eq!(
+         event,
+         json!({"type": "policy_violation", "role": "orchestrator", "tool": "str_replace",
+-               "paths": ["src/lib.rs"], "classes": ["source"], "layer": 2, "strike": 1})
++               "paths": ["src/lib.rs"], "classes": ["source"], "layer": 2, "strike": 1,
++               "restored": false, "quarantined": false})
+     );
+     let lines = std::fs::read_to_string(sessions.join("orchestrator/violations.jsonl")).unwrap();
+     assert_eq!(lines.lines().count(), 1, "{lines}");

@@ -1,0 +1,78 @@
+[
+  [
+    {
+      "type": 1,
+      "components": [
+        {
+          "type": 2,
+          "custom_id": "saengharness:main_dashboard:help",
+          "emoji": {
+            "name": "📖"
+          },
+          "label": "วิธีใช้",
+          "style": 2
+        },
+        {
+          "type": 2,
+          "custom_id": "saengharness:main_dashboard:refresh",
+          "emoji": {
+            "name": "🔄"
+          },
+          "label": "รีเฟรช",
+          "style": 2
+        },
+        {
+          "type": 2,
+          "custom_id": "saengharness:main_dashboard:restart",
+          "emoji": {
+            "name": "🔁"
+          },
+          "label": "Restart",
+          "style": 4
+        },
+        {
+          "type": 2,
+          "custom_id": "saengharness:main_dashboard:lang",
+          "emoji": {
+            "name": "🌐"
+          },
+          "label": "English",
+          "style": 2
+        }
+      ]
+    }
+  ],
+  [
+    {
+      "type": 1,
+      "components": [
+        {
+          "type": 3,
+          "options": [
+            {
+              "default": false,
+              "emoji": {
+                "name": "⚒️"
+              },
+              "label": "Anvil (Recommend)",
+              "value": "anvil"
+            },
+            {
+              "default": true,
+              "emoji": {
+                "name": "🧠"
+              },
+              "label": "Claude",
+              "value": "claude"
+            }
+          ],
+          "custom_id": "saengharness:main_dashboard:backend",
+          "disabled": false,
+          "max_values": 1,
+          "min_values": 1,
+          "placeholder": "🤖 Backend เธรดใหม่ (ปัจจุบัน: Claude)"
+        }
+      ]
+    }
+  ]
+]

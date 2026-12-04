@@ -1,0 +1,110 @@
+# Memory store and search (M4.2)
+
+Observation memory: what the observer (M4.3) records per session, and the search the MCP server /
+context injection read. SQLite store and search modelled on the memory worker.
+
+## Files
+- `crates/memory/src/store.rs`: `SCHEMA`, row types, CRUD, caps, session id, path rule.
+- `crates/memory/src/store/privacy.rs`: `strip_tags`.
+- `crates/memory/src/search.rs`: segmentation, search paths, filters, ICU version stamp.
+- Tests: `crates/memory/tests/store_search.rs` (`cargo test -p memory --test all store_search::`).
+
+## Schema
+- One migration step `store::SCHEMA` (crate `memory`); `memory::MIGRATIONS` (defined in `store.rs`, re-exported from `lib.rs` so `lib.rs` stays declarations only for the coverage gate) lists every step.
+- Tables: `sessions` (content/memory session id UNIQUE), `observations` (UNIQUE
+  `(memory_session_id, content_hash)`), `summaries`, `user_prompts`, `tool_uses` (`tool_use_id`
+  UNIQUE, `observation_id` FK SET NULL), `obs_files` (`observation_id` FK CASCADE, `kind`
+  `read`|`modified`, normalized `path`), `memory_meta` (key/value).
+- Step 6 `store::TOOL_USES_OBSERVATION_INDEX` (owner 2026-11-02): index `tool_uses_observation`
+  on `tool_uses (observation_id)`. With `foreign_keys=ON` each observation delete checks its
+  `SET NULL` children; without the index that is a full `tool_uses` scan per row (`!clear` of the
+  biggest repo: 97 s on a snapshot, 4.9 s with it). Test
+  `migrations::the_tool_uses_observation_lookup_uses_an_index`; smoke S11.113.
+- List columns (`facts`, `concepts`, `files_*`) are JSON arrays of strings.
+- Epochs are ms (`created_at_epoch`); `created_at` = RFC 3339 UTC with ms.
+- Three external-content FTS5 indexes per searchable table, synced by triggers:
+  - `<t>_fts`: unicode61 (`categories 'L* N* Co M*'`) on the raw text columns. Latin path.
+  - `<t>_fts_tri`: trigram on the same columns. Hybrid path (substring, >= 3 chars).
+  - `<t>_fts_word`: unicode61 on `seg` = `word_shadow` of the text columns (Thai/CJK split
+    into ICU dictionary words). Hybrid path.
+- Gotcha: `seg` is computed in Rust. No store function changes stored text; an UPDATE of a text
+  column must set `seg` in the same statement (`search::observation_shadow`), else the word index
+  answers from the old text. Raw DELETE is safe.
+
+## Public API (store)
+- `memory_session_id(channel, project)`: `saengharness-{channel}-{sha1(normcase(project) ASCII-lowercased)[:12]}`;
+  channel non-alphanumeric runs become `-`, trimmed, empty = `unknown`. normcase = Windows only.
+- `normalize_path`: `\` to `/`, collapse `//`, drop trailing `/`.
+- `create_session` (idempotent, first prompt wins), `get_session`.
+- `insert_observation -> Option<i64>`: None = empty title after cleaning (skipped). Duplicate
+  (same session, `sha256(sid\0title\0narrative)[:16]`) returns the existing id.
+- `insert_summary`, `insert_user_prompt`, `insert_tool_use` (idempotent on `tool_use_id`).
+- `*_in` twins (`create_session_in`, `insert_observation_in` -> `Option<(id, fresh)>`,
+  `insert_summary_in`, `insert_user_prompt_in`, `insert_tool_use_in`): same SQL inside the
+  caller's transaction, no log; `log_observation` logs after commit. Used by `memory::queue`.
+- `get_observations` / `get_summaries(ids, Order)`: `Relevance` = input order.
+- Rows around an anchor: `SqliteBackend::timeline` (`crates/memory/src/lookup.rs`).
+
+## Cleaning, privacy, caps
+- Every stored text: `strip_tags`, trim, `common::redact`, cap. Empty optional field = NULL.
+- `strip_tags` removes balanced blocks of `private`, `memory-context`, `*-mem-context`,
+  `system-reminder`, `system_instruction`, `system-instruction`, `persisted-output` (ASCII case-insensitive).
+  Unclosed opener stays; `>` / close tags inside a quoted attribute do not end the opener; nested
+  blocks merge; `<private-note>` is not stripped.
+- Caps (chars): `FIELD_MAX_CHARS` 8000 (observation, summary, tool input/response),
+  `PROMPT_MAX_CHARS` 4000 (user prompt, session prompt), `MESSAGE_MAX_CHARS` 12000 (exported for
+  the observer; nothing here stores it).
+
+## Search
+- `search_observations` / `search_summaries` / `search_user_prompts(conn, query, &SearchOptions)`.
+- `SearchOptions { filters, order: Order, limit (default 50), offset }`.
+- `Filters`: `project` (NOCASE), `types` (observations only), `date_start`/`date_end` (ms,
+  inclusive), `concepts` (any; observations only), `files` (any; substring of `files_read` or
+  `files_modified`/`files_edited`).
+- Empty query: filter-only rows, newest first (`DateAsc` flips); no filter = `[]` + WARN.
+- Query holding a Thai/Lao/Myanmar/Khmer/kana/CJK/Bopomofo/Hangul char (hybrid path):
+  - >= 3 chars: word list (`_fts_word`, `segment_query` terms ANDed; None when a Thai/CJK token
+    holds punctuation) and trigram list (`trigram_terms` ANDed), each `LIMIT min(limit+offset, 500)`
+    by bm25, fused: `Relevance` = RRF `1/(60+rank+1)` summed, ties by id; date orders = merge + sort.
+  - Fused empty, or < 3 chars: substring LIKE.
+- Other queries (Latin path): `_fts` with every word token quoted and ANDed; no match: substring
+  LIKE (Latin glued to ideographs); still none and >= 3 word tokens: same tokens ORed (bm25).
+  An empty page past the last match stays empty (no fallback).
+- Substring LIKE: terms = Thai/CJK runs and non-space runs, deduped, max `MAX_SUBSTRING_TERMS`
+  (500, SQLite expression depth); every term in some column; `\ % _` escaped.
+- User prompts: whole query as one LIKE on `prompt_text`; project and date filters only.
+
+## ICU segmentation
+- `icu_segmenter` dictionary segmenter (`compiled_data`), same model family as the worker's Node ICU.
+- `ICU_SEGMENTER_VERSION` must equal the `Cargo.lock` version (test enforces). Stored in
+  `memory_meta.icu_segmenter`.
+- `ensure_segmenter_version(&mut conn) -> usize`: call once after open. Stamp equal = 0. Else
+  recompute `seg` for every row, UPDATE the changed ones (triggers resync `_fts_word`), stamp,
+  return the count. Bumping `icu_segmenter`: update the const in the same change.
+
+## Deviations from the worker
+- No FK from observations to sessions; no legacy `text` column; no `merged_into_project` /
+  platform-source filters.
+- Tool payloads capped at 8000 chars (no 64 KB marker).
+- Word index synced by SQL triggers on a Rust-computed `seg` column, not a lazy catch-up.
+- Timeline probes apply the project filter.
+- Strip also covers any `*-mem-context` tag.
+
+## Log lines
+Prefixes `memory-store: ` and `memory-search: `. Convention: [logging](logging.md).
+- INFO `memory-store: session ready` (session, project, id).
+- INFO `memory-store: observation stored` (session, project, id, kind) / `observation duplicate, kept existing` (session, id).
+- WARN `memory-store: observation skipped, empty title` (session).
+- INFO `memory-store: observation narrative updated` (id); WARN `narrative update skipped, no such observation` (id).
+- INFO `memory-store: summary stored` (session, project, id).
+- DEBUG `memory-store: prompt stored` (session, id) / `tool use stored` (session, tool, id).
+- WARN `memory-store: timeline anchor not found` (anchor_id).
+- INFO `memory-search: hybrid path` (table, word, trigram, fused) / `substring path` (table, rows) /
+  `fts path` (table, rows) / `any-term path` (table, rows).
+- WARN `memory-search: empty query and no filter, nothing to match` (table).
+- INFO `memory-search: segmenter version stamped` (from, to, rows).
+- `memory-store: list column invalid` WARN — `error`, `reason` (treated as empty).
+- `memory-store: bad timestamp` WARN — `epoch_ms`, `reason`.
+- `memory: index id not numeric` WARN — `id`, `error` (lookup).
+- `memory-search: kind not serializable` WARN — `error`.
+- `memory-search: reindex list invalid` WARN — `error`, `reason`.

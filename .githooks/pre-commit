@@ -1,0 +1,21 @@
+#!/bin/sh
+# git-guard pending marker (docs/git-guard.md): --no-verify skips THIS hook (git bypasses
+# only pre-commit and commit-msg), so its presence is what tells the post-commit stamp that
+# the checks really ran for the commit it is about to log. First line, before the checks:
+# the marker only proves pre-commit started; the checks below still gate the commit.
+touch "$(git rev-parse --git-common-dir)/git-guard-pending"
+PATH="$HOME/.cargo/bin:$PATH"
+# Git exports GIT_* to hooks: GIT_DIR/GIT_INDEX_FILE/GIT_WORK_TREE (a test that creates its own
+# repo in a temp dir inherits them and writes into THIS repo - on 2026-10-28 a gate run committed
+# fixture `init`/`seed` commits onto the work branch, set core.bare = true and user.email = t@t
+# here and left a stray worktree) and GIT_AUTHOR_*/GIT_COMMITTER_* (a test's `git commit -c
+# user.email=...` then records the OWNER as author, so rule_check::r4/r5 find nothing and fail).
+# Scrub every GIT_* var; git re-discovers this worktree from the hook's cwd.
+for v in $(env | sed -n 's/^\(GIT_[A-Za-z_0-9]*\)=.*/\1/p'); do unset "$v"; done
+# One process for the whole chain (docs/dev-scripts.md#gate): it prints `start`/`ok`/`failed` lines
+# with each check's timestamp and milliseconds, then one total, so a slow commit names the check
+# that is slow instead of guessing. Same exit codes as the old chain. Owner 2026-11-21: the chain
+# no longer holds check-tests-pass (328-333 s of a commit against 12 s for the other eleven),
+# so run
+# `cargo xtask check-tests-pass` (or `cargo xtask gate --only check-tests-pass`) before a merge.
+cargo xtask gate

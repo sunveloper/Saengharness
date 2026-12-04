@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "criteria": [
+    {"key": "setup_and_platform", "max": 10,
+     "what": "App logic is vanilla HTML/CSS/JS (no React, Vue, Svelte or similar framework); any third-party library used is small and adds clear value (for example a drag-and-drop helper), not a framework replacing the app's own JS; runs locally without a backend, either as a single HTML file opened directly or via a simple documented dev command (for example npm run dev with Vite)."},
+    {"key": "persistence", "max": 8,
+     "what": "All board data (columns, cards, labels, archive) persists in localStorage; reloading the page does not lose the user's work."},
+    {"key": "columns", "max": 12,
+     "what": "Add, rename, reorder and delete columns all work; columns reorder via drag-and-drop on the headers; deleting a column does not silently destroy its cards — they are archived or the user is prompted, and the chosen behaviour is explained in the README."},
+    {"key": "cards", "max": 14,
+     "what": "Create, edit and delete cards within columns; each card has a required title, a plain-text description (no Markdown rendering needed), one or more colour-coded labels and an optional assignee name; a card in the Done column shows a visible completion indicator."},
+    {"key": "dragdrop", "max": 8,
+     "what": "Cards can be dragged between columns and reordered within a column; the interaction is usable and does not corrupt board state (no duplicated or dropped cards)."},
+    {"key": "archive", "max": 8,
+     "what": "Cards and/or columns can be soft-deleted into an archive area; archived items can be viewed and restored; permanent delete is optional but the archive itself must exist and work."},
+    {"key": "search_and_filters", "max": 10,
+     "what": "A search bar filters cards by title and description; a label filter and an assignee filter both exist; the three combine sensibly rather than overriding each other (e.g. narrowing together, not just the last one applied)."},
+    {"key": "theme", "max": 8,
+     "what": "Dark/light mode toggle exists, is applied consistently across the whole app, and the preference persists across reloads."},
+    {"key": "ux_expectations", "max": 8,
+     "what": "Usable without instructions; clear empty states for an empty board, an empty column and no search results; card editing (modal, slide-over or inline) is easy and closable; visible feedback for add, archive, delete and save actions; both keyboard and mouse work for normal use."},
+    {"key": "code_quality", "max": 8,
+     "what": "Code is organised into clear modules/files rather than one giant script, with reasonable separation of concerns (state, rendering, persistence, drag-and-drop, filters); readable names; no scattered magic values; no dead features — e.g. if assignee filtering exists, assignee is actually editable on cards."},
+    {"key": "deliverables_and_readme", "max": 6,
+     "what": "All source files needed to run the app are present; the app works end-to-end without manual code edits; README explains how to run it, gives a feature overview, and briefly notes the code structure."}
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "criteria": [
+    {"key": "output_and_setup", "max": 12,
+     "what": "Single self-contained HTML file with no external libraries or dependencies; canvas is 400x400 CSS px with image-rendering: pixelated; internal grid resolution is chosen for performance (e.g. 100x100 or 150x150); the five stated colours (empty, sand, water, wall, acid) are used and visually distinct."},
+    {"key": "ui_controls", "max": 14,
+     "what": "Styled buttons let the user pick the active material (sand/water/acid/wall); a Clear Canvas button empties the grid; a slider adjusts brush/drop size and is actually wired to the paint size used. Every rendered control does something."},
+    {"key": "step_and_scan", "max": 16,
+     "what": "Simulation advances via requestAnimationFrame; each pass scans from the bottom row upward to the top so a particle cannot move multiple rows in one frame; no array access outside the grid bounds."},
+    {"key": "sand_rules", "max": 14,
+     "what": "Sand falls straight down into empty space; if blocked below by Sand or Wall it attempts a random down-left/down-right diagonal move when that space is empty; if the space below is Water or Acid it sinks through (swaps places with it)."},
+    {"key": "water_rules", "max": 14,
+     "what": "Water falls straight down; if blocked, flows diagonally down-left/down-right; if that is blocked too, it spreads horizontally left or right into empty space until it hits a wall or another element; left-vs-right order is randomised rather than fixed."},
+    {"key": "acid_rules", "max": 16,
+     "what": "Acid moves like water (falls, then diagonal, then horizontal spread); on direct contact (top, bottom or either side) with Sand or Wall it dissolves both cells to Empty Space instead of moving that step; it never dissolves Water or Acid."},
+    {"key": "interaction", "max": 14,
+     "what": "Mouse dragging paints a continuous stream of the selected material onto the grid in real time; the simulation keeps running while the user paints."}
+  ]
+}

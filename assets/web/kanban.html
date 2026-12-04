@@ -1,0 +1,708 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Saengharness Kanban</title>
+<link href="https://fonts.googleapis.com/css2?family=Itim&display=swap" rel="stylesheet">
+<!-- Layout spec: docs/kanban.md#page. Clean-room: written from screenshots only, no third-party code. -->
+<style>
+:root{--bg:#fbfbfa;--side:#f5f5f4;--colbg:#f1f1ef;--card:#fff;--line:#e7e7e4;--text:#1f2328;--muted:#6b7280;--accent:#3b82f6;--hover:rgba(0,0,0,.05);--active:rgba(0,0,0,.07);--chip:rgba(0,0,0,.06);--red:#e5484d;--orange:#f76b15;--green:#30a46c;--violet:#8e4ec6;--blue:#3b82f6;--grey:#9ca3af;--shade:rgba(0,0,0,.25);--mono:ui-monospace,"Cascadia Mono",Consolas,monospace}
+[data-theme=dark]{--bg:#0b0b0c;--side:#000;--colbg:#141416;--card:#1c1c1f;--line:#2a2a2e;--text:#ececec;--muted:#8b8b93;--accent:#4f8cff;--hover:rgba(255,255,255,.05);--active:rgba(255,255,255,.08);--chip:rgba(255,255,255,.08);--shade:rgba(0,0,0,.6)}
+*{box-sizing:border-box}
+body{margin:0;height:100vh;display:flex;background:var(--bg);color:var(--text);font:15px/1.5 'Itim', system-ui, sans-serif;overflow:hidden}
+input,select,textarea,button{font:inherit;color:inherit}
+button{cursor:pointer;background:none;border:0;border-radius:8px;padding:6px 10px}
+button:hover{background:var(--hover)}
+button.primary{background:var(--accent);color:#fff}
+button.primary:hover{filter:brightness(1.08)}
+button.danger{color:var(--red)}
+button:disabled{opacity:.45;cursor:default}
+.icon{width:32px;height:32px;padding:0;display:inline-grid;place-items:center;color:var(--muted)}
+.icon svg,.navrow svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.grow{flex:1}
+.small{font-size:13px;color:var(--muted)}
+.mono{font-family:var(--mono)}
+[hidden]{display:none!important}
+a{color:var(--accent)}
+
+/* Sidebar */
+#side{width:260px;flex:0 0 260px;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:14px 10px}
+#brand{display:flex;align-items:center;gap:6px;padding:0 6px 14px}
+#brand h1{font-size:17px;margin:0;flex:1;white-space:nowrap}
+.navrow{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:7px 10px;color:var(--text)}
+.navrow .n{margin-left:auto;font-size:13px;color:var(--muted)}
+.navrow.active{background:var(--active)}
+#side h2{font-size:14px;font-weight:normal;color:var(--muted);margin:18px 10px 6px}
+#boards{overflow:auto;flex:1}
+#sideFoot{display:flex;align-items:center;gap:6px;padding:8px 6px 0}
+
+/* Main board */
+#main{flex:1;min-width:0;display:flex;flex-direction:column}
+#head{display:flex;align-items:center;gap:12px;padding:18px 24px 12px;flex-wrap:wrap}
+#head h2{font-size:20px;margin:0}
+.chip{display:inline-flex;align-items:center;gap:5px;background:var(--chip);border-radius:999px;padding:1px 10px;font-size:13px;color:var(--muted);white-space:nowrap}
+#search{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:5px 10px;width:240px}
+#cols{flex:1;display:flex;gap:12px;padding:6px 24px 24px;overflow-x:auto;align-items:stretch}
+.col{flex:0 0 300px;background:var(--colbg);border-radius:14px;padding:10px;display:flex;flex-direction:column;outline:2px solid transparent;min-height:0}
+.col.over{outline-color:var(--accent)}
+.col h3{display:flex;align-items:center;gap:8px;margin:2px 4px 10px;font-size:15px}
+.col h3 .cnt{color:var(--muted);font-weight:normal}
+.col h3 button{margin-left:auto;width:22px;height:22px}
+.col .list{overflow-y:auto;display:flex;flex-direction:column;gap:8px;min-height:40px}
+.dot{width:12px;height:12px;border-radius:50%;border:2px solid currentColor;flex:0 0 12px}
+.dot.fill{background:currentColor;box-shadow:inset 0 0 0 2px var(--colbg)}
+.st-Backlog,.st-To-Do{color:var(--grey)}
+.st-In-Progress{color:var(--blue)}.st-Review{color:var(--violet)}.st-Done{color:var(--green)}.st-Rework{color:var(--orange)}.st-Blocked{color:var(--red)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;cursor:grab}
+.card:hover{border-color:var(--muted)}
+.card.locked{cursor:default}
+.card .top{display:flex;gap:8px;align-items:baseline}
+.card .title{flex:1;font-weight:500}
+.card .id{font-size:13px;color:var(--muted);font-family:var(--mono)}
+.card .desc{color:var(--muted);font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card .chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.card .chips:empty{display:none}
+.pr0{background:color-mix(in srgb,var(--red) 15%,transparent)!important;color:var(--red)!important}
+.pr1{background:color-mix(in srgb,var(--orange) 15%,transparent)!important;color:var(--orange)!important}
+.pr3{color:var(--grey)!important}
+.cs-Uncommitted{color:var(--red)!important}.cs-Committed{color:var(--orange)!important}.cs-Pushed{color:var(--green)!important}
+.cd{font-size:13px;color:var(--orange);margin-top:6px}
+.card button[data-start]{margin-top:4px;padding:2px 8px;font-size:13px;background:var(--chip)}
+
+/* Detail panel */
+#panel{position:fixed;top:0;right:0;bottom:0;width:min(560px,100vw);background:var(--bg);border-left:1px solid var(--line);box-shadow:-12px 0 32px var(--shade);display:flex;flex-direction:column;z-index:20}
+#panel form{display:flex;flex-direction:column;height:100%}
+#pBody{flex:1;overflow-y:auto;padding:18px 26px}
+#pTop{display:flex;align-items:center;gap:8px}
+#pTitle{width:100%;border:0;background:none;font-size:22px;font-weight:600;padding:6px 0;margin:8px 0 10px;outline:none}
+.props{display:grid;grid-template-columns:140px 1fr;gap:4px 10px;align-items:center}
+.props>label{color:var(--muted)}
+.props input,.props select,.sect textarea{width:100%;border:1px solid transparent;background:none;border-radius:8px;padding:4px 8px}
+.props input:hover,.props select:hover,.sect textarea:hover{background:var(--hover)}
+.props input:focus,.props select:focus,.sect textarea:focus{border-color:var(--line);background:var(--card);outline:none}
+.props select{appearance:auto}
+select.pill{width:auto;justify-self:start;background:var(--chip);border-radius:999px;padding:3px 12px}
+.sect{margin-top:20px}
+.sect h4{margin:0 0 6px;font-size:14px;color:var(--muted)}
+.sect textarea{resize:none;min-height:60px;overflow:hidden;line-height:1.55}
+.ev{margin:12px 0}
+.ev .who{font-weight:600}
+.ev .when{color:var(--muted);font-size:13px}
+#pFoot{display:flex;gap:8px;padding:12px 26px;border-top:1px solid var(--line);background:var(--bg)}
+
+/* Dialogs, tips, toast */
+dialog{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:14px;width:min(640px,94vw);padding:20px;overflow:visible;box-shadow:0 20px 50px var(--shade)}
+dialog::backdrop{background:rgba(0,0,0,.4)}
+dialog h3{margin:0 0 10px}
+dialog input,dialog select,dialog textarea{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:5px 9px;width:100%}
+.grid{display:grid;grid-template-columns:170px 1fr;gap:8px 12px;align-items:center}
+.grid label{color:var(--muted)}
+.pick{display:flex;gap:6px}.pick input{flex:1}
+.row{display:flex;gap:8px;align-items:center;margin-top:14px}
+.tip{color:var(--muted);margin-left:4px;cursor:help;font-size:12px}
+.req{color:var(--red)}
+.hastip{position:relative}
+.hastip:hover::after{content:attr(data-tip);position:absolute;left:0;top:calc(100% + 6px);z-index:50;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:14px;line-height:1.4;font-weight:normal;white-space:normal;width:max-content;max-width:340px;pointer-events:none;box-shadow:0 6px 18px var(--shade)}
+#fsList button{display:block;width:100%;text-align:left}
+#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:18px;max-width:480px;background:var(--text);color:var(--bg);padding:8px 14px;border-radius:10px;display:none;z-index:60}
+</style>
+</head>
+<body>
+<aside id="side">
+  <div id="brand">
+    <h1>Saengharness Kanban</h1>
+    <button id="theme" class="icon" title="Light / dark"><svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg></button>
+    <button id="searchBtn" class="icon" title="Search ( / )"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></button>
+  </div>
+  <button id="addBoard" class="navrow"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>New board</button>
+  <button id="prompts" class="navrow"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM9 9h6M9 13h6M9 17h3"/></svg>Prompts</button>
+  <h2>Boards</h2>
+  <div id="boards"></div>
+  <div id="sideFoot">
+    <span class="small grow">refresh 5 s</span>
+    <button id="secret" title="Set API secret" hidden>Secret</button>
+  </div>
+</aside>
+
+<main id="main">
+  <div id="head">
+    <h2 id="bName">No board</h2>
+    <span id="bOpen" class="small"></span>
+    <span id="bRepo" class="chip mono" hidden></span>
+    <span class="grow"></span>
+    <input id="search" type="search" placeholder="Search cards ( / )" hidden>
+  </div>
+  <div id="cols"></div>
+</main>
+
+<aside id="panel" hidden>
+  <form id="cf">
+    <div id="pBody">
+      <div id="pTop">
+        <span id="cfTitle" class="mono small"></span>
+        <span id="pBoard" class="chip"></span>
+        <span class="grow"></span>
+        <button type="button" id="cfDelete" class="icon danger" title="Delete"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
+        <button type="button" id="pClose" class="icon" title="Close (Esc)"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <input id="pTitle" name="title" required placeholder="Card title" autocomplete="off">
+      <div class="props" id="cfFields"></div>
+      <div class="sect"><h4 class="hastip" data-tip="รายละเอียดงาน (markdown) ส่งให้บอทเป็น prompt">Description <span class="req">*</span></h4><textarea name="description" placeholder="What should the bot do?"></textarea></div>
+      <div class="sect"><h4 class="hastip" data-tip="เช็กลิสต์เงื่อนไขว่างานเสร็จ บรรทัดละข้อ">Acceptance</h4><textarea name="acceptance" placeholder="One check per line"></textarea></div>
+      <div class="sect" id="evBox"><h4>Activity <span id="evCount" class="small"></span></h4><div id="events"></div></div>
+    </div>
+    <div id="pFoot">
+      <span class="small grow">* required &middot; Ctrl+Enter saves</span>
+      <button type="button" data-close-panel>Cancel</button>
+      <button class="primary">Save</button>
+    </div>
+  </form>
+</aside>
+<div id="toast"></div>
+
+<dialog id="boardDlg">
+  <form id="bf">
+    <h3>New board</h3>
+    <div class="small">* required</div>
+    <div class="grid" id="bfFields"></div>
+    <div class="row"><span class="grow"></span><button type="button" data-close>Cancel</button><button class="primary">Create</button></div>
+  </form>
+</dialog>
+
+<dialog id="promptDlg">
+  <form id="pf">
+    <h3>Prompt templates</h3>
+    <select name="status" id="pstatus"></select>
+    <textarea name="text" style="min-height:260px;margin-top:10px"></textarea>
+    <div class="row"><span class="grow"></span><button type="button" data-close>Close</button><button class="primary">Save</button></div>
+  </form>
+</dialog>
+
+<dialog id="fsDlg">
+  <h3>Choose folder</h3>
+  <div id="fsPath" class="small mono"></div>
+  <div id="fsErr" class="small" style="color:var(--red)"></div>
+  <div class="row"><button type="button" id="fsUp">Up</button></div>
+  <div id="fsList" style="max-height:320px;overflow:auto;margin-top:8px"></div>
+  <div class="row"><span class="grow"></span><button type="button" data-close>Cancel</button><button type="button" id="fsUse" class="primary">Use this folder</button></div>
+</dialog>
+
+<script>
+const KEY = 'saengharness_api_secret';
+const THEME_KEY = 'saengharness_kanban_theme';
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const uniq = a => [...new Set(a.filter(Boolean))];
+const BOARD_KEYS = ['repo_path', 'name', 'backend', 'model', 'effort', 'default_priority', 'default_commit_policy', 'default_timeout_min'];
+const CARD_KEYS = ['title', 'description', 'folder', 'backend', 'model', 'effort', 'priority', 'branch', 'commit_policy', 'mode', 'acceptance', 'labels', 'depends_on', 'timeout_min', 'start_at'];
+const STATUS_TIPS = {
+  'Backlog': 'ไอเดีย/งานรอคิว บอทไม่หยิบ ลากไป To Do เมื่อพร้อม',
+  'To Do': 'พร้อมให้บอททำ บอทหยิบการ์ด priority สูงสุดหลัง start delay (กด Start now ข้ามได้)',
+  'In Progress': 'บอทกำลังทำใน thread KB-<id>',
+  'Review': 'บอทส่งงานแล้ว รอเจ้าของตรวจ ลากไป Done หรือ Rework',
+  'Done': 'เสร็จ ตรวจแล้ว',
+  'Rework': 'ส่งกลับไปแก้ ใส่ note บอทแก้ใน thread เดิมแล้วกลับมา Review',
+  'Blocked': 'หยุดเพราะ error/timeout/บอทรีสตาร์ท ดู reason แล้วลากกลับ To Do หรือ Rework',
+};
+// Columns with a `+` button: a new card there is created then moved into that status.
+const ADD_STATUSES = ['Backlog', 'To Do'];
+const BOARD_COLOURS = ['#3b82f6', '#30a46c', '#f76b15', '#8e4ec6', '#e5484d', '#0ea5a5'];
+const FOLDER_SVG = '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+
+let meta = null, boards = [], boardId = null, cards = [], allCards = [], timer = null, dragId = null, query = '';
+let openId = null, newStatus = null;  // panel state: card id being edited, or the status a new card lands in
+
+// ── Theme ─────────────────────────────────────────────────────────
+function applyTheme(t) { document.documentElement.dataset.theme = t; }
+applyTheme(localStorage.getItem(THEME_KEY) || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+$('#theme').onclick = () => {
+  const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  localStorage.setItem(THEME_KEY, t);
+  applyTheme(t);
+};
+
+// ── Secret, API calls, errors ─────────────────────────────────────
+function promptSecret() {
+  const s = window.prompt('SAENGHARNESS_API_SECRET (empty = none):', localStorage.getItem(KEY) || '');
+  if (s !== null) localStorage.setItem(KEY, s.trim());
+}
+
+async function api(path, opts = {}, quiet = false) {
+  const headers = {'X-Api-Secret': localStorage.getItem(KEY) || ''};  // Authorization stays free for the LAN Basic login
+  if (opts.body || (opts.method || "GET") !== "GET") headers["Content-Type"] = "application/json";
+  const r = await fetch(path, {...opts, headers});
+  if (r.status === 401) {
+    $('#secret').hidden = false;
+    localStorage.removeItem(KEY);
+    stopTimer();
+    if (quiet) toast('401: secret cleared, press Secret to re-enter');
+    else { promptSecret(); startTimer(); }
+    throw new Error('unauthorized');
+  }
+  if (r.status === 204) return null;
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+
+async function run(fn) {
+  try { await fn(); } catch (e) { if (e.message !== 'unauthorized') toast(e.message); }
+}
+
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.style.display = 'block';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.style.display = 'none'), 6000);
+}
+
+// Refresh loop: quiet calls never prompt; a 401 there clears the secret and stops the loop.
+function startTimer() { stopTimer(); timer = setInterval(() => { if (!dragId) run(() => loadAll(true)); }, 5000); }
+function stopTimer() { clearInterval(timer); }
+
+// ── Load and render ───────────────────────────────────────────────
+async function loadAll(quiet) {
+  if (!meta) { meta = await api('/api/kanban/meta', {}, quiet); buildForms(); }
+  boards = await api('/api/kanban/boards', {}, quiet);
+  if (!boards.some(b => b.id === boardId)) boardId = boards.length ? boards[0].id : null;
+  allCards = boards.length ? await api('/api/kanban/cards', {}, quiet) : [];
+  cards = allCards.filter(c => c.board_id === boardId);
+  renderSide();
+  if (!dragId) render();
+  openFromHash();
+}
+
+const colour = id => BOARD_COLOURS[id % BOARD_COLOURS.length];
+const isOpen = c => c.status !== 'Done';
+
+function renderSide() {
+  $('#boards').innerHTML = boards.map(b => {
+    const n = allCards.filter(c => c.board_id === b.id && isOpen(c)).length;
+    return `<button class="navrow${b.id === boardId ? ' active' : ''}" data-board="${b.id}" title="${esc(b.repo_path)}"><span style="color:${colour(b.id)};display:inline-grid">${FOLDER_SVG}</span>${esc(b.name)}<span class="n">${n}</span></button>`;
+  }).join('');
+  const b = boards.find(x => x.id === boardId);
+  $('#bName').textContent = b ? b.name : 'No board';
+  $('#bOpen').textContent = b ? `${cards.filter(isOpen).length} open cards` : 'create one with New board';
+  $('#bRepo').hidden = !b;
+  if (b) {
+    $('#bRepo').textContent = b.repo_path.split(/[\\/]/).filter(Boolean).pop() || b.repo_path;
+    $('#bRepo').title = b.repo_path;
+  }
+}
+
+// `#card-<id>` (from a Discord link) opens that card's panel once per hash value.
+let openedHash = null;
+function openFromHash() {
+  const m = /^#card-(\d+)$/.exec(location.hash);
+  if (!m || location.hash === openedHash) return;
+  const c = allCards.find(x => String(x.id) === m[1]);
+  if (!c) return;
+  openedHash = location.hash;
+  if (c.board_id !== boardId) { boardId = c.board_id; cards = allCards.filter(x => x.board_id === boardId); renderSide(); render(); }
+  run(() => openCard(c));
+}
+window.addEventListener('hashchange', () => { openedHash = null; openFromHash(); });
+
+const stClass = st => 'st-' + st.replace(/ /g, '-');
+function matches(c) {
+  if (!query) return true;
+  const q = query.toLowerCase();
+  return [String(c.id), `kb-${c.id}`, c.title, c.description, c.labels].some(v => String(v ?? '').toLowerCase().includes(q));
+}
+
+function render() {
+  if (!meta) return;
+  $('#cols').innerHTML = boardId == null ? '' : meta.statuses.map(st => {
+    const list = cards.filter(c => c.status === st && matches(c)).sort((a, b) => a.priority - b.priority || a.id - b.id);
+    const tip = STATUS_TIPS[st] ? ` class="hastip" data-tip="${esc(STATUS_TIPS[st])}"` : '';
+    const add = ADD_STATUSES.includes(st) ? `<button class="icon" data-add="${esc(st)}" title="New card in ${esc(st)}">+</button>` : '';
+    return `<section class="col" data-status="${esc(st)}"><h3><span class="dot ${stClass(st)}${st === 'In Progress' ? ' fill' : ''}"></span><span${tip}>${esc(st)}</span><span class="cnt">${list.length}</span>${add}</h3><div class="list">${list.map(cardHtml).join('')}</div></section>`;
+  }).join('');
+  updateCountdowns();
+}
+
+function cardHtml(c) {
+  const sub = [c.backend, c.model].filter(Boolean).join('/');
+  const waiting = c.not_before && c.not_before > Date.now() / 1000;
+  // In Progress is bot-only (server rejects owner moves): locked cards cannot be dragged.
+  const locked = c.status === 'In Progress';
+  const first = (c.description || '').split('\n').find(l => l.trim()) || '';
+  const labels = (c.labels || '').split(',').map(s => s.trim()).filter(Boolean).map(l => `<span class="chip">${esc(l)}</span>`).join('');
+  const prio = c.priority === 2 ? '' : `<span class="chip pr${c.priority}">${esc(meta.priorities[c.priority])}</span>`;
+  return `<div class="card${locked ? ' locked' : ''}" draggable="${locked ? 'false' : 'true'}" data-id="${c.id}">
+    <div class="top"><span class="title">${esc(c.title)}</span><span class="id">#${c.id}</span></div>
+    ${first ? `<div class="desc">${esc(first)}</div>` : ''}
+    <div class="chips">${prio}${labels}${c.commit_status ? `<span class="chip cs cs-${esc(c.commit_status)}">${esc(c.commit_status)}</span>` : ''}${sub ? `<span class="chip">${esc(sub)}</span>` : ''}${c.thread_url ? `<a class="chip" href="${esc(c.thread_url)}" target="_blank" rel="noopener">Thread</a>` : ''}</div>
+    ${waiting ? `<div class="cd" data-nb="${c.not_before}"></div><button data-start="${c.id}">Start now</button>` : ''}
+  </div>`;
+}
+
+function updateCountdowns() {
+  const now = Date.now() / 1000;
+  document.querySelectorAll('[data-nb]').forEach(el => {
+    const left = Math.ceil(el.dataset.nb - now);
+    el.textContent = left > 0 ? `starts in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : 'starting...';
+  });
+}
+setInterval(updateCountdowns, 1000);
+
+// Bare span ("3m ago"), never a wall clock.
+function ago(ts) {
+  if (!ts) return '';
+  const s = Math.max(0, Math.round(Date.now() / 1000 - ts));
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86400)}d ago`;
+}
+
+// ── Drag and drop, card clicks ────────────────────────────────────
+const cols = $('#cols');
+cols.addEventListener('dragstart', e => {
+  const el = e.target.closest('.card');
+  if (!el || el.draggable === false) return;
+  dragId = el.dataset.id;
+  e.dataTransfer.setData('text/plain', dragId);
+});
+cols.addEventListener('dragover', e => {
+  const col = e.target.closest('.col');
+  if (!col || !dragId) return;
+  if (col.dataset.status === 'In Progress') return;
+  e.preventDefault();
+  document.querySelectorAll('.col').forEach(c => c.classList.toggle('over', c === col));
+});
+cols.addEventListener('dragend', () => {
+  dragId = null;
+  document.querySelectorAll('.col').forEach(c => c.classList.remove('over'));
+});
+cols.addEventListener('drop', async e => {
+  e.preventDefault();
+  const col = e.target.closest('.col');
+  const id = dragId;
+  dragId = null;
+  if (!col || !id) return;
+  const card = cards.find(c => String(c.id) === id);
+  const status = col.dataset.status;
+  if (status === 'In Progress') return;
+  if (!card || card.status === status) return;
+  await moveCard(id, status);
+});
+cols.addEventListener('click', e => {
+  if (e.target.closest('a')) return;
+  const add = e.target.closest('[data-add]');
+  if (add) return run(() => openCard(null, add.dataset.add));
+  const btn = e.target.closest('[data-start]');
+  if (btn) return run(async () => {
+    await api(`/api/kanban/cards/${btn.dataset.start}/start`, {method: 'POST'});
+    await loadAll(true);
+  });
+  const el = e.target.closest('.card');
+  if (el) run(() => openCard(cards.find(c => String(c.id) === el.dataset.id)));
+});
+
+// Status change through the only route that may move a card; Rework/Blocked ask for a note.
+async function moveCard(id, status) {
+  let note = null;
+  if (status === 'Rework' || status === 'Blocked') {
+    note = window.prompt(`Note for ${status} (empty ok):`, '');
+    if (note === null) return false;
+    note = note.trim() || null;
+  }
+  let ok = false;
+  await run(async () => {
+    await api(`/api/kanban/cards/${id}/status`, {method: 'POST', body: JSON.stringify({status, note})});
+    ok = true;
+  });
+  await run(() => loadAll(true));
+  return ok;
+}
+
+// ── Forms ─────────────────────────────────────────────────────────
+function buildForms() {
+  const plain = list => list.map(v => `<option>${esc(v)}</option>`).join('');
+  const blank = '<option value=""></option>';
+  const backend = `<select name="backend" onchange="fillModels(this.form)">${blank}${plain(meta.backends)}</select>`;
+  const model = '<select name="model" onchange="fillModels(this.form, this.value)"></select>';
+  const effort = '<select name="effort"></select>';
+  const prio = meta.priorities.map((p, i) => `<option value="${i}">${p}</option>`).join('');
+  // [field name, label, control, tip]. The control's tag gets data-row too, so showRow hides label and control together.
+  // A required control gets a red * after its label; a tip adds a hover ? on the label.
+  const rows = defs => defs.map(([name, l, h, tip]) => {
+    const star = /\brequired\b/.test(h) ? ' <span class="req">*</span>' : '';
+    const tipAttr = tip ? ` class="hastip" data-tip="${esc(tip)}"` : '';
+    const hint = tip ? '<span class="tip">?</span>' : '';
+    return `<label data-row="${name}"${tipAttr}>${l}${hint}${star}</label>${h.replace(/^<(\w+)/, `<$1 data-row="${name}"`)}`;
+  }).join('');
+  $('#bfFields').innerHTML = rows([
+    ['repo_path', 'Repo path', '<div class="pick"><input name="repo_path" required><button type="button" onclick="openFsPicker()">Browse…</button></div>', 'โฟลเดอร์ repo ที่มีอยู่แล้ว บอทรันงานทุกการ์ดของบอร์ดนี้ในโฟลเดอร์นี้'],
+    ['name', 'Name', '<input name="name" placeholder="default: folder name">', 'ชื่อบอร์ดที่แสดงในหน้านี้ ว่างไว้ = ใช้ชื่อโฟลเดอร์'],
+    ['backend', 'Backend', backend, 'AI backend เริ่มต้นสำหรับการ์ดในบอร์ดนี้ (การ์ดแต่ละใบ override ได้)'],
+    ['model', 'Model', model, 'โมเดลเริ่มต้นของ backend ที่เลือก'],
+    ['effort', 'Effort', effort, 'ระดับ reasoning effort เริ่มต้นของโมเดล'],
+    ['default_priority', 'Default priority', `<select name="default_priority">${prio}</select>`, 'ลำดับความสำคัญเริ่มต้นของการ์ดใหม่ Urgent สูงสุด บอทหยิบการ์ดที่สูงกว่าก่อน'],
+    ['default_commit_policy', 'Default commit policy', `<select name="default_commit_policy">${plain(meta.commit_policies)}</select>`, 'repo_rules = ตามกฎของ repo, none = ไม่ commit, commit = commit อย่างเดียว, commit_push = commit แล้ว push'],
+    ['default_timeout_min', 'Default timeout (minutes)', '<input name="default_timeout_min" type="number" min="1" required>', 'เวลาสูงสุดต่อการ์ด (นาที) เกินแล้วการ์ดกลายเป็น Blocked'],
+  ]);
+  // Status + Created/Updated are read-only rows filled per card; the rest map 1:1 to CARD_KEYS.
+  $('#cfFields').innerHTML = rows([
+    ['status', 'Status', '<select id="pStatus" class="pill"></select>', 'เปลี่ยนสถานะทันที (ไม่ต้องกด Save) In Progress เป็นของบอทเท่านั้น'],
+    ['priority', 'Priority', `<select name="priority">${prio}</select>`, 'Urgent > High > Normal > Low บอทหยิบการ์ดที่สูงกว่าก่อน'],
+    ['backend', 'Backend', backend, 'override backend ของบอร์ดเฉพาะการ์ดนี้ ว่าง = ใช้ของบอร์ด'],
+    ['model', 'Model', model, 'override โมเดลเฉพาะการ์ดนี้ ว่าง = ใช้ของบอร์ด'],
+    ['effort', 'Effort', effort, 'override reasoning effort เฉพาะการ์ดนี้'],
+    ['commit_policy', 'Commit policy', `<select name="commit_policy">${plain(meta.commit_policies)}</select>`, 'repo_rules = ตามกฎของ repo, none = ไม่ commit, commit = commit อย่างเดียว, commit_push = commit แล้ว push'],
+    ['mode', 'Mode', `<select name="mode">${plain(meta.modes)}</select>`, 'do = ลงมือทำทันที, plan_first = วางแผนก่อนแล้วรอยืนยันใน thread'],
+    ['branch', 'Branch', '<input name="branch" placeholder="current branch">', 'git branch ที่ให้ทำงาน ว่าง = branch ปัจจุบัน'],
+    ['folder', 'Folder', '<input name="folder" placeholder="repo root">', 'โฟลเดอร์ย่อยใน repo ที่งานนี้เกี่ยวข้อง ว่างได้'],
+    ['labels', 'Labels', '<input name="labels" placeholder="comma separated">', 'ป้ายกำกับ คั่นด้วยจุลภาค ใช้จัดกลุ่มเท่านั้น'],
+    ['depends_on', 'Depends on (KB id)', '<input name="depends_on" type="number" min="1">', 'id ของการ์ดที่ต้อง Done ก่อน การ์ดนี้ถึงจะเริ่ม'],
+    ['timeout_min', 'Timeout (minutes)', '<input name="timeout_min" type="number" min="1">', 'เวลาสูงสุด (นาที) ว่าง = ใช้ค่าของบอร์ด'],
+    ['start_at', 'Start at', '<input name="start_at" type="datetime-local">', 'เวลาเริ่มเร็วสุด ว่าง = เริ่มได้ทันทีหลัง start delay'],
+    ['created', 'Created', '<span id="pCreated"></span>'],
+    ['updated', 'Updated', '<span id="pUpdated"></span>'],
+  ]);
+  $('#pStatus').onchange = e => {
+    if (!openId) return;
+    const st = e.target.value;
+    run(async () => { if (!(await moveCard(openId, st))) e.target.value = cards.find(c => c.id === openId)?.status ?? st; });
+  };
+}
+
+function showRow(f, name, visible) {
+  f.querySelectorAll(`[data-row="${name}"]`).forEach(el => { el.hidden = !visible; });
+}
+
+// Model select = unique models of the backend; effort select = efforts of the chosen model.
+// A backend with no model entries hides both rows; effort hides unless the chosen model has one.
+function fillModels(f, model = null, effort = null) {
+  const entries = meta.models[f.elements.backend.value] || [];
+  const hasModels = entries.length > 0;
+  const hasEffort = entries.some(e => e.model === model && e.effort);
+  const models = hasModels ? uniq(entries.map(e => e.model).concat(model)) : [];
+  const efforts = hasEffort ? uniq(entries.filter(e => e.model === model).map(e => e.effort).concat(effort)) : [];
+  const opts = (list, cur) => '<option value=""></option>' + list.map(v => `<option${v === cur ? ' selected' : ''}>${esc(v)}</option>`).join('');
+  f.elements.model.innerHTML = opts(models, model);
+  f.elements.effort.innerHTML = opts(efforts, effort);
+  showRow(f, 'model', hasModels);
+  showRow(f, 'effort', hasEffort);
+}
+
+// Form values -> JSON body. Never includes status (PATCH rejects it).
+function readForm(f, keys) {
+  const o = {};
+  for (const k of keys) {
+    const v = f.elements[k].value.trim();
+    if (k === 'priority' || k === 'default_priority') o[k] = Number(v);
+    else if (k === 'default_timeout_min' || k === 'timeout_min' || k === 'depends_on') o[k] = v ? Number(v) : null;
+    else if (k === 'start_at') o[k] = v ? Date.parse(v) / 1000 : null;
+    else if (k === 'description') o[k] = f.elements[k].value;
+    else o[k] = v || null;
+  }
+  return o;
+}
+
+const dropNulls = o => { for (const k of Object.keys(o)) if (o[k] === null) delete o[k]; return o; };
+
+function toLocal(ts) {
+  if (!ts) return '';
+  return new Date(ts * 1000 - new Date(ts * 1000).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+function grow(t) { t.style.height = 'auto'; t.style.height = t.scrollHeight + 2 + 'px'; }
+document.querySelectorAll('.sect textarea').forEach(t => t.addEventListener('input', () => grow(t)));
+
+function openBoard() {
+  const f = $('#bf');
+  f.reset();
+  fillModels(f);
+  f.elements.default_priority.value = 2;
+  f.elements.default_commit_policy.value = 'repo_rules';
+  f.elements.default_timeout_min.value = 120;
+  $('#boardDlg').showModal();
+}
+
+// openCard() = create (board defaults, lands in `status`); openCard(card) = edit.
+async function openCard(c, status = 'To Do') {
+  const f = $('#cf');
+  const board = boards.find(b => b.id === (c ? c.board_id : boardId));
+  if (!c && !board) return toast('create a board first');
+  const v = c || {
+    title: '', description: '', folder: null, backend: board.backend, model: board.model, effort: board.effort,
+    priority: board.default_priority, branch: null, commit_policy: board.default_commit_policy, mode: 'do',
+    acceptance: null, labels: null, depends_on: null, timeout_min: board.default_timeout_min, start_at: null,
+  };
+  f.reset();
+  openId = c ? c.id : null;
+  newStatus = c ? null : status;
+  $('#cfTitle').textContent = c ? `KB-${c.id}` : `New card \u00b7 ${status}`;
+  $('#pBoard').innerHTML = `<span style="color:${colour(board.id)}">&#9679;</span>${esc(board.name)}`;
+  $('#cfDelete').hidden = !c;
+  $('#evBox').hidden = !c;
+  $('#events').innerHTML = '';
+  for (const k of CARD_KEYS) f.elements[k].value = k === 'start_at' ? toLocal(v[k]) : (v[k] ?? '');
+  fillModels(f, v.model, v.effort);
+  // Status select: every status but In Progress (bot-owned); a running card shows it locked.
+  const st = $('#pStatus');
+  const running = c && c.status === 'In Progress';
+  st.innerHTML = meta.statuses.filter(s => s !== 'In Progress' || running).map(s => `<option>${esc(s)}</option>`).join('');
+  st.value = c ? c.status : status;
+  st.disabled = !c || running;
+  showRow(f, 'created', !!c);
+  showRow(f, 'updated', !!c);
+  if (c) { $('#pCreated').textContent = ago(c.created_at); $('#pUpdated').textContent = ago(c.updated_at); }
+  $('#panel').hidden = false;
+  document.querySelectorAll('.sect textarea').forEach(grow);
+  if (!c) $('#pTitle').focus();
+  if (c) {
+    const list = await api(`/api/kanban/cards/${c.id}/events`);
+    $('#evCount').textContent = list.length;
+    $('#events').innerHTML = list.map(e => `<div class="ev"><span class="who">${esc(e.actor)}</span> <span class="when">\u00b7 ${ago(e.at)}</span><div>${esc(e.from_status ?? '-')} -> ${esc(e.to_status)}${e.note ? `: ${esc(e.note)}` : ''}</div></div>`).join('');
+  }
+}
+
+function closePanel() { $('#panel').hidden = true; openId = null; newStatus = null; }
+
+async function loadPrompt() {
+  const f = $('#pf');
+  const d = await api(`/api/kanban/prompts/${encodeURIComponent(f.elements.status.value)}`);
+  f.elements.text.value = d.text;
+}
+
+// ── Folder picker (repo_path). Server holds the last path; `path=` empty = drive list. ──
+let fsState = {path: '', parent: null, dirs: []};
+async function fsLoad(q = '') {
+  try {
+    fsState = await api(`/api/kanban/fs${q}`);
+  } catch (e) {
+    if (e.message !== 'unauthorized') $('#fsErr').textContent = e.message;
+    return;
+  }
+  $('#fsErr').textContent = '';
+  $('#fsPath').textContent = fsState.path || 'Drives';
+  $('#fsUp').disabled = fsState.parent === null;
+  $('#fsUse').disabled = !fsState.path;
+  $('#fsList').innerHTML = fsState.dirs.map(n => `<button type="button" data-into="${esc(n)}">${esc(n)}</button>`).join('');
+}
+function openFsPicker() {
+  $('#fsDlg').showModal();
+  run(() => fsLoad());
+}
+$('#fsUp').onclick = () => fsLoad(`?path=${encodeURIComponent(fsState.parent)}`);
+$('#fsList').onclick = e => {
+  const b = e.target.closest('[data-into]');
+  if (b) fsLoad(`?path=${encodeURIComponent(fsState.path)}&into=${encodeURIComponent(b.dataset.into)}`);
+};
+$('#fsUse').onclick = () => {
+  $('#bf').elements.repo_path.value = fsState.path;
+  $('#fsDlg').close();
+};
+
+// ── Events wiring ─────────────────────────────────────────────────
+$('#boards').onclick = e => {
+  const b = e.target.closest('[data-board]');
+  if (!b) return;
+  boardId = Number(b.dataset.board);
+  closePanel();
+  run(() => loadAll(true));
+};
+$('#addBoard').onclick = openBoard;
+$('#secret').onclick = () => { promptSecret(); run(() => loadAll(true)); startTimer(); };
+$('#pClose').onclick = closePanel;
+document.querySelector('[data-close-panel]').onclick = closePanel;
+
+function openSearch() { $('#search').hidden = false; $('#search').focus(); }
+function closeSearch() { $('#search').value = ''; query = ''; $('#search').hidden = true; render(); }
+$('#searchBtn').onclick = () => ($('#search').hidden ? openSearch() : closeSearch());
+$('#search').oninput = e => { query = e.target.value.trim(); render(); };
+
+// Keys: n new card, / search, Esc closes the top layer, Ctrl/Cmd+Enter saves the panel.
+document.addEventListener('keydown', e => {
+  const typing = e.target.closest('input,textarea,select,[contenteditable]');
+  const dlg = document.querySelector('dialog[open]');
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !$('#panel').hidden && !dlg) {
+    e.preventDefault();
+    return $('#cf').requestSubmit();
+  }
+  if (e.key === 'Escape') {
+    if (dlg) return;  // native dialog closes itself
+    if (e.target === $('#search')) return closeSearch();
+    if (!$('#panel').hidden) return closePanel();
+    return;
+  }
+  if (typing || dlg || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === 'n') { e.preventDefault(); run(() => openCard()); }
+  else if (e.key === '/') { e.preventDefault(); openSearch(); }
+});
+
+$('#bf').onsubmit = e => {
+  e.preventDefault();
+  const body = dropNulls(readForm(e.target, BOARD_KEYS));
+  run(async () => {
+    const b = await api('/api/kanban/boards', {method: 'POST', body: JSON.stringify(body)});
+    $('#boardDlg').close();
+    boardId = b.id;
+    await loadAll(true);
+  });
+};
+
+// Create posts to the board (lands in To Do), then moves to the `+` column's status if different.
+$('#cf').onsubmit = e => {
+  e.preventDefault();
+  const f = e.target, id = openId;
+  const body = readForm(f, CARD_KEYS);
+  if (!id) { body.board_id = boardId; dropNulls(body); }
+  run(async () => {
+    if (id) await api(`/api/kanban/cards/${id}`, {method: 'PATCH', body: JSON.stringify(body)});
+    else {
+      const c = await api('/api/kanban/cards', {method: 'POST', body: JSON.stringify(body)});
+      if (newStatus && c && c.status !== newStatus)
+        await api(`/api/kanban/cards/${c.id}/status`, {method: 'POST', body: JSON.stringify({status: newStatus, note: null})});
+    }
+    closePanel();
+    await loadAll(true);
+  });
+};
+
+$('#cfDelete').onclick = () => {
+  const id = openId;
+  if (!id || !confirm(`Delete KB-${id}?`)) return;
+  run(async () => {
+    await api(`/api/kanban/cards/${id}`, {method: 'DELETE'});
+    closePanel();
+    await loadAll(true);
+  });
+};
+
+$('#prompts').onclick = () => run(async () => {
+  const ok = (await Promise.all(meta.statuses.map(s =>
+    api(`/api/kanban/prompts/${encodeURIComponent(s)}`, {}, true).then(() => s, () => null)))).filter(Boolean);
+  if (!ok.length) return toast('no prompt templates (or 401)');
+  $('#pstatus').innerHTML = ok.map(s => `<option>${esc(s)}</option>`).join('');
+  $('#pf').elements.status.value = ok[0];
+  await loadPrompt();
+  $('#promptDlg').showModal();
+});
+$('#pstatus').onchange = () => run(loadPrompt);
+
+$('#pf').onsubmit = e => {
+  e.preventDefault();
+  const f = e.target;
+  run(async () => {
+    await api(`/api/kanban/prompts/${encodeURIComponent(f.elements.status.value)}`,
+      {method: 'PUT', body: JSON.stringify({text: f.elements.text.value})});
+    toast('saved');
+  });
+};
+
+document.querySelectorAll('[data-close]').forEach(b => (b.onclick = () => b.closest('dialog').close()));
+
+(async () => {
+  await run(() => loadAll(false));
+  startTimer();
+})();
+</script>
+</body>
+</html>

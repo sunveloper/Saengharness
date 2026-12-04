@@ -1,0 +1,6 @@
+Goldfish reviewer personas in agents/ are copied verbatim from the Elephant-Goldfish Model
+(https://github.com/google/elephant-goldfish-model), commit 8b1553f5c6dc84c60b7e065f0040199d72c54c54
+(2026-11-22), licensed under the Apache License 2.0 (see LICENSE in this directory).
+Copyright Google LLC. This is not an officially supported Google product.
+Only agents/*.md are used; the EGM skills (SKILL.md) are not used. The harness embeds the
+personas (crates/harness/src/brief.rs) for the orchestrator's reviewer. See docs/orchestrator.md#egm-personas.

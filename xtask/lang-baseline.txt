@@ -1,0 +1,2 @@
+# cargo xtask check-lang baseline: count<TAB>path. Shrink only; regenerate with
+# cargo xtask check-lang --write-baseline (docs/dev-scripts.md#check-lang).

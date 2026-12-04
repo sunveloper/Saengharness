@@ -1,0 +1,4 @@
+# Gitignored files copied (plain copy, never a link) into every new worktree: cargo xtask worktree,
+# the orchestrator's integration worktree and each agent child worktree (docs/worktrees.md).
+.dev/config.toml
+.dev/config.local.toml

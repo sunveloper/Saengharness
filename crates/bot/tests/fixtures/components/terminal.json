@@ -1,0 +1,62 @@
+[
+  {
+    "type": 17,
+    "accent_color": 3066993,
+    "components": [
+      {
+        "type": 10,
+        "content": "🖥️ `pwsh.exe` @ `<tmp>` — 🟢 กำลังทำงาน"
+      },
+      {
+        "type": 10,
+        "content": "```\n(no output yet)\n```"
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "custom_id": "saengharness:terminal:older",
+            "emoji": {
+              "name": "⬆️"
+            },
+            "label": "ก่อนหน้า",
+            "style": 2
+          },
+          {
+            "type": 2,
+            "custom_id": "saengharness:terminal:newer",
+            "emoji": {
+              "name": "⬇️"
+            },
+            "label": "ถัดไป",
+            "style": 2
+          },
+          {
+            "type": 2,
+            "custom_id": "saengharness:terminal:live",
+            "emoji": {
+              "name": "⏬"
+            },
+            "label": "ล่าสุด",
+            "style": 1
+          },
+          {
+            "type": 2,
+            "custom_id": "saengharness:terminal:close",
+            "label": "✖",
+            "style": 4
+          }
+        ]
+      },
+      {
+        "type": 14,
+        "divider": true
+      },
+      {
+        "type": 10,
+        "content": "-# พิมพ์ข้อความใน thread นี้เพื่อส่งเข้า terminal · `!ctrl-c` · `!kill`"
+      }
+    ]
+  }
+]

@@ -1,0 +1,40 @@
+npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory.   
+npm warn deprecated glob@7.2.3: Glob versions prior to v9 are no longer supported   
+npm warn deprecated rimraf@3.0.2: Rimraf versions prior to v4 are no longer supported   
+npm warn deprecated eslint@8.57.0: This version is no longer supported.   
+
+
+npm http fetch GET 200 https://registry.example.test/left-pad 120ms (cache miss)
+npm http fetch GET 200 https://registry.example.test/chalk 85ms (cache miss)
+npm http fetch GET 200 https://registry.example.test/debug 90ms (cache miss)
+npm http fetch GET 200 https://registry.example.test/ms 60ms (cache miss)
+npm http fetch GET 200 https://registry.example.test/semver 101ms (cache miss)
+npm http fetch GET 200 https://registry.example.test/yargs 140ms (cache miss)
+npm http fetch GET 200 https://registry.example.test/uuid 77ms (cache miss)
+npm http fetch GET 200 https://registry.example.test/lodash 190ms (cache miss)
+npm http fetch GET 200 https://registry.example.test/minimist 64ms (cache miss)
+npm http fetch GET 200 https://registry.example.test/mkdirp 59ms (cache miss)
+npm http fetch GET 200 https://registry.example.test/commander 111ms (cache miss)
+npm http fetch GET 200 https://registry.example.test/express 160ms (cache miss)
+
+
+
+npm ERR! code ERESOLVE
+npm ERR! ERESOLVE could not resolve
+npm ERR! 
+npm ERR! While resolving: demo-app@1.4.0
+npm ERR! Found: react@18.2.0
+npm ERR! node_modules/react
+npm ERR!   react@"^18.2.0" from the root project
+npm ERR! 
+npm ERR! Could not resolve dependency:
+npm ERR! peer react@"^17.0.0" from demo-widgets@2.1.0
+npm ERR! node_modules/demo-widgets
+npm ERR!   demo-widgets@"^2.1.0" from the root project
+npm ERR! 
+npm ERR! Fix the upstream dependency conflict, or retry
+npm ERR! this command with --force or --legacy-peer-deps
+npm ERR! to accept an incorrect (and potentially broken) dependency resolution.
+npm ERR! 
+npm ERR! A complete log of this run can be found in:
+npm ERR!     /home/user/.npm/_logs/2026-01-01T00_00_00_000Z-debug-0.log

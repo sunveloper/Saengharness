@@ -1,0 +1,124 @@
+   Compiling demo-core v0.3.0 (/work/demo/crates/core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.21s
+     Running unittests src/lib.rs (target/debug/deps/demo_core-1a2b3c4d5e6f7a8b)
+
+running 96 tests
+test parse::case_1 ... ok
+test parse::case_2 ... ok
+test parse::case_3 ... ok
+test parse::case_4 ... ok
+test parse::case_5 ... ok
+test parse::case_6 ... ok
+test parse::case_7 ... ok
+test parse::case_8 ... ok
+test parse::case_9 ... ok
+test lexer::case_1 ... ok
+test lexer::case_2 ... ok
+test lexer::case_3 ... ok
+test lexer::case_4 ... ok
+test lexer::case_5 ... ok
+test lexer::case_6 ... ok
+test lexer::case_7 ... ok
+test lexer::case_8 ... ok
+test lexer::case_9 ... ok
+test token::case_1 ... ok
+test token::case_2 ... ok
+test token::case_3 ... ok
+test token::case_4 ... ok
+test token::case_5 ... ok
+test token::case_6 ... ok
+test token::case_7 ... ok
+test token::case_8 ... ok
+test token::case_9 ... ok
+test ast::case_1 ... ok
+test ast::case_2 ... ok
+test ast::case_3 ... ok
+test ast::case_4 ... ok
+test ast::case_5 ... ok
+test ast::case_6 ... ok
+test ast::case_7 ... ok
+test ast::case_8 ... ok
+test ast::case_9 ... ok
+test eval::case_1 ... ok
+test eval::case_2 ... ok
+test eval::case_3 ... ok
+test eval::case_4 ... FAILED
+test eval::case_5 ... ok
+test eval::case_6 ... ok
+test eval::case_7 ... ok
+test eval::case_8 ... ok
+test eval::case_9 ... ok
+test scope::case_1 ... ok
+test scope::case_2 ... ok
+test scope::case_3 ... ok
+test scope::case_4 ... ok
+test scope::case_5 ... ok
+test scope::case_6 ... ok
+test scope::case_7 ... ok
+test scope::case_8 ... ok
+test scope::case_9 ... ok
+test types::case_1 ... ok
+test types::case_2 ... ok
+test types::case_3 ... ok
+test types::case_4 ... ok
+test types::case_5 ... ok
+test types::case_6 ... ok
+test types::case_7 ... ok
+test types::case_8 ... ok
+test types::case_9 ... ok
+test infer::case_1 ... ok
+test infer::case_2 ... ok
+test infer::case_3 ... ok
+test infer::case_4 ... ok
+test infer::case_5 ... ok
+test infer::case_6 ... ok
+test infer::case_7 ... FAILED
+test infer::case_8 ... ok
+test infer::case_9 ... ok
+test emit::case_1 ... ok
+test emit::case_2 ... ok
+test emit::case_3 ... ok
+test emit::case_4 ... ok
+test emit::case_5 ... ok
+test emit::case_6 ... ok
+test emit::case_7 ... ok
+test emit::case_8 ... ok
+test emit::case_9 ... ok
+test fmt::case_1 ... ok
+test fmt::case_2 ... ok
+test fmt::case_3 ... ok
+test fmt::case_4 ... ok
+test fmt::case_5 ... ok
+test fmt::case_6 ... ok
+test fmt::case_7 ... ok
+test fmt::case_8 ... ok
+test fmt::case_9 ... ok
+test fmt::case_10 ... ok
+test fmt::case_11 ... ok
+test fmt::case_12 ... ok
+test fmt::case_13 ... ok
+test fmt::case_14 ... ok
+test fmt::case_15 ... ok
+test fmt::case_16 ... ok
+
+failures:
+
+---- eval::case_4 stdout ----
+thread 'eval::case_4' panicked at crates/core/src/eval.rs:88:9:
+assertion `left == right` failed: expected 4, got 5
+  left: 5
+ right: 4
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- infer::case_7 stdout ----
+thread 'infer::case_7' panicked at crates/core/src/infer.rs:132:13:
+called `Option::unwrap()` on a `None` value
+
+
+failures:
+    eval::case_4
+    infer::case_7
+
+test result: FAILED. 94 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+
+error: test failed, to rerun pass `-p demo-core --lib`

@@ -1,0 +1,13 @@
+#!/bin/sh
+# git-guard stamp (docs/git-guard.md): rebase/amend rewrite commits without running the commit
+# hooks; post-rewrite receives the rewritten shas on stdin — stamp each `rebase` (the
+# rewritten commits are the hooked originals in new clothes; the pre-rewrite stamps stay).
+log="$(git rev-parse --git-common-dir)/git-guard.log"
+branch="$(git rev-parse --abbrev-ref HEAD)"
+author="$(git log -1 --format=%ae)"
+now="$(date +%s)"
+while read -r sha _; do
+	[ -n "$sha" ] || continue
+	printf '%s %s %s %s rebase\n' "$sha" "$branch" "$author" "$now" >>"$log"
+done
+exit 0

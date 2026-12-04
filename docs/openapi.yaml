@@ -1,0 +1,2085 @@
+# OpenAPI 3.1 spec of the Saengharness bot's web server: every route it mounts.
+# Served by the bot as GET /openapi.yaml (embedded at build time from this file).
+# Maintenance: docs/web-routes.md#openapi. crates/bot/tests/web_docs.rs fails when a mounted
+# route, its methods or its LAN flag is missing here, or when a $ref dangles.
+# Format rules the test relies on: block style, 2-space indent, path keys at 2 spaces,
+# x-lan and method keys at 4 spaces under each path.
+openapi: 3.1.0
+info:
+  title: Saengharness bot web API
+  version: "2026-11-25"
+  summary: Local HTTP API of the Saengharness Discord bot (one socket, default port 8766).
+  description: |
+    For an LLM or a script calling the bot over HTTP. Read this first:
+
+    - Base URL: `http://<bot host>:<port>`; the port is `[saengharness] lounge_port` (8766 on the
+      owner's machine), e.g. `http://192.168.1.101:8766` from the LAN, `http://127.0.0.1:8766`
+      on the bot's own machine.
+    - Who may call (`x-lan` on each path):
+      - Loopback (127.0.0.1 / localhost): no credential for the LAN gate.
+      - Another machine (`x-lan: true` only): when `[saengharness] lan_password` or
+        `[saengharness] api_secret` is set, send `Authorization: Bearer <api_secret>` (or HTTP
+        Basic with the password, any user name); missing/wrong = 401 +
+        `WWW-Authenticate: Basic`. `x-lan: false` paths answer 403 to any non-loopback peer.
+      - Host header: must be `127.0.0.1:<port>`, `localhost:<port>` or (from the LAN) an IP
+        literal on the port. A DNS name is refused 403 (DNS-rebinding guard), so call the bot by
+        IP, never by hostname.
+    - Kanban / lounge / tasks (`/api/kanban/*`, `/api/lounge`, `/api/tasks*`): when
+      `[saengharness] api_secret` is set they also need it as `X-Api-Secret: <secret>` or
+      `Authorization: Bearer <secret>` (401 `{"error":"unauthorized"}`), and every
+      POST/PUT/PATCH/DELETE needs `Content-Type: application/json` (415 otherwise).
+    - Provider routes (`/grok/v1`, `/chatgpt/v1`, `/opencode/v1`, `/claude_api/v1`, `/v1`) are
+      OpenAI-compatible proxies onto the owner's own logins and keys. Each set exists only while
+      its `[saengharness]` switch is on (`grok_api`, `chatgpt_api`, `opencode_api`,
+      `claude_code_api`, `claude_api`); a switched-off set answers 404. The `/agy/v1` set is
+      retired (2026-12-02): Gemini is in no backend/provider list and a turn on `agy` refuses.
+      Errors use `{"error": {"message", "type"}}` with the real HTTP status.
+    - Every image/video call spends the owner's SuperGrok plan quota; there is no per-caller cap.
+
+    Image and video quick start (Grok, the owner's subscription login, no xAI API key):
+    1. Text to image: `POST /grok/v1/images/generations`
+       `{"model":"grok-imagine-image-quality","prompt":"a red fox in snow","n":1}` ->
+       `{"data":[{"url":"https://imgen.x.ai/..."}]}`. Download the URL at once: it is temporary.
+    2. Edit or restyle an existing image (e.g. turn a photo into 2D pixel art):
+       `POST /grok/v1/images/edits` with
+       `{"model":"grok-imagine-image-quality","prompt":"Redraw as 2D pixel art...",
+       "image":{"url":"data:image/png;base64,<...>","type":"image_url"}}`.
+    3. Video: `POST /grok/v1/videos/generations` `{"model":"grok-imagine-video-1.5",
+       "prompt":"...","duration":6}` -> `{"request_id":"<id>"}`; then
+       `GET /grok/v1/videos/<id>` every 5 s until `status` is `done` (`video.url`), or
+       `failed` / `expired`.
+servers:
+  - url: http://{host}:{port}
+    description: The bot's web server (loopback, or the machine's LAN IP).
+    variables:
+      host:
+        default: 127.0.0.1
+        description: 127.0.0.1 / localhost on the bot's machine, else its LAN IP literal (no DNS name).
+      port:
+        default: "8766"
+        description: "[saengharness] lounge_port (0 = OS-picked; the owner pins 8766)."
+security:
+  - {}
+  - lanBearer: []
+  - lanBasic: []
+tags:
+  - name: grok-media
+    description: Image and video generation on the owner's Grok CLI login (SuperGrok). docs/grok.md#media-routes
+  - name: grok
+    description: Grok chat on the Grok CLI login. docs/grok.md
+  - name: chatgpt
+    description: ChatGPT on the Codex CLI login. docs/chatgpt.md
+  - name: opencode
+    description: OpenCode Go gateway on the owner's key. docs/opencode-api.md
+  - name: claude
+    description: Claude via the subscription (cc-api, loopback only) or an API key (claude-api). docs/cc-api.md, docs/claude-api.md
+  - name: kanban
+    description: Kanban boards and cards that run agent jobs. docs/kanban.md
+  - name: work
+    description: Read-only Azure Boards Sprint Taskboard mirror filled by !work sync. docs/work-board.md
+  - name: lounge
+    description: AI Lounge notes and scheduled prompt tasks. docs/lounge.md
+  - name: memory
+    description: Memory API for the bot's own MCP server and hooks (loopback, per-launch bearer). docs/memory-api.md
+  - name: docs
+    description: This spec and the HTML route table. docs/web-routes.md
+paths:
+  /docs:
+    x-lan: true
+    get:
+      tags: [docs]
+      operationId: routeTable
+      summary: HTML table of every route (method, path, LAN, guard).
+      responses:
+        "200":
+          description: The table.
+          content:
+            text/html:
+              schema:
+                type: string
+        "403":
+          $ref: "#/components/responses/HostRefused"
+  /openapi.yaml:
+    x-lan: true
+    get:
+      tags: [docs]
+      operationId: openapiSpec
+      summary: This OpenAPI document.
+      responses:
+        "200":
+          description: 'The spec, `Content-Type: application/yaml; charset=utf-8`.'
+          content:
+            application/yaml:
+              schema:
+                type: string
+        "403":
+          $ref: "#/components/responses/HostRefused"
+  /kanban:
+    x-lan: true
+    get:
+      tags: [kanban]
+      operationId: kanbanPage
+      summary: Kanban board web page (HTML). Exempt from the api_secret check.
+      responses:
+        "200":
+          description: The page.
+          content:
+            text/html:
+              schema:
+                type: string
+        "403":
+          $ref: "#/components/responses/HostRefused"
+  /api/kanban/fs:
+    x-lan: true
+    get:
+      tags: [kanban]
+      operationId: kanbanFolderPicker
+      summary: List sub-folders, for picking a board's repo folder.
+      description: No `path` = the last browsed folder (default the home dir); `path=` (empty) = the drive list on Windows.
+      security:
+        - {}
+        - apiSecretHeader: []
+        - apiSecretBearer: []
+      parameters:
+        - name: path
+          in: query
+          schema:
+            type: string
+        - name: into
+          in: query
+          description: A child folder name joined onto `path`.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The folder and its sub-folders.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  path:
+                    type: string
+                    description: Absolute path; "" for the drive list.
+                  parent:
+                    type: [string, "null"]
+                    description: '"" at a drive root, null for the drive list.'
+                  dirs:
+                    type: array
+                    items:
+                      type: string
+        "400":
+          $ref: "#/components/responses/SimpleBadRequest"
+        "401":
+          $ref: "#/components/responses/SecretMissing"
+  /api/kanban/meta:
+    x-lan: true
+    get:
+      tags: [kanban]
+      operationId: kanbanMeta
+      summary: Statuses, priorities, commit policies, modes, backends and their model choices.
+      security:
+        - {}
+        - apiSecretHeader: []
+        - apiSecretBearer: []
+      responses:
+        "200":
+          description: Board metadata.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  statuses:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/KanbanStatus"
+                  priorities:
+                    type: array
+                    items:
+                      type: string
+                    description: Index = stored priority (0 Urgent .. 3 Low).
+                  commit_policies:
+                    type: array
+                    items:
+                      type: string
+                  modes:
+                    type: array
+                    items:
+                      type: string
+                  backends:
+                    type: array
+                    items:
+                      type: string
+                  models:
+                    type: object
+                    additionalProperties:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          value: {type: string}
+                          model: {type: string}
+                          effort: {type: [string, "null"]}
+                          label: {type: string}
+                          emoji: {type: string}
+                          description: {type: string}
+                  settings:
+                    type: object
+                    properties:
+                      start_delay_s: {type: number}
+                      max_parallel: {type: integer}
+                      poll_s: {type: integer}
+                      timeout_min: {type: integer}
+        "401":
+          $ref: "#/components/responses/SecretMissing"
+  /api/kanban/boards:
+    x-lan: true
+    get:
+      tags: [kanban]
+      operationId: kanbanListBoards
+      summary: List boards.
+      security:
+        - {}
+        - apiSecretHeader: []
+        - apiSecretBearer: []
+      responses:
+        "200":
+          description: Every board.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/KanbanBoard"
+        "401":
+          $ref: "#/components/responses/SecretMissing"
+    post:
+      tags: [kanban]
+      operationId: kanbanCreateBoard
+      summary: Create a board for a repo folder (returns the existing one for a known repo, 200).
+      security:
+        - {}
+        - apiSecretHeader: []
+        - apiSecretBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [repo_path]
+              properties:
+                repo_path:
+                  type: string
+                  description: An existing directory on the bot's machine.
+                name:
+                  type: string
+                  description: Default = the folder name.
+                backend: {type: [string, "null"]}
+                model: {type: [string, "null"]}
+                effort: {type: [string, "null"]}
+                default_priority:
+                  type: integer
+                  minimum: 0
+                  maximum: 3
+                default_commit_policy:
+                  $ref: "#/components/schemas/CommitPolicy"
+                default_timeout_min: {type: integer}
+      responses:
+        "200":
+          description: The board already existing for that repo.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KanbanBoard"
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KanbanBoard"
+        "400":
+          $ref: "#/components/responses/SimpleBadRequest"
+        "401":
+          $ref: "#/components/responses/SecretMissing"
+        "415":
+          $ref: "#/components/responses/NotJson"
+  /api/kanban/boards/{id}:
+    x-lan: true
+    patch:
+      tags: [kanban]
+      operationId: kanbanEditBoard
+      summary: Edit a board's name or defaults.
+      security:
+        - {}
+        - apiSecretHeader: []
+        - apiSecretBearer: []
+      parameters:
+        - $ref: "#/components/parameters/IntId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name: {type: string}
+                backend: {type: [string, "null"]}
+                model: {type: [string, "null"]}
+                effort: {type: [string, "null"]}
+                default_priority:
+                  type: integer
+                  minimum: 0
+                  maximum: 3
+                default_commit_policy:
+                  $ref: "#/components/schemas/CommitPolicy"
+                default_timeout_min: {type: integer}
+      responses:
+        "200":
+          description: The edited board.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KanbanBoard"
+        "400":
+          $ref: "#/components/responses/SimpleBadRequest"
+        "401":
+          $ref: "#/components/responses/SecretMissing"
+        "404":
+          $ref: "#/components/responses/SimpleNotFound"
+        "415":
+          $ref: "#/components/responses/NotJson"
+  /api/kanban/cards:
+    x-lan: true
+    get:
+      tags: [kanban]
+      operationId: kanbanListCards
+      summary: List cards, optionally of one board and/or one status.
+      security:
+        - {}
+        - apiSecretHeader: []
+        - apiSecretBearer: []
+      parameters:
+        - name: board_id
+          in: query
+          schema:
+            type: integer
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/KanbanStatus"
+      responses:
+        "200":
+          description: Cards.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/KanbanCard"
+        "400":
+          $ref: "#/components/responses/SimpleBadRequest"
+        "401":
+          $ref: "#/components/responses/SecretMissing"
+    post:
+      tags: [kanban]
+      operationId: kanbanCreateCard
+      summary: Create a card (status To Do; board defaults fill unset fields).
+      description: An agent job starts it after the start delay (`not_before`). `status` and bot-owned fields are refused.
+      security:
+        - {}
+        - apiSecretHeader: []
+        - apiSecretBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - type: object
+                  required: [board_id, title, description]
+                  properties:
+                    board_id: {type: integer}
+                - $ref: "#/components/schemas/KanbanCardInput"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KanbanCard"
+        "400":
+          $ref: "#/components/responses/SimpleBadRequest"
+        "401":
+          $ref: "#/components/responses/SecretMissing"
+        "404":
+          $ref: "#/components/responses/SimpleNotFound"
+        "415":
+          $ref: "#/components/responses/NotJson"
+  /api/kanban/cards/{id}:
+    x-lan: true
+    patch:
+      tags: [kanban]
+      operationId: kanbanEditCard
+      summary: Edit a card's owner fields (never `status`; use /status).
+      security:
+        - {}
+        - apiSecretHeader: []
+        - apiSecretBearer: []
+      parameters:
+        - $ref: "#/components/parameters/IntId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/KanbanCardInput"
+      responses:
+        "200":
+          description: The edited card.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KanbanCard"
+        "400":
+          $ref: "#/components/responses/SimpleBadRequest"
+        "401":
+          $ref: "#/components/responses/SecretMissing"
+        "404":
+          $ref: "#/components/responses/SimpleNotFound"
+        "415":
+          $ref: "#/components/responses/NotJson"
+    delete:
+      tags: [kanban]
+      operationId: kanbanDeleteCard
+      summary: Delete a card; an In Progress card's agent job is killed.
+      description: 'Still needs `Content-Type: application/json` (415 otherwise); no body.'
+      security:
+        - {}
+        - apiSecretHeader: []
+        - apiSecretBearer: []
+      parameters:
+        - $ref: "#/components/parameters/IntId"
+      responses:
+        "204":
+          description: Deleted.
+        "401":
+          $ref: "#/components/responses/SecretMissing"
+        "404":
+          $ref: "#/components/responses/SimpleNotFound"
+        "415":
+          $ref: "#/components/responses/NotJson"
+  /api/kanban/cards/{id}/status:
+    x-lan: true
+    post:
+      tags: [kanban]
+      operationId: kanbanMoveCard
+      summary: Move a card to another status; into Done runs the board's Done prompt.
+      description: The owner cannot move a card into or out of In Progress (bot-owned, 400).
+      security:
+        - {}
+        - apiSecretHeader: []
+        - apiSecretBearer: []
+      parameters:
+        - $ref: "#/components/parameters/IntId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  $ref: "#/components/schemas/KanbanStatus"
+                note: {type: string}
+      responses:
+        "200":
+          description: The moved card.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KanbanCard"
+        "400":
+          $ref: "#/components/responses/SimpleBadRequest"
+        "401":
+          $ref: "#/components/responses/SecretMissing"
+        "404":
+          $ref: "#/components/responses/SimpleNotFound"
+        "415":
+          $ref: "#/components/responses/NotJson"
+  /api/kanban/cards/{id}/start:
+    x-lan: true
+    post:
+      tags: [kanban]
+      operationId: kanbanStartCard
+      summary: Make a waiting card eligible now (sets start_at = now); the loop picks it next tick.
+      description: 'Send `{}` with `Content-Type: application/json`.'
+      security:
+        - {}
+        - apiSecretHeader: []
+        - apiSecretBearer: []
+      parameters:
+        - $ref: "#/components/parameters/IntId"
+      responses:
+        "200":
+          description: The card.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KanbanCard"
+        "401":
+          $ref: "#/components/responses/SecretMissing"
+        "404":
+          $ref: "#/components/responses/SimpleNotFound"
+        "415":
+          $ref: "#/components/responses/NotJson"
+  /api/kanban/cards/{id}/events:
+    x-lan: true
+    get:
+      tags: [kanban]
+      operationId: kanbanCardEvents
+      summary: A card's status history.
+      security:
+        - {}
+        - apiSecretHeader: []
+        - apiSecretBearer: []
+      parameters:
+        - $ref: "#/components/parameters/IntId"
+      responses:
+        "200":
+          description: Events, oldest first.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: {type: integer}
+                    card_id: {type: integer}
+                    at:
+                      type: number
+                      description: Unix seconds.
+                    actor:
+                      type: string
+                      description: owner or bot.
+                    from_status: {type: [string, "null"]}
+                    to_status: {type: string}
+                    note: {type: [string, "null"]}
+        "401":
+          $ref: "#/components/responses/SecretMissing"
+        "404":
+          $ref: "#/components/responses/SimpleNotFound"
+  /api/kanban/prompts/{status}:
+    x-lan: true
+    get:
+      tags: [kanban]
+      operationId: kanbanGetPrompt
+      summary: Read the prompt template a status runs.
+      security:
+        - {}
+        - apiSecretHeader: []
+        - apiSecretBearer: []
+      parameters:
+        - $ref: "#/components/parameters/StatusPath"
+      responses:
+        "200":
+          description: The template.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KanbanPrompt"
+        "401":
+          $ref: "#/components/responses/SecretMissing"
+        "404":
+          $ref: "#/components/responses/SimpleNotFound"
+    put:
+      tags: [kanban]
+      operationId: kanbanPutPrompt
+      summary: Replace a status's prompt template (written to the data dir).
+      security:
+        - {}
+        - apiSecretHeader: []
+        - apiSecretBearer: []
+      parameters:
+        - $ref: "#/components/parameters/StatusPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text:
+                  type: string
+                  minLength: 1
+      responses:
+        "200":
+          description: Saved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KanbanPrompt"
+        "400":
+          $ref: "#/components/responses/SimpleBadRequest"
+        "401":
+          $ref: "#/components/responses/SecretMissing"
+        "404":
+          $ref: "#/components/responses/SimpleNotFound"
+        "415":
+          $ref: "#/components/responses/NotJson"
+  /api/lounge:
+    x-lan: true
+    get:
+      tags: [lounge]
+      operationId: loungeList
+      summary: The newest 50 lounge notes, oldest first.
+      security:
+        - {}
+        - apiSecretHeader: []
+        - apiSecretBearer: []
+      responses:
+        "200":
+          description: Notes.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/LoungeEntry"
+        "401":
+          $ref: "#/components/responses/SecretMissing"
+    post:
+      tags: [lounge]
+      operationId: loungePost
+      summary: Post a lounge note.
+      security:
+        - {}
+        - apiSecretHeader: []
+        - apiSecretBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                msg:
+                  type: string
+                  description: Required (or `message`).
+                message: {type: string}
+                agent:
+                  type: string
+                  description: Default `agy` (or `label`).
+                label: {type: string}
+                channel_id:
+                  type: [integer, string, "null"]
+                  description: A Discord channel id; a numeric string is accepted.
+      responses:
+        "201":
+          description: Posted.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    const: ok
+                  entry:
+                    $ref: "#/components/schemas/LoungeEntry"
+        "400":
+          $ref: "#/components/responses/SimpleBadRequest"
+        "401":
+          $ref: "#/components/responses/SecretMissing"
+        "415":
+          $ref: "#/components/responses/NotJson"
+  /api/tasks:
+    x-lan: true
+    get:
+      tags: [lounge]
+      operationId: tasksList
+      summary: Scheduled tasks, by id.
+      security:
+        - {}
+        - apiSecretHeader: []
+        - apiSecretBearer: []
+      responses:
+        "200":
+          description: Tasks.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ScheduledTask"
+        "401":
+          $ref: "#/components/responses/SecretMissing"
+    post:
+      tags: [lounge]
+      operationId: tasksCreate
+      summary: Run a prompt in a Discord channel every N seconds (first run = now + N).
+      security:
+        - {}
+        - apiSecretHeader: []
+        - apiSecretBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [channel_id, prompt, interval_seconds]
+              properties:
+                channel_id:
+                  type: integer
+                  minimum: 0
+                prompt:
+                  type: string
+                  minLength: 1
+                interval_seconds:
+                  type: integer
+                  minimum: 60
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScheduledTask"
+        "400":
+          $ref: "#/components/responses/SimpleBadRequest"
+        "401":
+          $ref: "#/components/responses/SecretMissing"
+        "415":
+          $ref: "#/components/responses/NotJson"
+  /api/tasks/{id}:
+    x-lan: true
+    delete:
+      tags: [lounge]
+      operationId: tasksDelete
+      summary: Stop and delete a scheduled task.
+      security:
+        - {}
+        - apiSecretHeader: []
+        - apiSecretBearer: []
+      parameters:
+        - $ref: "#/components/parameters/IntId"
+      responses:
+        "200":
+          description: Deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    const: deactivated
+        "400":
+          $ref: "#/components/responses/SimpleBadRequest"
+        "401":
+          $ref: "#/components/responses/SecretMissing"
+        "404":
+          $ref: "#/components/responses/SimpleNotFound"
+        "415":
+          $ref: "#/components/responses/NotJson"
+  /work:
+    x-lan: true
+    get:
+      tags: [work]
+      operationId: workPage
+      summary: Azure Boards Sprint Taskboard mirror (HTML). Exempt from the api_secret check.
+      description: "Sent with Content-Security-Policy default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'."
+      responses:
+        "200":
+          description: The page.
+          content:
+            text/html:
+              schema:
+                type: string
+        "403":
+          $ref: "#/components/responses/HostRefused"
+  /work.js:
+    x-lan: true
+    get:
+      tags: [work]
+      operationId: workScript
+      summary: The /work page script (application/javascript). Exempt from the api_secret check.
+      responses:
+        "200":
+          description: The script.
+          content:
+            application/javascript:
+              schema:
+                type: string
+        "403":
+          $ref: "#/components/responses/HostRefused"
+  /api/work/tree:
+    x-lan: true
+    get:
+      tags: [work]
+      operationId: workTree
+      summary: Synced scopes (Team > Project) with their Sp N sprints.
+      security:
+        - {}
+        - apiSecretHeader: []
+        - apiSecretBearer: []
+      responses:
+        "200":
+          description: One entry per scope.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/WorkScope"
+        "401":
+          $ref: "#/components/responses/SecretMissing"
+        "503":
+          $ref: "#/components/responses/WorkNotReady"
+  /api/work/board:
+    x-lan: true
+    get:
+      tags: [work]
+      operationId: workBoard
+      summary: One sprint's taskboard - parent rows, child cards per column, column totals.
+      security:
+        - {}
+        - apiSecretHeader: []
+        - apiSecretBearer: []
+      parameters:
+        - name: scope
+          in: query
+          required: true
+          description: "`<Project>/<Team>` from /api/work/tree."
+          schema:
+            type: string
+        - name: sprint
+          in: query
+          description: Iteration id; missing = the scope's default_sprint.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The board.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  scope: {type: string}
+                  team: {type: string}
+                  project: {type: string}
+                  taskboard_url: {type: string}
+                  sprint:
+                    $ref: "#/components/schemas/WorkSprint"
+                  columns:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: {type: string}
+                        total: {type: number}
+                  rows:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        item:
+                          $ref: "#/components/schemas/WorkCard"
+                        total: {type: number}
+                        cells:
+                          type: array
+                          description: One list of cards per column, in column order.
+                          items:
+                            type: array
+                            items:
+                              $ref: "#/components/schemas/WorkCard"
+                  types:
+                    type: object
+                    additionalProperties:
+                      $ref: "#/components/schemas/WorkType"
+        "400":
+          $ref: "#/components/responses/SimpleBadRequest"
+        "401":
+          $ref: "#/components/responses/SecretMissing"
+        "404":
+          $ref: "#/components/responses/SimpleNotFound"
+        "503":
+          $ref: "#/components/responses/WorkNotReady"
+  /api/work/items/{id}:
+    x-lan: true
+    get:
+      tags: [work]
+      operationId: workItem
+      summary: One work item - header, fields (HTML sanitized), layout, relations, comments newest first.
+      security:
+        - {}
+        - apiSecretHeader: []
+        - apiSecretBearer: []
+      parameters:
+        - $ref: "#/components/parameters/IntId"
+      responses:
+        "200":
+          description: "The item. Values named in html_fields and every comments[].html are ammonia-sanitized HTML; other fields are plain values."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  header: {type: object}
+                  fields:
+                    type: object
+                    description: Value per field reference name.
+                  html_fields:
+                    type: array
+                    items: {type: string}
+                  relations:
+                    type: array
+                    items: {type: object}
+                  comments:
+                    type: array
+                    items: {type: object}
+                  layout:
+                    type: object
+                    description: The AzDO process form layout, or the generic one (generic true).
+                  type_info:
+                    oneOf:
+                      - $ref: "#/components/schemas/WorkType"
+                      - type: "null"
+        "401":
+          $ref: "#/components/responses/SecretMissing"
+        "404":
+          $ref: "#/components/responses/SimpleNotFound"
+        "503":
+          $ref: "#/components/responses/WorkNotReady"
+  /api/work/sync:
+    x-lan: true
+    post:
+      tags: [work]
+      operationId: workSync
+      summary: Start a sync of every scope (same as !work sync); poll /api/work/tree for synced_at.
+      security:
+        - {}
+        - apiSecretHeader: []
+        - apiSecretBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "202":
+          description: Started.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    const: started
+        "400":
+          $ref: "#/components/responses/SimpleBadRequest"
+        "401":
+          $ref: "#/components/responses/SecretMissing"
+        "409":
+          description: A sync is already running.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SimpleError"
+        "415":
+          $ref: "#/components/responses/NotJson"
+        "503":
+          $ref: "#/components/responses/WorkNotReady"
+  /api/work/attachments/{guid}:
+    x-lan: true
+    get:
+      tags: [work]
+      operationId: workAttachment
+      summary: An AzDO work item attachment fetched with the PAT from org_url only, cached on disk.
+      security:
+        - {}
+        - apiSecretHeader: []
+        - apiSecretBearer: []
+      parameters:
+        - name: guid
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: name
+          in: query
+          description: File name; its extension picks the image Content-Type.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The bytes (png/jpeg/gif/webp/bmp, else application/octet-stream as a download).
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/SimpleBadRequest"
+        "401":
+          $ref: "#/components/responses/SecretMissing"
+        "502":
+          description: AzDO did not return the attachment.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SimpleError"
+        "503":
+          $ref: "#/components/responses/WorkNotReady"
+  /grok/v1/images/generations:
+    x-lan: true
+    post:
+      tags: [grok-media]
+      operationId: grokImageGenerate
+      summary: Text to image on the owner's Grok login (spends the SuperGrok plan).
+      description: |
+        The body goes to the Grok CLI proxy unchanged (xAI's image API shape); a 2xx answer comes
+        back unchanged. Takes 5-60 s; the bot waits up to 600 s, so use a client timeout >= 300 s.
+        Verified live 2026-11-25 (smoke S11.270): model `grok-imagine-image-quality`, answer
+        `data[0].url` on `https://imgen.x.ai/...`. Untested on this login: `response_format`,
+        `resolution`, `quality`, `seed` and model `grok-imagine-image-2.0`; the proxy answers 400
+        with its own message for a field or model it refuses.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ImageGenerateRequest"
+            examples:
+              basic:
+                value:
+                  model: grok-imagine-image-quality
+                  prompt: A small red cube on a white table, studio light
+                  n: 1
+      responses:
+        "200":
+          $ref: "#/components/responses/ImageResult"
+        "400":
+          $ref: "#/components/responses/ProxyError"
+        "401":
+          $ref: "#/components/responses/ProxyError"
+        "403":
+          $ref: "#/components/responses/ProxyError"
+        "426":
+          $ref: "#/components/responses/ProxyError"
+        "429":
+          $ref: "#/components/responses/ProxyError"
+        "502":
+          $ref: "#/components/responses/ProxyError"
+  /grok/v1/images/edits:
+    x-lan: true
+    post:
+      tags: [grok-media]
+      operationId: grokImageEdit
+      summary: Edit or restyle image(s) with a prompt (e.g. photo -> 2D pixel art).
+      description: |
+        Same passthrough as images/generations. Source image = `image` (one) or `images` (several,
+        xAI allows up to 5); each `url` is a public https URL or a `data:image/<type>;base64,...`
+        URI (the way to send a local file). JSON only: the OpenAI SDK's multipart `images.edit()`
+        is not supported by xAI. Verified live 2026-11-25 (S11.270) with `image.url` = an
+        `https://imgen.x.ai` URL; `data:` URIs and `images[]` untested on this login.
+        The model redraws the whole picture, so pixel art comes out as a ~1K "pixel look" image,
+        not a true low-res grid: downscale with nearest-neighbour and quantize the palette
+        client-side for real sprites.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ImageEditRequest"
+            examples:
+              pixelArt:
+                value:
+                  model: grok-imagine-image-quality
+                  prompt: "Redraw this image as 2D pixel art: 64x64 sprite look, limited 16-color palette, hard pixel edges, no anti-aliasing, keep the subject and pose"
+                  image:
+                    url: data:image/png;base64,iVBORw0KGgo...
+                    type: image_url
+      responses:
+        "200":
+          $ref: "#/components/responses/ImageResult"
+        "400":
+          $ref: "#/components/responses/ProxyError"
+        "401":
+          $ref: "#/components/responses/ProxyError"
+        "403":
+          $ref: "#/components/responses/ProxyError"
+        "426":
+          $ref: "#/components/responses/ProxyError"
+        "429":
+          $ref: "#/components/responses/ProxyError"
+        "502":
+          $ref: "#/components/responses/ProxyError"
+  /grok/v1/videos/generations:
+    x-lan: true
+    post:
+      tags: [grok-media]
+      operationId: grokVideoStart
+      summary: Start a video job (text or image to video); poll GET /grok/v1/videos/{id}.
+      description: |
+        Answers at once with `request_id`; the clip renders in the background (about 20 s for a
+        1 s 480p clip, minutes for long 1080p ones). Verified live 2026-11-25 (S11.271) with
+        `grok-imagine-video-1.5`, `duration` 1, `resolution` 480p.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VideoGenerateRequest"
+            examples:
+              short:
+                value:
+                  model: grok-imagine-video-1.5
+                  prompt: Gentle waves on a beach at sunset
+                  duration: 6
+                  resolution: 720p
+                  aspect_ratio: "16:9"
+      responses:
+        "200":
+          description: Job started.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [request_id]
+                properties:
+                  request_id:
+                    type: string
+                    description: Poll it with GET /grok/v1/videos/{id}.
+        "400":
+          $ref: "#/components/responses/ProxyError"
+        "401":
+          $ref: "#/components/responses/ProxyError"
+        "403":
+          $ref: "#/components/responses/ProxyError"
+        "426":
+          $ref: "#/components/responses/ProxyError"
+        "429":
+          $ref: "#/components/responses/ProxyError"
+        "502":
+          $ref: "#/components/responses/ProxyError"
+  /grok/v1/videos/{id}:
+    x-lan: true
+    get:
+      tags: [grok-media]
+      operationId: grokVideoPoll
+      summary: Poll a video job every ~5 s until status is done, failed or expired.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The `request_id` from videos/generations. 1-128 chars of A-Z a-z 0-9 _ -; anything else is 400 before upstream.
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9_-]{1,128}$"
+      responses:
+        "200":
+          description: 'Job state; `video` only when `done`. The URL is temporary: download it promptly.'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [pending, done, failed, expired]
+                  video:
+                    type: object
+                    properties:
+                      url:
+                        type: string
+                        description: https://vidgen.x.ai/... .mp4
+                      duration: {type: number}
+                      respect_moderation: {type: boolean}
+                  model: {type: string}
+                  usage: {type: object}
+        "400":
+          $ref: "#/components/responses/ProxyError"
+        "401":
+          $ref: "#/components/responses/ProxyError"
+        "426":
+          $ref: "#/components/responses/ProxyError"
+        "429":
+          $ref: "#/components/responses/ProxyError"
+        "502":
+          $ref: "#/components/responses/ProxyError"
+  /grok/v1/chat/completions:
+    x-lan: true
+    post:
+      tags: [grok]
+      operationId: grokChat
+      summary: OpenAI chat completions on the Grok CLI login (stream or one-shot).
+      description: Body passed through to the Grok CLI proxy; `reasoning_effort` xhigh is lowered to high on grok-4.5. Stream idle cut 300 s, one-shot 600 s.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/ChatResult"
+        "400":
+          $ref: "#/components/responses/ProxyError"
+        "401":
+          $ref: "#/components/responses/ProxyError"
+        "426":
+          $ref: "#/components/responses/ProxyError"
+        "429":
+          $ref: "#/components/responses/ProxyError"
+        "502":
+          $ref: "#/components/responses/ProxyError"
+  /grok/v1/models:
+    x-lan: true
+    get:
+      tags: [grok]
+      operationId: grokModels
+      summary: The Grok chat models (grok-4.7-build-fast, grok-4.7, grok-4.6, grok-4.5). Image/video models are not listed.
+      responses:
+        "200":
+          $ref: "#/components/responses/ModelList"
+  /grok/v1/usage:
+    x-lan: true
+    get:
+      tags: [grok]
+      operationId: grokUsage
+      summary: The plan's billing/credits (upstream GET /billing?format=credits), passed through.
+      responses:
+        "200":
+          description: Upstream body, e.g. `{"config":{"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY",...},"creditUsagePercent":12.0,...}}`.
+          content:
+            application/json:
+              schema:
+                type: object
+        "401":
+          $ref: "#/components/responses/ProxyError"
+        "502":
+          $ref: "#/components/responses/ProxyError"
+  /chatgpt/v1/chat/completions:
+    x-lan: true
+    post:
+      tags: [chatgpt]
+      operationId: chatgptChat
+      summary: OpenAI chat completions on the Codex CLI's ChatGPT login (translated to the Responses API).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/ChatResult"
+        "400":
+          $ref: "#/components/responses/ProxyError"
+        "401":
+          $ref: "#/components/responses/ProxyError"
+        "429":
+          $ref: "#/components/responses/ProxyError"
+        "502":
+          $ref: "#/components/responses/ProxyError"
+  /chatgpt/v1/models:
+    x-lan: true
+    get:
+      tags: [chatgpt]
+      operationId: chatgptModels
+      summary: The ChatGPT models with context_window and reasoning_efforts.
+      responses:
+        "200":
+          $ref: "#/components/responses/ModelList"
+  /chatgpt/v1/usage:
+    x-lan: true
+    get:
+      tags: [chatgpt]
+      operationId: chatgptUsage
+      summary: 5h / 7d usage windows (upstream wham/usage), passed through.
+      responses:
+        "200":
+          description: Upstream body; `rate_limit.primary_window` / `secondary_window` carry `used_percent`, `limit_window_seconds`, `reset_at`.
+          content:
+            application/json:
+              schema:
+                type: object
+        "401":
+          $ref: "#/components/responses/ProxyError"
+        "502":
+          $ref: "#/components/responses/ProxyError"
+  /opencode/v1/chat/completions:
+    x-lan: true
+    post:
+      tags: [opencode]
+      operationId: opencodeChat
+      summary: OpenAI chat completions on the OpenCode Go gateway with the owner's key, passed through.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/ChatResult"
+        "400":
+          $ref: "#/components/responses/ProxyError"
+        "502":
+          $ref: "#/components/responses/ProxyError"
+        "504":
+          $ref: "#/components/responses/ProxyError"
+  /opencode/v1/models:
+    x-lan: true
+    get:
+      tags: [opencode]
+      operationId: opencodeModels
+      summary: The OpenCode Go models (no upstream call).
+      responses:
+        "200":
+          $ref: "#/components/responses/ModelList"
+  /claude_api/v1/chat/completions:
+    x-lan: true
+    post:
+      tags: [claude]
+      operationId: claudeApiChat
+      summary: OpenAI chat completions on an Anthropic API key the caller sends.
+      description: |
+        Needs the caller's own Anthropic key as `Authorization: Bearer <key>` (forwarded as
+        `x-api-key`). The LAN gate reads the same header, so from another machine this route
+        works only while both `lan_password` and `api_secret` are empty; call it from loopback.
+        No key = 401 `authentication_error`.
+      security:
+        - anthropicKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/ChatResult"
+        "400":
+          $ref: "#/components/responses/ProxyError"
+        "401":
+          $ref: "#/components/responses/ProxyError"
+        "502":
+          $ref: "#/components/responses/ProxyError"
+  /v1/chat/completions:
+    x-lan: false
+    post:
+      tags: [claude]
+      operationId: ccApiChat
+      summary: cc-api, OpenAI chat completions on the owner's Claude subscription. Loopback only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/ChatResult"
+        "400":
+          $ref: "#/components/responses/ProxyError"
+        "401":
+          $ref: "#/components/responses/ProxyError"
+        "403":
+          $ref: "#/components/responses/ProxyError"
+        "502":
+          $ref: "#/components/responses/ProxyError"
+  /v1/models:
+    x-lan: false
+    get:
+      tags: [claude]
+      operationId: ccApiModels
+      summary: cc-api Claude model ids. Loopback only.
+      responses:
+        "200":
+          $ref: "#/components/responses/ModelList"
+        "403":
+          $ref: "#/components/responses/ProxyError"
+  /v1/web_search:
+    x-lan: false
+    post:
+      tags: [claude]
+      operationId: ccApiWebSearch
+      summary: cc-api Anthropic web search (one Haiku call with the server web_search tool). Loopback only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              properties:
+                query: {type: string}
+                allowed_domains:
+                  type: array
+                  items: {type: string}
+                blocked_domains:
+                  type: array
+                  items: {type: string}
+      responses:
+        "200":
+          description: Results.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        title: {type: string}
+                        url: {type: string}
+                        snippet:
+                          type: string
+                          description: '"page age: <age>" or empty.'
+        "400":
+          $ref: "#/components/responses/ProxyError"
+        "403":
+          $ref: "#/components/responses/ProxyError"
+        "502":
+          $ref: "#/components/responses/ProxyError"
+  /api/memory/mem-search:
+    x-lan: false
+    post:
+      tags: [memory]
+      operationId: memorySearch
+      summary: The mem_search tool over HTTP (guided search of the bot's memory). Loopback + per-launch bearer.
+      security:
+        - memoryBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                mode:
+                  type: string
+                  enum: [guided, auto]
+                query: {type: string}
+                project: {type: string}
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 20
+                maxDetails:
+                  type: integer
+                  minimum: 1
+                  maximum: 5
+                depthBefore:
+                  type: integer
+                  minimum: 0
+                  maximum: 3
+                depthAfter:
+                  type: integer
+                  minimum: 0
+                  maximum: 3
+                continuation: {type: string}
+                selectedIds:
+                  type: array
+                  items:
+                    type: [string, number]
+      responses:
+        "200":
+          description: An MCP tool result; contract errors are `isError:true`, still 200.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  content:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        type:
+                          const: text
+                        text: {type: string}
+                  isError: {type: boolean}
+        "401":
+          description: Wrong or missing bearer.
+        "403":
+          description: Not loopback, or a foreign Host/Origin.
+        "413":
+          description: Body over 64 KiB.
+        "415":
+          $ref: "#/components/responses/NotJson"
+  /api/memory/observations/by-file:
+    x-lan: false
+    get:
+      tags: [memory]
+      operationId: memoryByFile
+      summary: Observations touching given files, newest first (the read gate). Loopback + per-launch bearer.
+      security:
+        - memoryBearer: []
+      parameters:
+        - name: path
+          in: query
+          required: true
+          description: Repeatable, up to 64; each up to 4096 bytes.
+          schema:
+            type: array
+            items: {type: string}
+          style: form
+          explode: true
+        - name: projects
+          in: query
+          description: Repeatable or a comma list, up to 64; none = all projects.
+          schema:
+            type: array
+            items: {type: string}
+          style: form
+          explode: true
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        "200":
+          description: Observations.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  count: {type: integer}
+                  observations:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Observation"
+        "400":
+          description: Over a cap (text reason).
+        "401":
+          description: Wrong or missing bearer.
+        "403":
+          description: Not loopback, or a foreign Host/Origin.
+components:
+  securitySchemes:
+    lanBearer:
+      type: http
+      scheme: bearer
+      description: "`[saengharness] api_secret`. Required from another machine when api_secret or lan_password is set; loopback callers need none."
+    lanBasic:
+      type: http
+      scheme: basic
+      description: "`[saengharness] lan_password` as the password, any user name. Same rule as lanBearer."
+    apiSecretHeader:
+      type: apiKey
+      in: header
+      name: X-Api-Secret
+      description: "`[saengharness] api_secret` for /api/kanban/*, /api/lounge, /api/tasks* (also from loopback) when set. The kanban page uses this header so Authorization stays free for the LAN Basic login."
+    apiSecretBearer:
+      type: http
+      scheme: bearer
+      description: 'The same api_secret as `Authorization: Bearer`.'
+    anthropicKey:
+      type: http
+      scheme: bearer
+      description: The caller's own Anthropic API key (claude-api only).
+    memoryBearer:
+      type: http
+      scheme: bearer
+      description: Per-launch random token, given only to the bot's own child processes (env SAENGHARNESS_MEMORY_TOKEN).
+  parameters:
+    IntId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+    StatusPath:
+      name: status
+      in: path
+      required: true
+      description: One of the kanban statuses, URL-encoded (`To%20Do`).
+      schema:
+        $ref: "#/components/schemas/KanbanStatus"
+  responses:
+    HostRefused:
+      description: Host or Origin is not loopback or an IP literal on the port (DNS-rebinding guard). Empty body.
+    SecretMissing:
+      description: "`[saengharness] api_secret` is set and the request lacks it."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/SimpleError"
+    NotJson:
+      description: 'A write without `Content-Type: application/json`. Empty body.'
+    SimpleBadRequest:
+      description: Invalid input; `error` names it.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/SimpleError"
+    WorkNotReady:
+      description: The work board is not wired yet (boot still running).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/SimpleError"
+    SimpleNotFound:
+      description: Unknown id or status.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/SimpleError"
+    ProxyError:
+      description: |
+        OpenAI-shaped error. 400 bad body/field (the proxy's own text in `message`); 401 no login
+        on the bot (`run grok login`) or refresh failed (`authentication_error`); 403 a foreign
+        Host (`forbidden`); 426 the bot's `[saengharness] grok_client_version` is too old; 429
+        quota/rate limit (`retry-after` header kept); 502 upstream unreachable or no headers in
+        300 s (`upstream_error`). Upstream refusals carry `type: api_error` and the upstream status.
+      headers:
+        retry-after:
+          description: Seconds to wait, when upstream sent it.
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/OpenAIError"
+    ImageResult:
+      description: Upstream's answer unchanged.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    url:
+                      type: [string, "null"]
+                      description: Temporary https://imgen.x.ai/... URL (default response_format).
+                    b64_json:
+                      type: [string, "null"]
+                      description: Base64 image when response_format is b64_json.
+                    revised_prompt: {type: [string, "null"]}
+                    mime_type: {type: string}
+              usage: {type: object}
+    ChatResult:
+      description: "`stream: true` = `text/event-stream` OpenAI chunks ending `data: [DONE]`; else one chat.completion object."
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              id: {type: string}
+              object:
+                const: chat.completion
+              model: {type: string}
+              choices:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    index: {type: integer}
+                    message:
+                      type: object
+                      properties:
+                        role: {type: string}
+                        content: {type: [string, "null"]}
+                        tool_calls:
+                          type: array
+                          items: {type: object}
+                    finish_reason: {type: [string, "null"]}
+              usage: {type: object}
+        text/event-stream:
+          schema:
+            type: string
+    ModelList:
+      description: OpenAI model list.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              object:
+                const: list
+              data:
+                type: array
+                items:
+                  type: object
+                  required: [id]
+                  properties:
+                    id: {type: string}
+                    object:
+                      const: model
+                    owned_by: {type: string}
+                    name: {type: string}
+                    context_window: {type: integer}
+                    reasoning_efforts:
+                      type: array
+                      items: {type: string}
+  schemas:
+    OpenAIError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [message, type]
+          properties:
+            message: {type: string}
+            type:
+              type: string
+              description: invalid_request_error, authentication_error, forbidden, api_error, upstream_error.
+    SimpleError:
+      type: object
+      properties:
+        error: {type: string}
+    ImageRef:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+          description: A public https URL or a `data:image/<png|jpeg|webp>;base64,...` URI.
+        type:
+          type: string
+          const: image_url
+    ImageGenerateRequest:
+      type: object
+      required: [model, prompt]
+      properties:
+        model:
+          type: string
+          description: "`grok-imagine-image-quality` (verified on the login). xAI's public API names `grok-imagine-image-2.0`; untested here."
+          examples: [grok-imagine-image-quality]
+        prompt: {type: string}
+        n:
+          type: integer
+          minimum: 1
+          maximum: 10
+          default: 1
+        aspect_ratio:
+          type: string
+          description: "auto (default), 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 2:1, 1:2, 19.5:9, 9:19.5, 20:9, 9:20, 21:9, 5:2 (xAI docs)."
+        resolution:
+          type: string
+          enum: [1k, 2k]
+          description: xAI docs; untested on the login.
+        quality:
+          type: string
+          enum: [auto, low, medium]
+          description: xAI docs (grok-imagine-image-2.0 only); untested on the login.
+        response_format:
+          type: string
+          enum: [url, b64_json]
+          default: url
+          description: xAI docs; b64_json untested on the login.
+    ImageEditRequest:
+      type: object
+      required: [model, prompt]
+      description: Give `image` (one source) or `images` (several).
+      properties:
+        model:
+          type: string
+          examples: [grok-imagine-image-quality]
+        prompt: {type: string}
+        image:
+          $ref: "#/components/schemas/ImageRef"
+        images:
+          type: array
+          maxItems: 5
+          items:
+            $ref: "#/components/schemas/ImageRef"
+        n:
+          type: integer
+          minimum: 1
+          maximum: 10
+        aspect_ratio:
+          type: string
+          description: Default = the first input image's ratio.
+        resolution:
+          type: string
+          enum: [1k, 2k]
+        quality:
+          type: string
+          enum: [auto, low, medium]
+        response_format:
+          type: string
+          enum: [url, b64_json]
+    VideoGenerateRequest:
+      type: object
+      required: [model, prompt]
+      properties:
+        model:
+          type: string
+          description: "`grok-imagine-video-1.5` (verified on the login)."
+          examples: [grok-imagine-video-1.5]
+        prompt: {type: string}
+        duration:
+          type: integer
+          minimum: 1
+          maximum: 15
+          default: 8
+          description: Seconds.
+        resolution:
+          type: string
+          enum: [480p, 720p, 1080p]
+          default: 480p
+        aspect_ratio:
+          type: string
+          description: 16:9 (default), 9:16, 1:1, 4:3, 3:4, 3:2, 2:3, 21:9, 5:2. Ignored for image-to-video (follows the image).
+        image:
+          $ref: "#/components/schemas/ImageRef"
+        generate_audio:
+          type: boolean
+          default: true
+    ChatRequest:
+      type: object
+      required: [model, messages]
+      description: Standard OpenAI chat completions body; extra fields pass through where the provider supports them.
+      properties:
+        model: {type: string}
+        messages:
+          type: array
+          items:
+            type: object
+            required: [role]
+            properties:
+              role:
+                type: string
+                enum: [system, user, assistant, tool]
+              content:
+                description: A string, or parts (`{"type":"text"}`, `{"type":"image_url","image_url":{"url":"data:..."}}`).
+              tool_calls:
+                type: array
+                items: {type: object}
+              tool_call_id: {type: string}
+        stream:
+          type: boolean
+          default: false
+        tools:
+          type: array
+          items: {type: object}
+        tool_choice: {}
+        max_tokens: {type: integer}
+        reasoning_effort:
+          type: string
+          description: Per model; see the models route's reasoning_efforts.
+    KanbanStatus:
+      type: string
+      enum: [Backlog, To Do, In Progress, Review, Done, Rework, Blocked]
+    CommitPolicy:
+      type: string
+      enum: [repo_rules, none, commit, commit_push]
+    KanbanBoard:
+      type: object
+      properties:
+        id: {type: integer}
+        repo_path: {type: string}
+        name: {type: string}
+        backend: {type: [string, "null"]}
+        model: {type: [string, "null"]}
+        effort: {type: [string, "null"]}
+        default_priority:
+          type: integer
+          description: 0 Urgent .. 3 Low.
+        default_commit_policy:
+          $ref: "#/components/schemas/CommitPolicy"
+        default_timeout_min: {type: integer}
+        created_at: {type: number}
+        updated_at: {type: number}
+    KanbanCardInput:
+      type: object
+      description: Owner-settable card fields. `status`, `thread_id`, `last_job_id`, `commit_status`, `note` are bot-owned (400).
+      properties:
+        title: {type: string}
+        description: {type: string}
+        folder: {type: [string, "null"]}
+        backend: {type: [string, "null"]}
+        model: {type: [string, "null"]}
+        effort: {type: [string, "null"]}
+        priority:
+          type: integer
+          minimum: 0
+          maximum: 3
+        branch: {type: [string, "null"]}
+        commit_policy:
+          $ref: "#/components/schemas/CommitPolicy"
+        mode:
+          type: string
+          enum: [do, plan_first]
+        acceptance: {type: [string, "null"]}
+        labels: {type: [string, "null"]}
+        depends_on:
+          type: [integer, "null"]
+          description: A card id that must be Done first.
+        timeout_min: {type: [integer, "null"]}
+        start_at:
+          type: [number, "null"]
+          description: Unix seconds; not picked before it.
+    KanbanCard:
+      type: object
+      properties:
+        id: {type: integer}
+        board_id: {type: integer}
+        title: {type: string}
+        description: {type: string}
+        status:
+          $ref: "#/components/schemas/KanbanStatus"
+        priority: {type: integer}
+        folder: {type: [string, "null"]}
+        backend: {type: [string, "null"]}
+        model: {type: [string, "null"]}
+        effort: {type: [string, "null"]}
+        branch: {type: [string, "null"]}
+        commit_policy:
+          $ref: "#/components/schemas/CommitPolicy"
+        mode: {type: string}
+        acceptance: {type: [string, "null"]}
+        labels: {type: [string, "null"]}
+        depends_on: {type: [integer, "null"]}
+        timeout_min: {type: [integer, "null"]}
+        start_at: {type: [number, "null"]}
+        status_since: {type: number}
+        thread_id: {type: [integer, "null"]}
+        last_job_id: {type: [string, "null"]}
+        commit_status:
+          type: [string, "null"]
+          enum: [Uncommitted, Committed, Pushed, null]
+        note: {type: [string, "null"]}
+        created_at: {type: number}
+        updated_at: {type: number}
+        not_before:
+          type: [number, "null"]
+          description: Earliest pick time (To Do / Rework only).
+        thread_url:
+          type: [string, "null"]
+          description: The card's Discord thread.
+    KanbanPrompt:
+      type: object
+      properties:
+        status:
+          $ref: "#/components/schemas/KanbanStatus"
+        text: {type: string}
+    LoungeEntry:
+      type: object
+      properties:
+        ts: {type: number}
+        agent: {type: string}
+        label: {type: string}
+        msg: {type: string}
+        message: {type: string}
+        channel_id: {type: [integer, "null"]}
+    WorkSprint:
+      type: object
+      properties:
+        iteration_id: {type: string}
+        label: {type: string}
+        name: {type: string}
+        number: {type: integer}
+        path: {type: string}
+        start_date: {type: [string, "null"]}
+        finish_date: {type: [string, "null"]}
+        time_frame: {type: string}
+        work_days: {type: integer}
+        work_days_left: {type: integer}
+    WorkScope:
+      type: object
+      properties:
+        team: {type: string}
+        project: {type: string}
+        scope: {type: string}
+        synced_at: {type: [integer, "null"]}
+        last_error: {type: string}
+        default_sprint: {type: [string, "null"]}
+        sprints:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkSprint"
+    WorkCard:
+      type: object
+      properties:
+        id: {type: integer}
+        type: {type: string}
+        title: {type: string}
+        state: {type: string}
+        assigned_name: {type: string}
+        remaining_work: {type: [number, "null"]}
+        effort: {type: [number, "null"]}
+        tags: {type: string}
+        priority: {type: [integer, "null"]}
+        web_url: {type: string}
+        parent_id: {type: [integer, "null"]}
+        area_path: {type: string}
+        sum: {type: [number, "null"]}
+        mine: {type: boolean}
+    WorkType:
+      type: object
+      properties:
+        ref_name: {type: string}
+        color: {type: string}
+        icon:
+          type: [string, "null"]
+          description: data:image/svg+xml;base64 URL for an img src (never inline SVG).
+        states:
+          type: array
+          items: {type: object}
+    ScheduledTask:
+      type: object
+      properties:
+        id: {type: integer}
+        channel_id: {type: integer}
+        prompt: {type: string}
+        interval_seconds: {type: integer}
+        next_run_at:
+          type: number
+          description: Unix seconds.
+        created_at: {type: number}
+        active:
+          type: integer
+          const: 1
+    Observation:
+      type: object
+      properties:
+        id: {type: integer}
+        memory_session_id: {type: string}
+        project: {type: string}
+        type: {type: string}
+        title: {type: string}
+        subtitle: {type: [string, "null"]}
+        narrative: {type: [string, "null"]}
+        facts:
+          type: array
+          items: {type: string}
+        concepts:
+          type: array
+          items: {type: string}
+        files_read:
+          type: array
+          items: {type: string}
+        files_modified:
+          type: array
+          items: {type: string}
+        prompt_number: {type: integer}
+        discovery_tokens: {type: integer}
+        content_hash: {type: string}
+        created_at: {type: string}
+        created_at_epoch: {type: integer}

@@ -1,0 +1,18 @@
+#!/bin/sh
+# git-guard stamp (docs/git-guard.md): post-commit ALWAYS runs — git's --no-verify skips only
+# pre-commit and commit-msg — so this hook records the commit's own verdict into
+# <git-common-dir>/git-guard.log (the shared dir, so worktree commits stamp one log):
+# `ok` when the pre-commit pending marker is present (the checks ran), `no-verify` when it is
+# not (they were bypassed). The bot's git_guard scan (crates/bot/src/git_guard.rs) reports
+# `no-verify` commits and commits with no stamp at all (hooks disabled at commit time).
+pending="$(git rev-parse --git-common-dir)/git-guard-pending"
+if [ -f "$pending" ]; then flag=ok; else flag=no-verify; fi
+rm -f "$pending"
+log="$(git rev-parse --git-common-dir)/git-guard.log"
+printf '%s %s %s %s %s\n' \
+	"$(git rev-parse HEAD)" \
+	"$(git rev-parse --abbrev-ref HEAD)" \
+	"$(git log -1 --format=%ae)" \
+	"$(date +%s)" \
+	"$flag" >>"$log"
+exit 0

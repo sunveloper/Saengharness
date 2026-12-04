@@ -1,0 +1,14 @@
+target/
+dist/
+.dev/
+spikes/
+config.toml
+config.local.toml
+config.toml.bak-*
+*.db*
+!/.cargo/config.toml
+.wt/
+*.profraw
+
+# Python scripts (scripts/*.py) byte-code; a stray cache blocks `cargo xtask merge` worktree removal
+__pycache__/

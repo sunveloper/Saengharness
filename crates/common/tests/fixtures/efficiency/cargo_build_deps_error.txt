@@ -1,0 +1,62 @@
+   Compiling proc-macro2 v1.0.78
+   Compiling unicode-ident v1.0.12
+   Compiling quote v1.0.35
+   Compiling libc v0.2.153
+   Compiling cfg-if v1.0.0
+   Compiling serde v1.0.196
+   Compiling syn v2.0.48
+   Compiling memchr v2.7.1
+   Compiling itoa v1.0.10
+   Compiling ryu v1.0.16
+   Compiling once_cell v1.19.0
+   Compiling bitflags v2.4.2
+   Compiling smallvec v1.13.1
+   Compiling pin-project-lite v0.2.13
+   Compiling futures-core v0.3.30
+   Compiling bytes v1.5.0
+   Compiling log v0.4.20
+   Compiling autocfg v1.1.0
+   Compiling num-traits v0.2.18
+   Compiling serde_derive v1.0.196
+   Compiling serde_json v1.0.113
+   Compiling thiserror-impl v1.0.56
+   Compiling thiserror v1.0.56
+   Compiling tokio-macros v2.2.0
+   Compiling socket2 v0.5.5
+   Compiling mio v0.8.10
+   Compiling tokio v1.36.0
+   Compiling regex-syntax v0.8.2
+   Compiling aho-corasick v1.1.2
+   Compiling regex-automata v0.4.5
+   Compiling regex v1.10.3
+   Compiling hashbrown v0.14.3
+   Compiling equivalent v1.0.1
+   Compiling indexmap v2.2.3
+   Compiling demo-core v0.3.0 (/work/demo/crates/core)
+   Compiling demo-cli v0.3.0 (/work/demo/crates/cli)
+error[E0308]: mismatched types
+  --> crates/core/src/parse.rs:41:20
+   |
+41 |     let count: usize = items.len() as i32;
+   |                ---   ^^^^^^^^^^^^^^^^^^ expected `usize`, found `i32`
+   |                |
+   |                expected due to this
+
+error[E0599]: no method named `lenn` found for struct `Vec<String>` in the current scope
+  --> crates/core/src/parse.rs:57:19
+   |
+57 |     if names.lenn() > 3 {
+   |              ^^^^ help: there is a method `len` with a similar name
+
+warning: unused variable: `verbose`
+  --> crates/cli/src/main.rs:12:9
+   |
+12 |     let verbose = false;
+   |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_verbose`
+   |
+   = note: `#[warn(unused_variables)]` on by default
+
+Some errors have detailed explanations: E0308, E0599.
+For more information about an error, try `rustc --explain E0308`.
+error: could not compile `demo-core` (lib) due to 2 previous errors
+warning: build failed, waiting for other jobs to finish...

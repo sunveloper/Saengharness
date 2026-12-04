@@ -1,0 +1,70 @@
+[
+  [
+    {
+      "type": 1,
+      "components": [
+        {
+          "type": 3,
+          "options": [],
+          "custom_id": "saengharness:session_limit:backend_select",
+          "disabled": false,
+          "max_values": 1,
+          "min_values": 1,
+          "placeholder": "เลือก backend มาทำงานต่อ (claude ติด limit)"
+        }
+      ]
+    },
+    {
+      "type": 1,
+      "components": [
+        {
+          "type": 2,
+          "custom_id": "saengharness:session_limit:continue_toggle",
+          "label": "ปิด/เปิดส่ง \"continue\" เอง",
+          "style": 2
+        }
+      ]
+    }
+  ],
+  [
+    {
+      "type": 1,
+      "components": [
+        {
+          "type": 3,
+          "options": [],
+          "custom_id": "saengharness:session_limit:backend_select",
+          "disabled": false,
+          "max_values": 1,
+          "min_values": 1,
+          "placeholder": "เลือก backend มาทำงานต่อ (claude ติด limit)"
+        }
+      ]
+    },
+    {
+      "type": 1,
+      "components": [
+        {
+          "type": 2,
+          "custom_id": "saengharness:session_limit:switch",
+          "emoji": {
+            "name": "▶️"
+          },
+          "label": "สลับไปใช้ agy",
+          "style": 3
+        }
+      ]
+    },
+    {
+      "type": 1,
+      "components": [
+        {
+          "type": 2,
+          "custom_id": "saengharness:session_limit:continue_toggle",
+          "label": "ปิด/เปิดส่ง \"continue\" เอง",
+          "style": 2
+        }
+      ]
+    }
+  ]
+]

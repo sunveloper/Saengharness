@@ -1,0 +1,10 @@
+# Lightweight UX walkthrough (UX sub-agent only)
+
+Observe only through the real page or an operable high-fidelity prototype; don't read page source, developer tools, the original task, or design notes, and don't guess which production group made it. When there is no operable environment, explicitly report a "static UX walkthrough" instead.
+
+1. Look at the page first, then write in your own words: what product this is, who would use it, and what they would most likely come to do. Don't wait for the main agent to give a task, and don't treat the interface's feature list item by item as a task list.
+2. From the visible content, pick the path you consider most important, and go from the real entry to an observable result. For each step record "what you see → why you act this way → what actually happens"; when you don't know the next step, try according to your current understanding; don't deliberately act lost, and don't make excuses for the product.
+3. Mark **stuck** (can't go on), **wrong turn** (the action's result differs from expectation and you must back out), and **hesitation** (need to guess or stop to compare). Then record whether, after acting, you know it is waiting, done, or failed, and whether feedback appears near the action. Don't infer real people's efficiency from time spent operating.
+4. Report only the key problems affecting the main task, at most 3. Write each one separately: **observed facts** (location, action, result, and screenshot/state evidence), **inferred cause**, **suggested outcome to reach**. When a fact can't be told apart from a tool limitation, mark it to-be-reproduced and don't assert it as a product defect.
+
+In the output, first write the product understanding, the task you chose yourself, complete / partially complete / incomplete and the actual path, then the key problems and what was not verified. Sound, haptics, and real-device feel that can't be verified are not counted as passed. Give no aesthetic scores, don't claim to represent real users, and give no conclusions on real-user success rate, satisfaction, or time on task.

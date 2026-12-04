@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Saengharness Work</title>
+<!-- /work: read-only mirror of the Azure Boards Sprint Taskboard (docs/work-board.md#page).
+     Script only from /work.js (CSP script-src 'self'); every HTML value is sanitized server-side. -->
+<style>
+:root {
+  --bg: #faf9f8; --side: #f3f2f1; --lane: #ffffff; --cell: #f8f8f8; --card: #ffffff;
+  --line: #edebe9; --text: #323130; --muted: #605e5c; --accent: #0078d4; --red: #a4262c;
+  --shadow: 0 1.6px 3.6px rgba(0,0,0,.13), 0 .3px .9px rgba(0,0,0,.11);
+}
+[data-theme=dark] {
+  --bg: #1b1a19; --side: #252423; --lane: #201f1e; --cell: #292827; --card: #323130;
+  --line: #3b3a39; --text: #f3f2f1; --muted: #a19f9d; --accent: #0078d4; --red: #f1707b;
+  --shadow: 0 1.6px 3.6px rgba(0,0,0,.4), 0 .3px .9px rgba(0,0,0,.3);
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  font-family: "Segoe UI", "Leelawadee UI", system-ui, sans-serif; font-size: 14px;
+  background: var(--bg); color: var(--text); display: flex; overflow: hidden;
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+button, select, input { font: inherit; color: inherit; }
+button { background: transparent; border: 1px solid var(--line); border-radius: 2px; padding: 4px 10px; cursor: pointer; }
+button:hover { background: var(--cell); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.primary:disabled { opacity: .6; cursor: default; }
+select, input[type=search] { background: var(--lane); border: 1px solid var(--line); border-radius: 2px; padding: 4px 8px; }
+.muted { color: var(--muted); }
+.err { color: var(--red); font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+[hidden] { display: none !important; }
+
+/* Sidebar */
+#sidebar { width: 260px; flex: none; background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; }
+.brand { font-weight: 600; font-size: 16px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+#tree { flex: 1; overflow: auto; padding: 8px 0; }
+.t-team { font-weight: 600; padding: 6px 16px 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t-project { color: var(--muted); padding: 2px 16px 2px 26px; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t-sprint { display: block; padding: 4px 16px 4px 38px; color: var(--text); cursor: pointer; border-left: 3px solid transparent; }
+.t-sprint:hover { background: var(--cell); text-decoration: none; }
+.t-sprint.active { background: var(--cell); border-left-color: var(--accent); font-weight: 600; }
+.t-sprint .cur { color: var(--muted); font-size: 11px; margin-left: 6px; }
+.t-error { padding: 2px 16px 4px 26px; }
+.syncbox { padding: 12px 16px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+.syncbox .row { display: flex; align-items: center; gap: 8px; }
+.side-foot { padding: 8px 16px 12px; display: flex; gap: 6px; }
+
+/* Main */
+#main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#head { padding: 12px 20px 0; border-bottom: 1px solid var(--line); }
+#teamName { font-size: 20px; font-weight: 600; margin: 0 0 8px; }
+.headrow { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-bottom: 8px; }
+.tabs { display: flex; gap: 16px; margin-right: 8px; }
+.tab { padding: 6px 0; border-bottom: 2px solid transparent; }
+.tab.active { border-bottom-color: var(--accent); font-weight: 600; }
+.spacer { flex: 1; }
+#filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 20px; border-bottom: 1px solid var(--line); }
+#keyword { width: 220px; }
+.fsel { position: relative; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.fsel > details > summary { list-style: none; cursor: pointer; padding: 4px 8px; border: 1px solid var(--line); border-radius: 2px; background: var(--lane); }
+.fsel > details > summary::-webkit-details-marker { display: none; }
+.fsel > details[open] > summary { border-color: var(--accent); }
+.fopts { position: absolute; z-index: 5; top: 100%; left: 0; margin-top: 2px; min-width: 200px; max-width: 360px; max-height: 320px; overflow: auto; background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow); padding: 4px 0; }
+.fopts label { display: flex; gap: 6px; align-items: center; padding: 4px 10px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fopts label:hover { background: var(--cell); }
+.chip { display: inline-flex; align-items: center; gap: 4px; background: var(--cell); border: 1px solid var(--line); border-radius: 12px; padding: 1px 4px 1px 8px; font-size: 12px; max-width: 220px; }
+.chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip button { border: 0; padding: 0 4px; line-height: 1; }
+
+/* Grid */
+#gridWrap { flex: 1; overflow: auto; }
+#grid { min-width: max-content; padding: 0 20px 20px; }
+.ghead, .lane { display: grid; grid-template-columns: var(--cols); gap: 0; }
+.ghead { position: sticky; top: 0; z-index: 2; background: var(--bg); border-bottom: 1px solid var(--line); }
+.ghead > div { padding: 10px 8px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ghead .total { color: var(--muted); font-weight: 400; margin-left: 6px; }
+.ghead button { border: 0; padding: 0; color: var(--accent); font-weight: 400; }
+.lane { background: var(--lane); border-bottom: 1px solid var(--line); }
+.lane > .cell { min-width: 220px; background: var(--cell); margin: 4px 0 4px 4px; padding: 4px; display: flex; flex-direction: column; gap: 6px; min-height: 64px; }
+.lane > .pcell { width: 200px; padding: 4px 4px 4px 0; display: flex; gap: 2px; align-items: flex-start; }
+.pcell .card { flex: 1; min-width: 0; }
+.pcell .rtotal { font-size: 12px; color: var(--muted); padding: 2px 0 0 22px; }
+.toggle { border: 0; padding: 2px 4px; width: 22px; color: var(--muted); flex: none; }
+.lane.collapsed { grid-template-columns: 1fr; }
+.lane.collapsed > .cline { display: flex; align-items: center; gap: 6px; padding: 8px 0; cursor: pointer; min-width: 0; }
+.cline .ttl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ticon { width: 14px; height: 14px; flex: none; }
+
+/* Card */
+.card { background: var(--card); border-left: 4px solid var(--muted); box-shadow: var(--shadow); border-radius: 2px; padding: 6px 8px; cursor: pointer; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.card:hover { outline: 1px solid var(--accent); }
+.card .top { display: flex; gap: 6px; align-items: flex-start; }
+.card .ticon { margin-top: 2px; }
+.card .title { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; word-break: break-word; }
+.card .title b { margin-right: 4px; }
+.state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+.who { display: flex; align-items: center; gap: 6px; font-size: 12px; min-width: 0; }
+.who .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.who .sum { margin-left: auto; color: var(--text); font-weight: 600; }
+.avatar { width: 20px; height: 20px; border-radius: 50%; color: #fff; font-size: 9px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.avatar.big { width: 28px; height: 28px; font-size: 11px; }
+#empty { padding: 40px 20px; }
+
+/* Modal */
+#modal { position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 10; display: flex; align-items: flex-start; justify-content: center; padding: 32px 24px; }
+.dlg { background: var(--lane); color: var(--text); width: min(1400px, 100%); max-height: 100%; overflow: auto; box-shadow: 0 25.6px 57.6px rgba(0,0,0,.22); border-left: 4px solid var(--muted); border-top: 4px solid var(--muted); }
+.dlg.full { width: 100%; height: 100%; }
+.mhead { padding: 12px 20px 8px; border-bottom: 1px solid var(--line); }
+.mcaps { font-size: 11px; font-weight: 600; letter-spacing: .5px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.mtitle { font-size: 20px; font-weight: 600; margin: 6px 0; word-break: break-word; }
+.mrow { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 13px; }
+.mrow .spacer { flex: 1; }
+.mrow2 { display: flex; gap: 28px; flex-wrap: wrap; padding: 8px 20px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.kv { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.kv .k { color: var(--muted); width: 56px; flex: none; }
+.kv .v { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pill { background: var(--cell); border: 1px solid var(--line); border-radius: 10px; padding: 0 8px; font-size: 12px; }
+.icon-btn { border: 0; padding: 2px 6px; font-size: 16px; color: var(--muted); }
+.mbody { display: grid; grid-template-columns: var(--mcols, 2fr 1fr 1fr); gap: 24px; padding: 16px 20px 24px; }
+@media (max-width: 900px) {
+  .mbody { grid-template-columns: 1fr; }
+  #sidebar { width: 200px; }
+}
+.group { margin-bottom: 18px; min-width: 0; }
+.group > h3 { font-size: 14px; font-weight: 600; margin: 0 0 8px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+.field { margin-bottom: 10px; min-width: 0; }
+.field .label { font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+.field .value { word-break: break-word; white-space: pre-wrap; }
+.html { max-height: 480px; overflow: auto; border: 1px solid var(--line); padding: 8px 10px; background: var(--card); word-break: break-word; }
+.html img { max-width: 100%; height: auto; }
+.html table { border-collapse: collapse; }
+.html td, .html th { border: 1px solid var(--line); padding: 2px 6px; }
+.html pre { white-space: pre-wrap; }
+.rel { display: flex; align-items: center; gap: 6px; padding: 4px 0; font-size: 13px; min-width: 0; }
+.rel .ttl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.rel-kind { font-size: 12px; color: var(--muted); margin-top: 6px; }
+.comment { display: flex; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.comment .cbody { flex: 1; min-width: 0; }
+.comment .cmeta { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.comment .cmeta b { color: var(--text); margin-right: 6px; }
+.comment .html { max-height: none; border: 0; padding: 0; background: transparent; }
+</style>
+</head>
+<body>
+<aside id="sidebar">
+  <div class="brand">Saengharness Work</div>
+  <nav id="tree" aria-label="Sprints"></nav>
+  <div class="syncbox">
+    <div class="row">
+      <button id="syncBtn" class="primary" type="button">Sync</button>
+      <span id="syncedAt" class="muted"></span>
+    </div>
+    <div id="syncError" class="err" hidden></div>
+  </div>
+  <div class="side-foot">
+    <button id="themeBtn" type="button" title="Toggle theme">Theme</button>
+    <button id="secretBtn" type="button" title="Set API secret">Secret</button>
+  </div>
+</aside>
+<main id="main">
+  <header id="head">
+    <h1 id="teamName">Taskboard</h1>
+    <div class="headrow">
+      <nav class="tabs"><span class="tab active">Taskboard</span></nav>
+      <select id="sprintPick" aria-label="Sprint"></select>
+      <select id="personPick" aria-label="Person"><option value="">Person: All</option></select>
+      <span class="spacer"></span>
+      <span id="dates"></span>
+      <span id="workDays" class="muted"></span>
+      <a id="azdoLink" target="_blank" rel="noopener noreferrer" hidden>Open in Azure DevOps</a>
+    </div>
+  </header>
+  <div id="filters">
+    <input id="keyword" type="search" placeholder="Filter by keyword" aria-label="Keyword">
+    <div class="fsel" data-filter="type" data-label="Types"></div>
+    <div class="fsel" data-filter="person" data-label="Person"></div>
+    <div class="fsel" data-filter="state" data-label="States"></div>
+    <div class="fsel" data-filter="tag" data-label="Tags"></div>
+    <div class="fsel" data-filter="area" data-label="Area"></div>
+    <div class="fsel" data-filter="parent" data-label="Parent Work Item"></div>
+    <button id="clearFilters" type="button" title="Clear all filters">x</button>
+  </div>
+  <div id="gridWrap">
+    <div id="grid"></div>
+    <div id="empty" class="muted">Loading...</div>
+  </div>
+</main>
+<div id="modal" hidden>
+  <div class="dlg" id="dlg" role="dialog" aria-modal="true" aria-labelledby="mTitle"></div>
+</div>
+<script src="/work.js"></script>
+</body>
+</html>

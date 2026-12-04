@@ -1,0 +1,411 @@
+//! Gemini (agy) model/effort profile picked on the main dashboard. One SQLite row
+//! (`SCHEMA`) holds the profile; the body is `{"model": .., "efforts": {model: effort}}`.
+//! Precedence for a run: thread `!model` > dashboard pick > `AGY_MODEL` fallback.
+use rusqlite::{Connection, OptionalExtension};
+use std::collections::BTreeMap;
+
+use crate::t;
+
+/// Table holding the single profile row (`id = 1`). Wave 2 adds it to `MIGRATIONS`.
+pub const SCHEMA: &str =
+    "CREATE TABLE agy_profile (id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL);";
+/// Select option value meaning "no override".
+pub const DEFAULT_OPTION: &str = "__default__";
+pub const DEFAULT_EFFORT: &str = "medium";
+fn default_label() -> &'static str {
+    t!(th: "ค่า default (config)", en: "Default (config)")
+}
+
+/// One pickable agy model. `efforts` empty = the model takes no `--effort`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelSpec {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub emoji: &'static str,
+    pub efforts: &'static [&'static str],
+}
+
+pub const MODELS: &[ModelSpec] = &[
+    ModelSpec {
+        id: "gemini-3.8-flash",
+        label: "Gemini 3.8 Flash",
+        emoji: "⚡",
+        efforts: &["low", "medium", "high"],
+    },
+    ModelSpec {
+        id: "Gemini 4 Argon",
+        label: "Gemini 4 Argon (Ultra)",
+        emoji: "💎",
+        efforts: &[],
+    },
+];
+
+impl ModelSpec {
+    /// The select-option description (language of the moment).
+    pub fn description(&self) -> &'static str {
+        if self.efforts.is_empty() {
+            t!(
+                th: "ต้องใช้แผน Ultra — ไม่มี effort",
+                en: "Needs the Ultra plan — no effort"
+            )
+        } else {
+            t!(
+                th: "`gemini-3.8-flash` — เร็ว เลือก effort ได้",
+                en: "`gemini-3.8-flash` — fast, effort is selectable"
+            )
+        }
+    }
+}
+
+pub fn spec(model: Option<&str>) -> Option<&'static ModelSpec> {
+    let model = model?;
+    MODELS.iter().find(|m| m.id == model)
+}
+
+/// Quoted form of an optional string (`'x'`, or `None`), for error texts the owner sees verbatim.
+fn quote_repr(s: Option<&str>) -> String {
+    match s {
+        None => "None".into(),
+        Some(s) => format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'")),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ProfileError {
+    #[error("unknown Gemini model: {}", quote_repr(Some(.0)))]
+    UnknownModel(String),
+    #[error("effort {} is not valid for {}", quote_repr(Some(.effort)), quote_repr(.model.as_deref()))]
+    BadEffort {
+        effort: String,
+        model: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Profile {
+    model: Option<String>,
+    efforts: BTreeMap<String, String>,
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        let efforts = MODELS
+            .iter()
+            .filter(|m| !m.efforts.is_empty())
+            .map(|m| (m.id.to_string(), DEFAULT_EFFORT.to_string()))
+            .collect();
+        Self {
+            model: None,
+            efforts,
+        }
+    }
+}
+
+impl Profile {
+    /// Parse a stored body; anything invalid falls back to the default.
+    pub fn from_json(body: &str) -> Self {
+        let mut p = Self::default();
+        let Ok(serde_json::Value::Object(raw)) = serde_json::from_str(body) else {
+            tracing::warn!(
+                len = body.len(),
+                reason = "not a JSON object",
+                "agy: profile body invalid"
+            );
+            return p;
+        };
+        let model = raw
+            .get("model")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if spec(Some(model)).is_some() {
+            p.model = Some(model.to_string());
+        }
+        if let Some(stored) = raw.get("efforts").and_then(|v| v.as_object()) {
+            for (key, value) in p.efforts.iter_mut() {
+                let v = stored
+                    .get(key)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_lowercase();
+                if effort_choices(Some(key)).contains(&v.as_str()) {
+                    *value = v;
+                }
+            }
+        }
+        p
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::json!({ "model": self.model, "efforts": self.efforts }).to_string()
+    }
+
+    /// Dashboard-picked model id; None = no override.
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
+    /// Effort remembered for `model` (None = the picked one); "" when it takes none.
+    pub fn effort(&self, model: Option<&str>) -> String {
+        let resolved = model.or(self.model());
+        self.efforts
+            .get(resolved.unwrap_or(""))
+            .cloned()
+            // silent-ok: HashMap lookup: no effort stored means empty effort
+            .unwrap_or_default()
+    }
+
+    /// Pick a model (None = no override); returns its effort ("" if none).
+    pub fn set_model(&mut self, model: Option<&str>) -> Result<String, ProfileError> {
+        if let Some(m) = model
+            && spec(Some(m)).is_none()
+        {
+            return Err(ProfileError::UnknownModel(m.to_string()));
+        }
+        self.model = model.map(str::to_string);
+        Ok(self.effort(Some(model.unwrap_or(""))))
+    }
+
+    /// Set the effort of `model` (None = the picked one).
+    pub fn set_effort(&mut self, effort: &str, model: Option<&str>) -> Result<(), ProfileError> {
+        let resolved = model.or(self.model()).map(str::to_string);
+        if !effort_choices(resolved.as_deref()).contains(&effort) {
+            return Err(ProfileError::BadEffort {
+                effort: effort.to_string(),
+                model: resolved,
+            });
+        }
+        self.efforts
+            // silent-ok: Option model: no override is stored under the empty key
+            .insert(resolved.unwrap_or_default(), effort.to_string());
+        Ok(())
+    }
+
+    /// `--model`/`--effort` flags for one agy run plus the badge naming what it ran on.
+    /// `thread_effort` (the thread's effort pick) beats the dashboard effort when it is on
+    /// the model's ladder. No model anywhere = no flags, no badge.
+    pub fn cli_flags(
+        &self,
+        thread_model: &str,
+        fallback_model: &str,
+        thread_effort: &str,
+    ) -> (Vec<String>, Option<String>) {
+        let model = [thread_model, self.model().unwrap_or(""), fallback_model]
+            .into_iter()
+            .find(|m| !m.is_empty());
+        let Some(model) = model else {
+            return (vec![], None);
+        };
+        let mut flags = vec!["--model".to_string(), model.to_string()];
+        let ladder = effort_choices(Some(model));
+        let effort = if ladder.is_empty() {
+            String::new()
+        } else if ladder.contains(&thread_effort) {
+            thread_effort.to_string()
+        } else {
+            self.effort(Some(model))
+        };
+        let label = model_label(Some(model));
+        if effort.is_empty() {
+            return (flags, Some(label));
+        }
+        flags.extend(["--effort".to_string(), effort.clone()]);
+        (flags, Some(format!("{label}·{effort}")))
+    }
+
+    /// One-line summary for the dashboard embed.
+    pub fn summary(&self) -> String {
+        let label = model_label(self.model());
+        let effort = if self.model.is_some() {
+            self.effort(None)
+        } else {
+            String::new()
+        };
+        if effort.is_empty() {
+            format!("`{label}`")
+        } else {
+            format!("`{label}` · effort `{effort}`")
+        }
+    }
+}
+
+pub fn model_label(model: Option<&str>) -> String {
+    match (spec(model), model) {
+        (Some(s), _) => s.label.to_string(),
+        (None, Some(m)) if !m.is_empty() => m.to_string(),
+        _ => default_label().to_string(),
+    }
+}
+
+pub fn effort_choices(model: Option<&str>) -> &'static [&'static str] {
+    spec(model).map_or(&[], |s| s.efforts)
+}
+
+/// One rung down the ladder; None at the bottom, off the ladder, or without a ladder.
+pub fn lower_effort(model: Option<&str>, effort: &str) -> Option<&'static str> {
+    let ladder = effort_choices(model);
+    let i = ladder.iter().position(|e| *e == effort)?;
+    i.checked_sub(1).map(|j| ladder[j])
+}
+
+/// Stored profile; a missing or unreadable row is the default.
+pub fn load(conn: &Connection) -> Profile {
+    match conn
+        .query_row("SELECT body FROM agy_profile WHERE id = 1", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()
+    {
+        Ok(Some(body)) => {
+            let p = Profile::from_json(&body);
+            tracing::info!(
+                model = p.model().unwrap_or(""),
+                outcome = "stored",
+                "agy: profile read"
+            );
+            p
+        }
+        Ok(None) => {
+            tracing::info!(outcome = "default", reason = "no row", "agy: profile read");
+            Profile::default()
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, outcome = "default", "agy: profile read failed");
+            Profile::default()
+        }
+    }
+}
+
+pub fn save(conn: &Connection, p: &Profile) -> rusqlite::Result<()> {
+    let body = p.to_json();
+    if let Err(e) = conn.execute(
+        "INSERT INTO agy_profile (id, body) VALUES (1, ?1) \
+         ON CONFLICT(id) DO UPDATE SET body = excluded.body",
+        [&body],
+    ) {
+        tracing::warn!(error = %e, "agy: profile write failed");
+        return Err(e);
+    }
+    tracing::info!(
+        model = p.model().unwrap_or(""),
+        effort = p.effort(None),
+        "agy: profile written"
+    );
+    Ok(())
+}
+
+/// Effort select of the main dashboard; present only when the picked model has a ladder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffortSelect {
+    pub model: String,
+    pub placeholder: String,
+    pub choices: &'static [&'static str],
+    pub default: String,
+}
+
+/// What the main dashboard's agy selects show (custom ids `agy_model` / `agy_effort`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DashboardSelects {
+    pub model_placeholder: String,
+    /// Option value marked default: the picked model id or `DEFAULT_OPTION`.
+    pub model_default: String,
+    pub effort: Option<EffortSelect>,
+}
+
+pub fn dashboard_selects(p: &Profile) -> DashboardSelects {
+    let model = p.model();
+    let label = model_label(model);
+    let effort = model
+        .filter(|m| !effort_choices(Some(m)).is_empty())
+        .map(|m| {
+            let current = p.effort(Some(m));
+            EffortSelect {
+                model: m.to_string(),
+                placeholder: format!("🎚️ Gemini Effort ({label}: {current})"),
+                choices: effort_choices(Some(m)),
+                default: current,
+            }
+        });
+    DashboardSelects {
+        model_placeholder: t!(
+            th: format!("♊ Gemini Model (ปัจจุบัน: {label})"),
+            en: format!("♊ Gemini Model (current: {label})")
+        ),
+        model_default: model.unwrap_or(DEFAULT_OPTION).to_string(),
+        effort,
+    }
+}
+
+/// The gemini [`crate::model_resolve::ModelStore`]: the `agy_profile` row behind a lock.
+pub struct DbStore(common::store::Db);
+
+impl DbStore {
+    pub fn new(conn: Connection) -> Self {
+        Self(common::store::Db::new(conn))
+    }
+}
+
+impl crate::model_resolve::ModelStore for DbStore {
+    fn table(&self) -> Vec<crate::claude::profile::ModelSpec> {
+        MODELS
+            .iter()
+            .map(|m| crate::claude::profile::ModelSpec {
+                key: m.id,
+                api_id: m.id,
+                label: m.label,
+                emoji: m.emoji,
+                description: m.description(),
+                efforts: m.efforts,
+                plan: None,
+            })
+            .collect()
+    }
+
+    fn model(&self) -> Option<String> {
+        load(&self.0.conn()).model().map(str::to_owned)
+    }
+
+    fn effort(&self, model: &str) -> Option<String> {
+        let ladder = effort_choices(Some(model));
+        if ladder.is_empty() {
+            return None;
+        }
+        let stored = load(&self.0.conn()).effort(Some(model));
+        if ladder.contains(&stored.as_str()) {
+            return Some(stored);
+        }
+        let fallback = if ladder.contains(&DEFAULT_EFFORT) {
+            DEFAULT_EFFORT
+        } else {
+            ladder[0]
+        };
+        tracing::warn!(
+            model,
+            stored = %stored,
+            effort = fallback,
+            reason = "stored effort not on the ladder",
+            "agy: profile effort fallback"
+        );
+        Some(fallback.to_owned())
+    }
+
+    fn set(&self, model: Option<&str>, effort: Option<&str>) -> Result<(), String> {
+        tracing::info!(
+            model = model.unwrap_or(""),
+            effort = effort.unwrap_or(""),
+            "agy: profile set"
+        );
+        let conn = self.0.conn();
+        let mut p = load(&conn);
+        let rejected = |e: ProfileError| {
+            tracing::warn!(error = %e, "agy: profile set rejected");
+            e.to_string()
+        };
+        p.set_model(model).map_err(rejected)?;
+        if let (Some(m), Some(e)) = (model, effort.filter(|e| !e.is_empty())) {
+            p.set_effort(e, Some(m)).map_err(rejected)?;
+        }
+        save(&conn, &p).map_err(|e| e.to_string())
+    }
+}

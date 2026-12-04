@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Falling Sand Physics Simulation</title>
+  <style>
+    :root {
+      --bg-dark: #121316;
+      --panel-bg: #1c1d22;
+      --panel-border: #2e3038;
+      --text-main: #f0f2f5;
+      --text-muted: #9ba1ad;
+      --accent: #4361ee;
+      --empty-col: #1e1e24;
+      --sand-col: #e9c46a;
+      --water-col: #457b9d;
+      --wall-col: #6c757d;
+      --acid-col: #55ff33;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+    }
+
+    body {
+      background-color: var(--bg-dark);
+      color: var(--text-main);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .container {
+      background-color: var(--panel-bg);
+      border: 1px solid var(--panel-border);
+      border-radius: 16px;
+      padding: 28px;
+      box-shadow: 0 20px 40px rgba(0, 0, 0, 0.45);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 24px;
+      max-width: 520px;
+      width: 100%;
+    }
+
+    header {
+      text-align: center;
+    }
+
+    header h1 {
+      font-size: 1.5rem;
+      letter-spacing: -0.5px;
+      margin-bottom: 6px;
+      font-weight: 700;
+    }
+
+    header p {
+      color: var(--text-muted);
+      font-size: 0.85rem;
+    }
+
+    .canvas-wrapper {
+      position: relative;
+      padding: 6px;
+      background: #15161a;
+      border: 1px solid var(--panel-border);
+      border-radius: 10px;
+      box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.6);
+    }
+
+    canvas {
+      width: 400px;
+      height: 400px;
+      display: block;
+      background-color: var(--empty-col);
+      border-radius: 4px;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      cursor: crosshair;
+    }
+
+    .controls {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .button-group {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+    }
+
+    .btn-material {
+      background: #262830;
+      color: var(--text-muted);
+      border: 1px solid var(--panel-border);
+      padding: 10px 6px;
+      border-radius: 8px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s ease-in-out;
+    }
+
+    .btn-material .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+    }
+
+    .btn-material:hover {
+      background: #31343f;
+      color: var(--text-main);
+      border-color: #434756;
+    }
+
+    .btn-material.active {
+      background: #383c4a;
+      color: #fff;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px var(--accent);
+    }
+
+    .btn-material[data-type="1"] .dot { background-color: var(--sand-col); }
+    .btn-material[data-type="2"] .dot { background-color: var(--water-col); }
+    .btn-material[data-type="3"] .dot { background-color: var(--wall-col); }
+    .btn-material[data-type="4"] .dot { background-color: var(--acid-col); box-shadow: 0 0 6px var(--acid-col); }
+
+    .slider-container {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: #23252c;
+      padding: 10px 16px;
+      border-radius: 8px;
+      border: 1px solid var(--panel-border);
+      font-size: 0.85rem;
+      color: var(--text-muted);
+    }
+
+    .slider-container input[type="range"] {
+      width: 55%;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .slider-value {
+      font-weight: 600;
+      color: var(--text-main);
+      min-width: 24px;
+      text-align: right;
+    }
+
+    .btn-clear {
+      width: 100%;
+      background: #2a2327;
+      color: #ff6b6b;
+      border: 1px solid #4a2d34;
+      padding: 12px;
+      border-radius: 8px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease-in-out;
+    }
+
+    .btn-clear:hover {
+      background: #3d2a32;
+      border-color: #ff6b6b;
+      color: #fff;
+    }
+
+    .btn-clear:active {
+      transform: scale(0.99);
+    }
+  </style>
+</head>
+<body>
+
+  <div class="container">
+    <header>
+      <h1>Falling Sand Simulation</h1>
+      <p>A cellular automata particle physics simulation</p>
+    </header>
+
+    <div class="canvas-wrapper">
+      <canvas id="simCanvas" width="120" height="120"></canvas>
+    </div>
+
+    <div class="controls">
+      <div class="button-group">
+        <button class="btn-material active" data-type="1">
+          <span class="dot"></span>
+          Sand
+        </button>
+        <button class="btn-material" data-type="2">
+          <span class="dot"></span>
+          Water
+        </button>
+        <button class="btn-material" data-type="3">
+          <span class="dot"></span>
+          Wall
+        </button>
+        <button class="btn-material" data-type="4">
+          <span class="dot"></span>
+          Acid
+        </button>
+      </div>
+
+      <div class="slider-container">
+        <span>Brush Size</span>
+        <input type="range" id="brushSize" min="1" max="10" value="3">
+        <span class="slider-value" id="brushVal">3</span>
+      </div>
+
+      <button class="btn-clear" id="btnClear">Clear Canvas</button>
+    </div>
+  </div>
+
+  <script>
+    const GRID_SIZE = 120;
+    const canvas = document.getElementById('simCanvas');
+    const ctx = canvas.getContext('2d', { alpha: false });
+
+    const EMPTY = 0;
+    const SAND = 1;
+    const WATER = 2;
+    const WALL = 3;
+    const ACID = 4;
+
+    const COLOR_PALETTE = new Uint32Array([
+      0xFF241E1E,
+      0xFF6AC4E9,
+      0xFF9D7B45,
+      0xFF7D756C,
+      0xFF33FF55
+    ]);
+
+    let grid = new Uint8Array(GRID_SIZE * GRID_SIZE);
+    let updated = new Uint8Array(GRID_SIZE * GRID_SIZE);
+
+    const imgData = ctx.createImageData(GRID_SIZE, GRID_SIZE);
+    const pixelBuffer = new Uint32Array(imgData.data.buffer);
+
+    let activeMaterial = SAND;
+    let brushRadius = 3;
+    let isMouseDown = false;
+    let lastMousePos = null;
+
+    function updatePhysics() {
+      updated.fill(0);
+
+      for (let y = GRID_SIZE - 1; y >= 0; y--) {
+        const leftToRight = Math.random() < 0.5;
+        const xStart = leftToRight ? 0 : GRID_SIZE - 1;
+        const xEnd = leftToRight ? GRID_SIZE : -1;
+        const xStep = leftToRight ? 1 : -1;
+
+        for (let x = xStart; x !== xEnd; x += xStep) {
+          const idx = y * GRID_SIZE + x;
+          const type = grid[idx];
+
+          if (type === EMPTY || type === WALL || updated[idx] === 1) {
+            continue;
+          }
+
+          if (type === SAND) {
+            const belowY = y + 1;
+            if (belowY < GRID_SIZE) {
+              const belowIdx = belowY * GRID_SIZE + x;
+              const belowType = grid[belowIdx];
+
+              if (belowType === EMPTY || belowType === WATER || belowType === ACID) {
+                grid[idx] = belowType;
+                grid[belowIdx] = SAND;
+                updated[belowIdx] = 1;
+                if (belowType !== EMPTY) updated[idx] = 1;
+                continue;
+              }
+
+              const dir = Math.random() < 0.5 ? 1 : -1;
+              let moved = false;
+              for (let i = 0; i < 2; i++) {
+                const nx = x + (i === 0 ? dir : -dir);
+                if (nx >= 0 && nx < GRID_SIZE) {
+                  const diagIdx = belowY * GRID_SIZE + nx;
+                  const diagType = grid[diagIdx];
+                  if (diagType === EMPTY || diagType === WATER || diagType === ACID) {
+                    grid[idx] = diagType;
+                    grid[diagIdx] = SAND;
+                    updated[diagIdx] = 1;
+                    if (diagType !== EMPTY) updated[idx] = 1;
+                    moved = true;
+                    break;
+                  }
+                }
+              }
+              if (moved) continue;
+            }
+          }
+
+          else if (type === WATER) {
+            const belowY = y + 1;
+            let moved = false;
+
+            if (belowY < GRID_SIZE) {
+              const belowIdx = belowY * GRID_SIZE + x;
+              if (grid[belowIdx] === EMPTY) {
+                grid[idx] = EMPTY;
+                grid[belowIdx] = WATER;
+                updated[belowIdx] = 1;
+                continue;
+              }
+
+              const dir = Math.random() < 0.5 ? 1 : -1;
+              for (let i = 0; i < 2; i++) {
+                const nx = x + (i === 0 ? dir : -dir);
+                if (nx >= 0 && nx < GRID_SIZE) {
+                  const diagIdx = belowY * GRID_SIZE + nx;
+                  if (grid[diagIdx] === EMPTY) {
+                    grid[idx] = EMPTY;
+                    grid[diagIdx] = WATER;
+                    updated[diagIdx] = 1;
+                    moved = true;
+                    break;
+                  }
+                }
+              }
+              if (moved) continue;
+            }
+
+            const hDir = Math.random() < 0.5 ? 1 : -1;
+            for (let i = 0; i < 2; i++) {
+              const nx = x + (i === 0 ? hDir : -hDir);
+              if (nx >= 0 && nx < GRID_SIZE) {
+                const sideIdx = y * GRID_SIZE + nx;
+                if (grid[sideIdx] === EMPTY) {
+                  grid[idx] = EMPTY;
+                  grid[sideIdx] = WATER;
+                  updated[sideIdx] = 1;
+                  moved = true;
+                  break;
+                }
+              }
+            }
+          }
+
+          else if (type === ACID) {
+            const neighbors = [
+              { nx: x, ny: y + 1 },
+              { nx: x, ny: y - 1 },
+              { nx: x + 1, ny: y },
+              { nx: x - 1, ny: y }
+            ];
+
+            if (Math.random() < 0.5) neighbors.reverse();
+
+            let dissolved = false;
+            for (const n of neighbors) {
+              if (n.nx >= 0 && n.nx < GRID_SIZE && n.ny >= 0 && n.ny < GRID_SIZE) {
+                const targetIdx = n.ny * GRID_SIZE + n.nx;
+                const targetType = grid[targetIdx];
+                if (targetType === SAND || targetType === WALL) {
+                  grid[idx] = EMPTY;
+                  grid[targetIdx] = EMPTY;
+                  updated[idx] = 1;
+                  updated[targetIdx] = 1;
+                  dissolved = true;
+                  break;
+                }
+              }
+            }
+            if (dissolved) continue;
+
+            const belowY = y + 1;
+            let moved = false;
+
+            if (belowY < GRID_SIZE) {
+              const belowIdx = belowY * GRID_SIZE + x;
+              if (grid[belowIdx] === EMPTY) {
+                grid[idx] = EMPTY;
+                grid[belowIdx] = ACID;
+                updated[belowIdx] = 1;
+                continue;
+              }
+
+              const dir = Math.random() < 0.5 ? 1 : -1;
+              for (let i = 0; i < 2; i++) {
+                const nx = x + (i === 0 ? dir : -dir);
+                if (nx >= 0 && nx < GRID_SIZE) {
+                  const diagIdx = belowY * GRID_SIZE + nx;
+                  if (grid[diagIdx] === EMPTY) {
+                    grid[idx] = EMPTY;
+                    grid[diagIdx] = ACID;
+                    updated[diagIdx] = 1;
+                    moved = true;
+                    break;
+                  }
+                }
+              }
+              if (moved) continue;
+            }
+
+            const hDir = Math.random() < 0.5 ? 1 : -1;
+            for (let i = 0; i < 2; i++) {
+              const nx = x + (i === 0 ? hDir : -hDir);
+              if (nx >= 0 && nx < GRID_SIZE) {
+                const sideIdx = y * GRID_SIZE + nx;
+                if (grid[sideIdx] === EMPTY) {
+                  grid[idx] = EMPTY;
+                  grid[sideIdx] = ACID;
+                  updated[sideIdx] = 1;
+                  moved = true;
+                  break;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    function render() {
+      const len = grid.length;
+      for (let i = 0; i < len; i++) {
+        pixelBuffer[i] = COLOR_PALETTE[grid[i]];
+      }
+      ctx.putImageData(imgData, 0, 0);
+    }
+
+    function loop() {
+      if (isMouseDown && lastMousePos) {
+        paintParticles(lastMousePos.x, lastMousePos.y, brushRadius, activeMaterial);
+      }
+      updatePhysics();
+      render();
+      requestAnimationFrame(loop);
+    }
+
+    function paintParticles(cx, cy, radius, material) {
+      const r2 = radius * radius;
+      const minX = Math.max(0, Math.floor(cx - radius));
+      const maxX = Math.min(GRID_SIZE - 1, Math.ceil(cx + radius));
+      const minY = Math.max(0, Math.floor(cy - radius));
+      const maxY = Math.min(GRID_SIZE - 1, Math.ceil(cy + radius));
+
+      for (let py = minY; py <= maxY; py++) {
+        for (let px = minX; px <= maxX; px++) {
+          const dx = px - cx;
+          const dy = py - cy;
+          if (dx * dx + dy * dy <= r2) {
+            const idx = py * GRID_SIZE + px;
+            if (material === WALL) {
+              grid[idx] = WALL;
+            } else {
+              if (grid[idx] === EMPTY && Math.random() < 0.85) {
+                grid[idx] = material;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    function getGridCoordinates(e) {
+      const rect = canvas.getBoundingClientRect();
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+      const scaleX = GRID_SIZE / rect.width;
+      const scaleY = GRID_SIZE / rect.height;
+      return {
+        x: Math.min(Math.max((clientX - rect.left) * scaleX, 0), GRID_SIZE - 1),
+        y: Math.min(Math.max((clientY - rect.top) * scaleY, 0), GRID_SIZE - 1)
+      };
+    }
+
+    canvas.addEventListener('mousedown', (e) => {
+      isMouseDown = true;
+      lastMousePos = getGridCoordinates(e);
+      paintParticles(lastMousePos.x, lastMousePos.y, brushRadius, activeMaterial);
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!isMouseDown) return;
+      lastMousePos = getGridCoordinates(e);
+    });
+
+    window.addEventListener('mouseup', () => {
+      isMouseDown = false;
+      lastMousePos = null;
+    });
+
+    canvas.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      isMouseDown = true;
+      lastMousePos = getGridCoordinates(e);
+      paintParticles(lastMousePos.x, lastMousePos.y, brushRadius, activeMaterial);
+    }, { passive: false });
+
+    window.addEventListener('touchmove', (e) => {
+      if (!isMouseDown) return;
+      lastMousePos = getGridCoordinates(e);
+    }, { passive: false });
+
+    window.addEventListener('touchend', () => {
+      isMouseDown = false;
+      lastMousePos = null;
+    });
+
+    const materialButtons = document.querySelectorAll('.btn-material');
+    materialButtons.forEach(btn => {
+      btn.addEventListener('click', () => {
+        materialButtons.forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        activeMaterial = parseInt(btn.getAttribute('data-type'), 10);
+      });
+    });
+
+    const brushSlider = document.getElementById('brushSize');
+    const brushDisplay = document.getElementById('brushVal');
+    brushSlider.addEventListener('input', (e) => {
+      brushRadius = parseInt(e.target.value, 10);
+      brushDisplay.textContent = brushRadius;
+    });
+
+    document.getElementById('btnClear').addEventListener('click', () => {
+      grid.fill(EMPTY);
+      updated.fill(0);
+    });
+
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>

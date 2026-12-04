@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Procedural Dungeon Crawler - Fog of War</title>
+  <style>
+    :root {
+      --bg-color: #0b0e14;
+      --card-bg: #151922;
+      --accent: #55ff33;
+      --accent-dim: #2b801a;
+      --text: #e2e8f0;
+      --border: #232936;
+      --wall-color: #4a4e69;
+      --floor-color: #9a8c98;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background-color: var(--bg-color);
+      background-image: 
+        linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+      background-size: 20px 20px;
+      color: var(--text);
+      font-family: 'Consolas', 'Courier New', monospace;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .main-container {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 16px;
+      background: var(--card-bg);
+      padding: 24px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.7);
+    }
+
+    header {
+      width: 100%;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 12px;
+    }
+
+    h1 {
+      font-size: 1.1rem;
+      text-transform: uppercase;
+      letter-spacing: 2px;
+      color: var(--accent);
+      text-shadow: 0 0 10px rgba(85, 255, 51, 0.4);
+    }
+
+    .status-badge {
+      font-size: 0.85rem;
+      background: rgba(0, 0, 0, 0.5);
+      padding: 4px 10px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+    }
+
+    #dungeonCanvas {
+      width: 600px;
+      height: 600px;
+      background-color: #000000;
+      border: 2px solid var(--border);
+      border-radius: 4px;
+      image-rendering: pixelated;
+      box-shadow: 0 0 20px rgba(0, 0, 0, 0.8);
+      display: block;
+    }
+
+    .control-panel {
+      width: 100%;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .btn-group {
+      display: flex;
+      gap: 10px;
+    }
+
+    button {
+      background: #1a202c;
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 8px 16px;
+      font-family: inherit;
+      font-size: 0.85rem;
+      font-weight: bold;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+    }
+
+    button:hover {
+      background: #2d3748;
+      border-color: var(--accent);
+      color: var(--accent);
+      box-shadow: 0 0 8px rgba(85, 255, 51, 0.3);
+    }
+
+    button.active {
+      background: var(--accent-dim);
+      color: #ffffff;
+      border-color: var(--accent);
+      box-shadow: 0 0 10px rgba(85, 255, 51, 0.5);
+    }
+
+    .instructions {
+      font-size: 0.75rem;
+      color: #718096;
+      text-align: center;
+      margin-top: 4px;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="main-container">
+    <header>
+      <h1>Dungeon Matrix // Raycasting LoS</h1>
+      <div class="status-badge" id="coordDisplay">X: -- | Y: --</div>
+    </header>
+
+    <canvas id="dungeonCanvas" width="600" height="600"></canvas>
+
+    <div class="control-panel">
+      <div class="btn-group">
+        <button id="regenBtn">Regenerate Map</button>
+        <button id="godModeBtn">God Mode: OFF</button>
+      </div>
+      <div class="instructions">Use [W, A, S, D] or [Arrow Keys] to Move</div>
+    </div>
+  </div>
+
+  <script>
+    const GRID_SIZE = 60;
+    const TILE_SIZE = 10;
+    const VIEW_RADIUS = 9;
+
+    const TILE_FLOOR = 0;
+    const TILE_WALL = 1;
+
+    const COLOR_FOG = "#000000";
+    const COLOR_WALL = "#4a4e69";
+    const COLOR_FLOOR = "#9a8c98";
+    const COLOR_PLAYER = "#55ff33";
+
+    const canvas = document.getElementById("dungeonCanvas");
+    const ctx = canvas.getContext("2d");
+
+    const coordDisplay = document.getElementById("coordDisplay");
+    const regenBtn = document.getElementById("regenBtn");
+    const godModeBtn = document.getElementById("godModeBtn");
+
+    let map = [];
+    let revealed = [];
+    let player = { x: 0, y: 0 };
+    let godMode = false;
+
+    class BSPNode {
+      constructor(x, y, width, height) {
+        this.x = x;
+        this.y = y;
+        this.width = width;
+        this.height = height;
+        this.left = null;
+        this.right = null;
+        this.room = null;
+      }
+
+      split(minSize = 8) {
+        if (this.left || this.right) return false;
+
+        let splitH = Math.random() > 0.5;
+        if (this.width > this.height && this.width / this.height >= 1.25) {
+          splitH = false;
+        } else if (this.height > this.width && this.height / this.width >= 1.25) {
+          splitH = true;
+        }
+
+        const maxSplit = (splitH ? this.height : this.width) - minSize;
+        if (maxSplit <= minSize) return false;
+
+        const splitAt = Math.floor(Math.random() * (maxSplit - minSize + 1)) + minSize;
+
+        if (splitH) {
+          this.left = new BSPNode(this.x, this.y, this.width, splitAt);
+          this.right = new BSPNode(this.x, this.y + splitAt, this.width, this.height - splitAt);
+        } else {
+          this.left = new BSPNode(this.x, this.y, splitAt, this.height);
+          this.right = new BSPNode(this.x + splitAt, this.y, this.width - splitAt, this.height);
+        }
+        return true;
+      }
+
+      createRooms() {
+        if (this.left || this.right) {
+          if (this.left) this.left.createRooms();
+          if (this.right) this.right.createRooms();
+        } else {
+          const roomW = Math.floor(Math.random() * (this.width - 4)) + 3;
+          const roomH = Math.floor(Math.random() * (this.height - 4)) + 3;
+          const roomX = this.x + Math.floor(Math.random() * (this.width - roomW - 1)) + 1;
+          const roomY = this.y + Math.floor(Math.random() * (this.height - roomH - 1)) + 1;
+          this.room = { x: roomX, y: roomY, w: roomW, h: roomH };
+        }
+      }
+
+      getRoom() {
+        if (this.room) return this.room;
+        let lRoom = this.left ? this.left.getRoom() : null;
+        let rRoom = this.right ? this.right.getRoom() : null;
+        return lRoom || rRoom;
+      }
+    }
+
+    function carveHallway(x1, y1, x2, y2) {
+      let cx = x1;
+      let cy = y1;
+      while (cx !== x2) {
+        if (cx >= 1 && cx < GRID_SIZE - 1 && cy >= 1 && cy < GRID_SIZE - 1) {
+          map[cy][cx] = TILE_FLOOR;
+        }
+        cx += (x2 > cx) ? 1 : -1;
+      }
+      while (cy !== y2) {
+        if (cx >= 1 && cx < GRID_SIZE - 1 && cy >= 1 && cy < GRID_SIZE - 1) {
+          map[cy][cx] = TILE_FLOOR;
+        }
+        cy += (y2 > cy) ? 1 : -1;
+      }
+    }
+
+    function connectBSP(node) {
+      if (!node.left || !node.right) return;
+      connectBSP(node.left);
+      connectBSP(node.right);
+
+      const r1 = node.left.getRoom();
+      const r2 = node.right.getRoom();
+      if (r1 && r2) {
+        const c1 = { x: Math.floor(r1.x + r1.w / 2), y: Math.floor(r1.y + r1.h / 2) };
+        const c2 = { x: Math.floor(r2.x + r2.w / 2), y: Math.floor(r2.y + r2.h / 2) };
+        carveHallway(c1.x, c1.y, c2.x, c2.y);
+      }
+    }
+
+    function generateMap() {
+      map = Array.from({ length: GRID_SIZE }, () => Array(GRID_SIZE).fill(TILE_WALL));
+      revealed = Array.from({ length: GRID_SIZE }, () => Array(GRID_SIZE).fill(0));
+
+      const root = new BSPNode(1, 1, GRID_SIZE - 2, GRID_SIZE - 2);
+      const nodes = [root];
+      let didSplit = true;
+
+      while (didSplit) {
+        didSplit = false;
+        for (let i = 0; i < nodes.length; i++) {
+          const n = nodes[i];
+          if (!n.left && !n.right) {
+            if (n.width > 14 || n.height > 14 || Math.random() > 0.25) {
+              if (n.split(7)) {
+                nodes.push(n.left, n.right);
+                didSplit = true;
+              }
+            }
+          }
+        }
+      }
+
+      root.createRooms();
+
+      function carveLeaves(node) {
+        if (!node) return;
+        if (node.room) {
+          for (let y = node.room.y; y < node.room.y + node.room.h; y++) {
+            for (let x = node.room.x; x < node.room.x + node.room.w; x++) {
+              if (x > 0 && x < GRID_SIZE - 1 && y > 0 && y < GRID_SIZE - 1) {
+                map[y][x] = TILE_FLOOR;
+              }
+            }
+          }
+        }
+        carveLeaves(node.left);
+        carveLeaves(node.right);
+      }
+      carveLeaves(root);
+
+      connectBSP(root);
+
+      let spawned = false;
+      for (let y = 1; y < GRID_SIZE - 1 && !spawned; y++) {
+        for (let x = 1; x < GRID_SIZE - 1 && !spawned; x++) {
+          if (map[y][x] === TILE_FLOOR) {
+            player.x = x;
+            player.y = y;
+            spawned = true;
+          }
+        }
+      }
+
+      computeVisibility();
+      render();
+    }
+
+    function traceRay(x0, y0, x1, y1) {
+      let dx = Math.abs(x1 - x0);
+      let dy = Math.abs(y1 - y0);
+      let sx = (x0 < x1) ? 1 : -1;
+      let sy = (y0 < y1) ? 1 : -1;
+      let err = dx - dy;
+
+      let cx = x0;
+      let cy = y0;
+
+      while (true) {
+        if (cx < 0 || cx >= GRID_SIZE || cy < 0 || cy >= GRID_SIZE) break;
+
+        revealed[cy][cx] = 1;
+
+        if (map[cy][cx] === TILE_WALL && !(cx === x0 && cy === y0)) {
+          break;
+        }
+
+        if (cx === x1 && cy === y1) break;
+
+        let e2 = 2 * err;
+        if (e2 > -dy) {
+          err -= dy;
+          cx += sx;
+        }
+        if (e2 < dx) {
+          err += dx;
+          cy += sy;
+        }
+      }
+    }
+
+    function computeVisibility() {
+      const px = player.x;
+      const py = player.y;
+
+      const minX = Math.max(0, px - VIEW_RADIUS);
+      const maxX = Math.min(GRID_SIZE - 1, px + VIEW_RADIUS);
+      const minY = Math.max(0, py - VIEW_RADIUS);
+      const maxY = Math.min(GRID_SIZE - 1, py + VIEW_RADIUS);
+
+      for (let x = minX; x <= maxX; x++) {
+        traceRay(px, py, x, minY);
+        traceRay(px, py, x, maxY);
+      }
+      for (let y = minY; y <= maxY; y++) {
+        traceRay(px, py, minX, y);
+        traceRay(px, py, maxX, y);
+      }
+    }
+
+    function render() {
+      ctx.fillStyle = COLOR_FOG;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      for (let y = 0; y < GRID_SIZE; y++) {
+        for (let x = 0; x < GRID_SIZE; x++) {
+          const isRevealed = (revealed[y][x] === 1) || godMode;
+          if (isRevealed) {
+            ctx.fillStyle = (map[y][x] === TILE_WALL) ? COLOR_WALL : COLOR_FLOOR;
+            ctx.fillRect(x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+          }
+        }
+      }
+
+      ctx.fillStyle = COLOR_PLAYER;
+      ctx.fillRect(player.x * TILE_SIZE, player.y * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+
+      coordDisplay.textContent = `X: ${String(player.x).padStart(2, '0')} | Y: ${String(player.y).padStart(2, '0')}`;
+    }
+
+    function movePlayer(dx, dy) {
+      const nx = player.x + dx;
+      const ny = player.y + dy;
+
+      if (nx >= 0 && nx < GRID_SIZE && ny >= 0 && ny < GRID_SIZE) {
+        if (map[ny][nx] === TILE_FLOOR) {
+          player.x = nx;
+          player.y = ny;
+          computeVisibility();
+          render();
+        }
+      }
+    }
+
+    window.addEventListener("keydown", (e) => {
+      let handled = true;
+      switch (e.key) {
+        case "ArrowUp":
+        case "w":
+        case "W":
+          movePlayer(0, -1);
+          break;
+        case "ArrowDown":
+        case "s":
+        case "S":
+          movePlayer(0, 1);
+          break;
+        case "ArrowLeft":
+        case "a":
+        case "A":
+          movePlayer(-1, 0);
+          break;
+        case "ArrowRight":
+        case "d":
+        case "D":
+          movePlayer(1, 0);
+          break;
+        default:
+          handled = false;
+      }
+      if (handled) e.preventDefault();
+    });
+
+    regenBtn.addEventListener("click", () => {
+      generateMap();
+    });
+
+    godModeBtn.addEventListener("click", () => {
+      godMode = !godMode;
+      godModeBtn.textContent = `God Mode: ${godMode ? "ON" : "OFF"}`;
+      godModeBtn.classList.toggle("active", godMode);
+      render();
+    });
+
+    generateMap();
+  </script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "criteria": [
+    {"key": "output_and_setup", "max": 10,
+     "what": "Single self-contained HTML file with no external libraries or dependencies; canvas is 600x600 (attributes and CSS px) with image-rendering: pixelated; the simulation grid maps to exactly 60x60 cells (10x10 px tiles); the four stated theme colours are used for hidden/wall/floor/player."},
+    {"key": "generation", "max": 18,
+     "what": "One engine implemented fully: BSP recursively splitting the grid into rooms connected by hallways, OR cellular automata filled to roughly 45% walls and run for a handful (4-5) of neighbour-rule iterations. Either produces a coherent floor/wall layout, not garbage or an unfinished pass."},
+    {"key": "connectivity", "max": 14,
+     "what": "Isolated cavern/room pockets are connected by some explicit step after generation (the exact algorithm is the implementer's choice); generation cannot hang — no unbounded regenerate-until-connected loop with no exit condition."},
+    {"key": "player_movement", "max": 14,
+     "what": "Player spawns on a Floor tile; Arrow keys or WASD move the player exactly one tile per keypress; moving into a Wall tile is blocked with no crash; the coordinate display and canvas update after a successful move."},
+    {"key": "bresenham", "max": 18,
+     "what": "A generalized Bresenham's line algorithm traces each visibility ray step-by-step across grid cells; it is a real line-tracing implementation (not per-octant special cases or floating-point stepping) and correctly handles rays in every direction from the player."},
+    {"key": "visibility_rules", "max": 16,
+     "what": "Visibility is recomputed from the player's position so tiles that fall outside the radius return to hidden; the radius is roughly 8-10 tiles; each ray stops as soon as it hits a Wall (marking the wall itself revealed) so nothing behind a wall is revealed; the player's own tile is revealed."},
+    {"key": "ui_wiring", "max": 10,
+     "what": "Control panel has a working Regenerate Map button, a coordinate display that updates with movement, and a God Mode toggle that reveals the full map; Regenerate produces a fresh, playable map without breaking on repeated clicks."}
+  ]
+}

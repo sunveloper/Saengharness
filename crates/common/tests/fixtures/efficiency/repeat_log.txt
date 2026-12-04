@@ -1,0 +1,65 @@
+2026-01-01T00:00:00Z INFO service starting
+2026-01-01T00:00:01Z INFO listening on 127.0.0.1:9000
+2026-01-01T00:00:02Z WARN upstream timeout, retrying
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+connection refused: 127.0.0.1:5432
+2026-01-01T00:00:09Z ERROR panicked at worker.rs:19: pool closed
+2026-01-01T00:00:10Z INFO shutting down

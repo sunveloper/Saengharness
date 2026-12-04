@@ -1,0 +1,45 @@
+[package]
+name = "harness"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[dependencies]
+base64 = "0.22.1"
+chrono = "0.4.45"
+clap.workspace = true
+common.workspace = true
+ego-tree = "0.11"
+futures-util = "0.3.34"
+getrandom = "0.4.3"
+grep-regex = "0.1.14"
+grep-searcher = "0.1.17"
+ignore = "0.4.33"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
+regex = "1.13.1"
+reqwest = "0.13.5"
+scraper = "0.29.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+sha2 = "0.10.9"
+shlex = "2.0.1"
+tiktoken-rs = "0.12.1"
+tokio = { version = "1.54.0", features = ["io-util", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake"] }
+tracing = "0.1.44"
+
+[dev-dependencies]
+axum = "0.8.9"
+tempfile = "3.27.0"
+tokio = { version = "1.54.0", features = ["macros", "net", "rt"] }
+
+[[test]]
+name = "all"
+path = "tests/all.rs"
+
+[[test]]
+name = "rule_hook"
+path = "tests/rule_hook.rs"

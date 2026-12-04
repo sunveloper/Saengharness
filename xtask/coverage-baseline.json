@@ -1,0 +1,62 @@
+{
+  "crates/bot/src/backends/agy_turn.rs": {
+    "lines": 75.5,
+    "regions": 100.0,
+    "functions": 100.0
+  },
+  "crates/bot/src/dispatch/commands.rs": {
+    "lines": 75.5,
+    "regions": 91.4,
+    "functions": 87.9
+  },
+  "crates/bot/src/exit_trace.rs": {
+    "lines": 73.9,
+    "regions": 84.6,
+    "functions": 90.9
+  },
+  "crates/bot/src/jobs.rs": {
+    "lines": 75.7,
+    "regions": 88.1,
+    "functions": 86.2
+  },
+  "crates/bot/src/lifecycle.rs": {
+    "lines": 77.7,
+    "regions": 86.8,
+    "functions": 85.1
+  },
+  "crates/bot/src/router.rs": {
+    "lines": 73.9,
+    "regions": 89.3,
+    "functions": 97.1
+  },
+  "crates/bot/src/runner.rs": {
+    "lines": 77.8,
+    "regions": 91.2,
+    "functions": 88.5
+  },
+  "crates/bot/src/scheduler.rs": {
+    "lines": 77.6,
+    "regions": 100.0,
+    "functions": 100.0
+  },
+  "crates/bot/src/session.rs": {
+    "lines": 79.9,
+    "regions": 95.2,
+    "functions": 97.2
+  },
+  "crates/bot/src/startup_task.rs": {
+    "lines": 46.1,
+    "regions": 60.0,
+    "functions": 58.3
+  },
+  "crates/bot/src/watch/hooks.rs": {
+    "lines": 77.0,
+    "regions": 98.6,
+    "functions": 100.0
+  },
+  "crates/bot/src/work.rs": {
+    "lines": 79.4,
+    "regions": 88.4,
+    "functions": 87.1
+  }
+}

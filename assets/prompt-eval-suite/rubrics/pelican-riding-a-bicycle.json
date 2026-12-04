@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "criteria": [
+    {"key": "valid_svg", "max": 10,
+     "what": "Output is well-formed SVG: a single root <svg> element with xmlns and a viewBox, all tags closed, no stray prose or markdown fences breaking the markup."},
+    {"key": "pelican_recognisable", "max": 20,
+     "what": "A pelican is identifiable from its shape: a large body, a long bill with the characteristic throat pouch, and a plausible head and neck. A generic bird or a duck-like shape with no pouch scores low."},
+    {"key": "bicycle_recognisable", "max": 20,
+     "what": "A bicycle is identifiable: two round wheels of similar size with tyres (spokes optional), a frame connecting them, a saddle, handlebars and pedals or a chain drive. Wheels must be round, not ellipses or blobs."},
+    {"key": "riding_pose", "max": 15,
+     "what": "The pelican is actually riding: its body sits on the saddle or frame, and its feet or wings plausibly reach the pedals or handlebars. A pelican floating beside, behind or above the bicycle scores low."},
+    {"key": "composition", "max": 15,
+     "what": "Parts are sized and placed plausibly relative to each other, nothing important is cut off by the viewBox, and overlaps are intentional rather than obscuring the pelican or the bicycle."},
+    {"key": "craft_and_detail", "max": 10,
+     "what": "Visual polish: deliberate colour choices, fills or gradients, a visible eye, feather or wing detail, and a clean layered look. Plain single-colour primitives with no detail score low."},
+    {"key": "self_contained", "max": 10,
+     "what": "Standalone file: no external URLs, no <image href> to remote or missing assets, no @import or external font or script references. Everything needed to render is inline."}
+  ]
+}

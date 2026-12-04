@@ -1,0 +1,28 @@
+============================= test session starts =============================
+platform linux -- Python 3.12.4, pytest-8.2.2, pluggy-1.5.0 -- /usr/bin/python3
+cachedir: .pytest_cache
+rootdir: /work/demo
+configfile: pyproject.toml
+plugins: anyio-4.4.0, cov-5.0.0, mock-3.14.0
+collecting ... collected 18 items
+
+tests/test_auth.py::test_login_ok PASSED                                 [  5%]
+tests/test_auth.py::test_login_bad_password PASSED                       [ 11%]
+tests/test_auth.py::test_login_locked PASSED                             [ 16%]
+tests/test_auth.py::test_token_refresh PASSED                            [ 22%]
+tests/test_auth.py::test_token_expired PASSED                            [ 27%]
+tests/test_cache.py::test_get_miss PASSED                                [ 33%]
+tests/test_cache.py::test_get_hit PASSED                                 [ 38%]
+tests/test_cache.py::test_evict_oldest PASSED                            [ 44%]
+tests/test_cache.py::test_ttl PASSED                                     [ 50%]
+tests/test_config.py::test_defaults PASSED                               [ 55%]
+tests/test_config.py::test_env_override PASSED                           [ 61%]
+tests/test_config.py::test_bad_value PASSED                              [ 66%]
+tests/test_parser.py::test_parse_range PASSED                            [ 72%]
+tests/test_parser.py::test_parse_empty PASSED                            [ 77%]
+tests/test_parser.py::test_parse_unicode PASSED                          [ 83%]
+tests/test_router.py::test_match_static PASSED                           [ 88%]
+tests/test_router.py::test_match_param PASSED                            [ 94%]
+tests/test_router.py::test_match_wildcard PASSED                         [100%]
+
+============================== 18 passed in 0.61s ==============================

@@ -1,0 +1,75 @@
+   Compiling windows-link v0.2.1
+   Compiling once_cell v1.21.4
+   Compiling pin-project-lite v0.2.17
+   Compiling log v0.4.34
+   Compiling futures-core v0.3.34
+   Compiling stable_deref_trait v1.2.1
+   Compiling bytes v1.12.1
+   Compiling hashbrown v0.17.1
+   Compiling smallvec v1.16.3
+   Compiling tree-sitter-language v0.1.9
+   Compiling serde_core v1.0.229
+   Compiling writeable v0.6.4
+   Compiling zerofrom v0.1.8
+   Compiling slab v0.4.12
+   Compiling litemap v0.8.3
+   Compiling libc v0.2.191
+   Compiling windows-sys v0.61.2
+   Compiling zeroize v1.9.1
+   Compiling utf8_iter v1.0.4
+   Compiling percent-encoding v2.3.2
+   Compiling yoke v0.8.3
+   Compiling aws-lc-sys v0.46.0
+   Compiling tower-service v0.3.3
+   Compiling futures-task v0.3.34
+   Compiling tracing-core v0.1.36
+   Compiling futures-sink v0.3.34
+   Compiling rustls-pki-types v1.15.1
+   Compiling icu_properties_data v2.3.0
+   Compiling icu_normalizer_data v2.3.0
+   Compiling untrusted v0.9.0
+   Compiling common v0.1.0 (/work/demo/crates/common)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.81s
+     Running unittests src/lib.rs (target/debug/deps/common-0b6f3a4c1d2e5f70.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\all.rs (target\debug\build\common/047253e2975dd6b3\out\all-047253e2975dd6b3.exe)
+
+running 25 tests
+test efficiency::defaults_match_the_design ... ok
+test efficiency::exact_tools_are_untouched ... ok
+test efficiency::expand_treats_degenerate_markers_as_text ... ok
+test efficiency::collapse_refuses_marker_shaped_line ... ok
+test efficiency::collapse_stage_needs_to_pay ... ok
+test efficiency::elide_needs_a_stash_dir_and_a_threshold ... ok
+test efficiency::normalize_fixtures_strip_ansi_and_redraws ... ok
+test efficiency::normalize_per_class ... ok
+test efficiency::collapse_runs_and_inverse ... ok
+test efficiency::tool_classes ... ok
+test efficiency::elide_prefix_with_nothing_to_drop_is_a_no_op ... ok
+test efficiency::elide_skipped_when_it_saves_under_ten_percent ... ok
+test efficiency::elide_real_glob_output_is_a_prefix ... ok
+test efficiency::guards ... ok
+test efficiency::elide_raw_path_line_shape_is_a_prefix_for_exec_too ... ok
+test efficiency::needle_gaps ... ok
+test efficiency::elide_real_code_search_output_is_a_prefix_without_rescue ... ok
+test efficiency::elide_ignores_names_that_hold_a_needle_word_and_counts_capped_needles ... ok
+test efficiency::elide_full_and_hash_come_from_raw_input ... ok
+test efficiency::needle_shapes ... ok
+test efficiency::elide_error_fixture_keeps_head_tail_needles ... ok
+test efficiency::compact_is_idempotent_when_elide_makes_identical_needles_adjacent ... ok
+test efficiency::small_config_elides_most_fixtures ... ok
+test efficiency::fixtures_hold_every_invariant ... ok
+test efficiency::thai_and_emoji_lines_do_not_panic ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 524 filtered out; finished in 0.05s
+
+   Doc-tests common
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

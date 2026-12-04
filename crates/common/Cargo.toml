@@ -1,0 +1,81 @@
+[package]
+name = "common"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[dependencies]
+chrono = "0.4.45"
+eventsource-stream = "0.2.3"
+futures-util = "0.3.34"
+getrandom = "0.4.3"
+globset = "0.4.20"
+httpdate = "1.0.3"
+portable-pty = "0.9.0"
+regex = "1.13.1"
+reqwest = { version = "0.13.5", features = ["json", "stream"] }
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+sha2 = "0.10.9"
+thiserror = "2.0.21"
+tokio = { version = "1.54.0", features = ["macros", "net", "process", "rt", "sync", "time"] }
+toml = { version = "1.1.8", features = ["preserve_order"] }
+toml_edit = "0.25.17"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["registry", "std", "tracing-log"] }
+tree-sitter = "0.27.1"
+tree-sitter-c = "0.24.2"
+tree-sitter-c-sharp = "0.23.5"
+tree-sitter-cpp = "0.23.4"
+tree-sitter-go = "0.25.0"
+tree-sitter-java = "0.23.5"
+tree-sitter-javascript = "0.25.0"
+tree-sitter-python = "0.25.0"
+tree-sitter-ruby = "0.23.1"
+tree-sitter-rust = "0.24.2"
+tree-sitter-typescript = "0.23.2"
+unicode-normalization = "0.1.26"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+toml = "1.1.8"
+
+[dev-dependencies]
+axum = "0.8.9"
+tempfile = "3.27.0"
+tokio = { version = "1.54.0", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
+
+[[test]]
+name = "all"
+path = "tests/all.rs"
+
+# Own process: the panic hook logs through the global subscriber, which a process sets once.
+[[test]]
+name = "error_webhook_panic"
+path = "tests/error_webhook_panic.rs"
+
+[[test]]
+name = "log_panic"
+path = "tests/log_panic.rs"
+
+# Own process: `init_tool` sets the global subscriber.
+[[test]]
+name = "log_tool_webhook"
+path = "tests/log_tool_webhook.rs"

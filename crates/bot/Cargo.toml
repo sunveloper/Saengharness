@@ -1,0 +1,61 @@
+[package]
+name = "bot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[dependencies]
+ammonia = "4.2.5"
+axum = "0.8.9"
+base64 = "0.22.1"
+calamine = "0.37.0"
+chrono = "0.4.45"
+common.workspace = true
+dunce = "1.0.5"
+form_urlencoded = "1.2.2"
+futures-util = "0.3.34"
+getrandom = "0.4.3"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "bmp", "tiff"] }
+memory.workspace = true
+pdf-extract = "0.12.1"
+quick-xml = "0.42.0"
+regex = "1.13.1"
+reqwest = { version = "0.13.5", features = ["stream"] }
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+sha1_smol = "1.0.1"
+sha2 = "0.10.9"
+shlex = "2.0.1"
+subtle = "2.6.1"
+thiserror = "2.0.21"
+tokio = { version = "1.54.0", features = ["net", "rt-multi-thread", "sync", "time"] }
+tracing = "0.1.44"
+twilight-gateway = "0.17.1"
+twilight-http = "0.17.1"
+twilight-model = "0.17.1"
+twilight-validate = "0.17.0"
+unicode-normalization = "0.1.26"
+vt100 = "0.18.1"
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+# build.rs zips multi-file embedded skills (assets/skills/<name>/ with more than SKILL.md) and
+# downloads the vendored craft/REA tools (src/vendored_build.rs).
+[build-dependencies]
+serde_json = "1.0.154"
+sha2 = "0.10.9"
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54.0", features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
+
+[[test]]
+name = "all"
+path = "tests/all.rs"

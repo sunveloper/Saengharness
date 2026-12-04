@@ -1,0 +1,35 @@
+[package]
+name = "memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[dependencies]
+base64 = "0.22.1"
+chrono = "0.4.45"
+common.workspace = true
+futures-util = "0.3.34"
+getrandom = "0.4.3"
+icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data"] }
+regex = "1.13.1"
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha1_smol = "1.0.1"
+sha2 = "0.10.9"
+thiserror = "2.0.21"
+tokio = { version = "1.54.0", features = ["io-util", "process", "sync", "time"] }
+tracing = "0.1.44"
+unicode-normalization = "0.1.26"
+unicode-segmentation = "1.12"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54.0", features = ["io-util", "macros", "net", "process", "rt", "sync", "test-util", "time"] }
+
+[[test]]
+name = "all"
+path = "tests/all.rs"

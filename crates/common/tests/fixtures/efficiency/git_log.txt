@@ -1,0 +1,65 @@
+commit 824291300f707bc01fd35405e98023096e791a6d
+Author: Sun <dev@example.test>
+Date:   Sun Nov 29 00:44:36 2026 +0700
+
+    bot: models card shows one role, no Reject/role select
+    
+    Per-role cards: provider/model/effort selects plus Approve/Reset. Old reject/role ids parse to None. Timeout/unavailable text says the proposal runs and shows it.
+
+commit 7be3dd37d4fca517052e651642202e7a13781243
+Author: Sun <dev@example.test>
+Date:   Sun Nov 29 00:42:20 2026 +0700
+
+    feat(harness): set_sub_agent_models posts one card per role
+    
+    Per-role models:<role> requests run concurrently; any role not approved
+    by the owner (timeout, unavailable, reject, bad payload, unattended, no
+    gate) applies the orchestrator's proposal. [REJECTED] head removed.
+
+commit 69642c423daaeb5ada8f4186a16200fa06a9542f
+Author: Sun <dev@example.test>
+Date:   Sun Nov 29 00:32:52 2026 +0700
+
+    fix(work): board sync keeps other scopes' type icons/layouts, caches types per project, records store-write errors (WS.W1 review)
+    
+    Types upsert keeps a stored icon/layout when a scope did not see the type; workitemtypes, process id,
+    icons and layouts are read once per project per run; revs update after each scope so shared items
+    read comments once; a write_scope failure sets last_error; missing() names AZDO_PROJECT when the
+    HTTP layer would reject every call. The prune guard now has a test that fails without it.
+
+commit 56758f98c20d01d237239f96028d7c63dddfd574
+Author: Sun <dev@example.test>
+Date:   Sun Nov 29 00:29:10 2026 +0700
+
+    docs: design for one sub-agent models card per role, no reject, proposal applies on timeout.
+
+commit e31465ffab481e3c6a77b611822feca8de1efd66
+Author: Sun <dev@example.test>
+Date:   Sun Nov 29 00:16:26 2026 +0700
+
+    harness: send_message rewrites agent.json only after check_brief passes
+    
+    A refused brief no longer changes agent.json (and loses the mapping Note). Design doc: the send_message as-built entry gets the unique id A13.
+
+commit b1be678fb587d4f15141dfd2c0a75bad91640982
+Author: Sun <dev@example.test>
+Date:   Sun Nov 29 00:13:31 2026 +0700
+
+    harness: send_message re-applies the current sub-agent mapping to a resumed child
+    
+    An orchestrator's send_message re-resolves the child's profile/model/effort like agent does, rewrites agent.json when it changed and notes the change in the result.
+
+commit c8619d124419a0cac85327d76575fc1563500a7e
+Author: Sun <dev@example.test>
+Date:   Sat Nov 28 23:49:33 2026 +0700
+
+    feat(work): !work sync mirrors Azure Boards Sprint Taskboards into azdo_board_* tables (WS.W1)
+    
+    Read-only sync of Sp N sprints, the sync assignee's cards and their direct parents, with the
+    read-time board model (tree, sprint board, item detail) W2's /work API will serve.
+
+commit 9642c1a67d84359007655fe3bcc8e4865119e653
+Author: Sun <dev@example.test>
+Date:   Sat Nov 28 23:35:05 2026 +0700
+
+    TODO: CG.6 ticked with the corrected root cause (turn-end ref delete plus git_bytes pipe deadlock) and test results.

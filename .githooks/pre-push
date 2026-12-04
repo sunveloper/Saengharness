@@ -1,0 +1,6 @@
+#!/bin/sh
+# pre-push: main takes only merge commits (git merge --no-ff <branch>); pushed work branches are
+# named YYYY-MM-DD-HHMMSS (check-push reads git's push lines on stdin).
+# Install once per clone: git config core.hooksPath .githooks (docs/dev-scripts.md#git-hooks).
+PATH="$HOME/.cargo/bin:$PATH"
+cargo xtask check-push

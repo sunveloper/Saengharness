@@ -1,0 +1,300 @@
+//! The git calls `!work` makes in `AZDO_REPO_PATH`: fixed argv, 120 s timeout. The auto loop
+//! commits, pushes the card branch, merges it into the base branch and pushes that. The diff
+//! reads untracked files through a throwaway index so the real one stays untouched.
+
+use common::process::GitOpts;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const GIT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// `git <args>` in `dir`: trimmed-right stdout on exit 0, else Err with stderr.
+fn git(dir: &str, args: &[&str], env: &[(&str, &Path)]) -> Result<String, String> {
+    let env: Vec<(&str, std::borrow::Cow<str>)> =
+        env.iter().map(|(k, v)| (*k, v.to_string_lossy())).collect();
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_ref())).collect();
+    let opts = GitOpts {
+        timeout: Some(GIT_TIMEOUT),
+        env: &env,
+        ..GitOpts::default()
+    };
+    let run = common::process::git(Path::new(dir), args, &opts)
+        .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
+    match run.exit_code {
+        Some(0) => Ok(run.stdout.trim_end().to_owned()),
+        None => Err(format!(
+            "git {} timed out after {}s",
+            args.join(" "),
+            GIT_TIMEOUT.as_secs()
+        )),
+        Some(_) => {
+            let why = run.stderr.trim();
+            Err(format!(
+                "git {} failed: {}",
+                args.join(" "),
+                if why.is_empty() { "no output" } else { why }
+            ))
+        }
+    }
+}
+
+/// No tracked change and no untracked file.
+pub fn is_clean(dir: &str) -> Result<bool, String> {
+    Ok(git(dir, &["status", "--porcelain"], &[])?.trim().is_empty())
+}
+
+/// A local or `origin` branch of that name exists.
+pub fn branch_exists(dir: &str, name: &str) -> bool {
+    [
+        format!("refs/heads/{name}"),
+        format!("refs/remotes/origin/{name}"),
+    ]
+    .iter()
+    .any(|r| git(dir, &["rev-parse", "--verify", "--quiet", r], &[]).is_ok())
+}
+
+/// Fetches `origin/<base>`, creates and checks out `name` from it; returns the short sha.
+pub fn create_branch(dir: &str, base: &str, name: &str) -> Result<String, String> {
+    git(dir, &["fetch", "origin", base], &[])?;
+    git(
+        dir,
+        &["switch", "--create", name, &format!("origin/{base}")],
+        &[],
+    )?;
+    git(dir, &["rev-parse", "--short", "HEAD"], &[])
+}
+
+/// `git add --all` then one commit of the whole tree; the short sha.
+pub fn commit_all(dir: &str, subject: &str, body: &str) -> Result<String, String> {
+    git(dir, &["add", "--all"], &[])?;
+    git(dir, &["commit", "-m", subject, "-m", body], &[])?;
+    git(dir, &["rev-parse", "--short", "HEAD"], &[])
+}
+
+/// Pushes the current branch to `origin` and tracks it.
+pub fn push(dir: &str, name: &str) -> Result<(), String> {
+    git(dir, &["push", "--set-upstream", "origin", name], &[]).map(drop)
+}
+
+/// `origin/<base>` gets `<name>` merged with `--no-ff` and pushed again; the clone is left on
+/// `<base>`. A conflict aborts the merge and reports the conflicted files.
+pub fn merge_into_base(dir: &str, base: &str, name: &str) -> Result<String, String> {
+    git(dir, &["fetch", "origin", base], &[])?;
+    git(dir, &["switch", "-C", base, &format!("origin/{base}")], &[])?;
+    if let Err(e) = git(
+        dir,
+        &[
+            "merge",
+            "--no-ff",
+            "-m",
+            &format!("Merge branch '{name}'"),
+            name,
+        ],
+        &[],
+    ) {
+        let aborted = git(dir, &["merge", "--abort"], &[]);
+        return Err(match aborted {
+            Ok(_) => format!("{e} (merge aborted)"),
+            Err(e2) => format!("{e} (merge abort failed: {e2})"),
+        });
+    }
+    git(dir, &["push", "origin", base], &[])?;
+    git(dir, &["rev-parse", "--short", "HEAD"], &[])
+}
+
+/// Drops a gated turn's partial work: back to `<base>`, working tree forced clean, the local
+/// branch deleted (best effort — it was never pushed). Used when a turn stopped with a
+/// `SAENGHARNESS_GATE` line, so the resumed turn starts from the base commit again.
+pub fn discard_to(dir: &str, base: &str, name: &str) -> Result<(), String> {
+    git(dir, &["switch", "-f", base], &[])?;
+    git(dir, &["reset", "--hard", &format!("origin/{base}")], &[])?;
+    git(dir, &["clean", "-fd"], &[])?;
+    if let Err(e) = git(dir, &["branch", "-D", name], &[]) {
+        tracing::warn!(branch = name, error = %e, "work: gated branch not deleted");
+    }
+    Ok(())
+}
+
+/// An "already fixed" claim (docs/designs/work-card-scope-and-already-fixed.md B): `sha` names a
+/// commit that is an ancestor of `origin/<base>` (fetched first). `(full sha, subject)`.
+pub fn verify_on_base(dir: &str, sha: &str, base: &str) -> Result<(String, String), String> {
+    if sha.is_empty() || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("not a commit hash: {sha}"));
+    }
+    git(dir, &["fetch", "origin", base], &[])?;
+    let full = git(
+        dir,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{sha}^{{commit}}"),
+        ],
+        &[],
+    )
+    .map_err(|_| format!("commit {sha} not found"))?;
+    git(
+        dir,
+        &[
+            "merge-base",
+            "--is-ancestor",
+            &full,
+            &format!("origin/{base}"),
+        ],
+        &[],
+    )
+    .map_err(|_| format!("commit {sha} is not on origin/{base}"))?;
+    let subject = git(dir, &["log", "-1", "--format=%s", &full], &[])?;
+    Ok((full.trim().to_owned(), subject.trim().to_owned()))
+}
+
+/// One repo's share of [`sync_workspace`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncReport {
+    /// The repo dir as given (`root`, `repo_path`) or `<root>/<name>`.
+    pub dir: String,
+    /// `git fetch --prune origin` exited 0.
+    pub fetched: bool,
+    /// `git pull --ff-only` exited 0.
+    pub pulled: bool,
+    /// Why no pull: `dirty`, `no upstream`, or the failing git call's error; empty when pulled.
+    pub note: String,
+}
+
+impl SyncReport {
+    /// The thread line's cell: `<name> ✓ pull`, `<name> ⚠ dirty (fetch only)`, `<name> ❌ <error>`.
+    pub fn cell(&self) -> String {
+        let name = Path::new(&self.dir)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.dir.clone());
+        match (self.fetched, self.pulled) {
+            (_, true) => format!("{name} ✓ pull"),
+            (true, false) => format!("{name} ⚠ {} (fetch only)", self.note),
+            (false, false) => format!("{name} ❌ {}", self.note),
+        }
+    }
+}
+
+/// The repos a card's workspace is made of: `root` itself when it is a git repo, every depth-1
+/// dir of `root` holding `.git`, and `repo_path`; the same dir once. Order: root, children
+/// (sorted), repo.
+pub fn workspace_repos(root: &str, repo_path: &str) -> Vec<String> {
+    let mut dirs: Vec<String> = Vec::new();
+    let mut push = |dir: String| {
+        let norm = |d: &str| d.replace('\\', "/").trim_end_matches('/').to_lowercase();
+        if !dir.is_empty() && !dirs.iter().any(|d| norm(d) == norm(&dir)) {
+            dirs.push(dir);
+        }
+    };
+    let root = root.trim();
+    if !root.is_empty() {
+        let root_path = Path::new(root);
+        if root_path.join(".git").exists() {
+            push(root.to_owned());
+        }
+        let mut children: Vec<String> = match std::fs::read_dir(root_path) {
+            Ok(rd) => rd
+                .filter_map(|entry| match entry {
+                    Ok(e) => Some(e.path()),
+                    Err(error) => {
+                        tracing::warn!(root, %error, "work: workspace entry unreadable");
+                        None
+                    }
+                })
+                .filter(|p| p.is_dir() && p.join(".git").exists())
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .collect(),
+            Err(error) => {
+                // a missing or unreadable wrapper dir: the code repo is still synced below
+                tracing::warn!(root, %error, "work: workspace dir unreadable");
+                Vec::new()
+            }
+        };
+        children.sort();
+        for child in children {
+            push(child);
+        }
+    }
+    push(repo_path.trim().to_owned());
+    dirs
+}
+
+/// ROADMAP3 M4: brings every repo of the workspace up to date before a card. Per repo: `git fetch
+/// --prune origin`; then, with a clean tree and an upstream, `git pull --ff-only`. Never `reset`,
+/// `stash` or `checkout`: a dirty tree or a branch without upstream is fetched only and named in
+/// the report. Each failure logs one WARN with the dir and reason; the card goes on regardless.
+pub fn sync_workspace(root: &str, repo_path: &str) -> Vec<SyncReport> {
+    workspace_repos(root, repo_path)
+        .into_iter()
+        .map(|dir| {
+            let mut report = SyncReport {
+                dir: dir.clone(),
+                fetched: false,
+                pulled: false,
+                note: String::new(),
+            };
+            let step: Result<(), String> = (|| {
+                git(&dir, &["fetch", "--prune", "origin"], &[])?;
+                report.fetched = true;
+                if !is_clean(&dir)? {
+                    return Err("dirty".to_owned());
+                }
+                if git(&dir, &["rev-parse", "--abbrev-ref", "@{u}"], &[]).is_err() {
+                    return Err("no upstream".to_owned());
+                }
+                git(&dir, &["pull", "--ff-only"], &[])?;
+                report.pulled = true;
+                Ok(())
+            })();
+            if let Err(reason) = step {
+                report.note = reason;
+                tracing::warn!(
+                    dir = %dir,
+                    fetched = report.fetched,
+                    reason = %report.note,
+                    "work: workspace repo not pulled"
+                );
+            }
+            report
+        })
+        .collect()
+}
+
+pub fn current_branch(dir: &str) -> Result<String, String> {
+    Ok(git(dir, &["branch", "--show-current"], &[])?
+        .trim()
+        .to_owned())
+}
+
+/// Deletes the temp index on drop.
+struct TempIndex(PathBuf);
+
+impl Drop for TempIndex {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0); // silent-ok: best-effort temp index cleanup
+    }
+}
+
+/// `(stat, full diff)` against HEAD, untracked files included as additions. The intent-to-add
+/// marks land in a copy of the index (`GIT_INDEX_FILE`), never in the repo's own.
+pub fn diff_report(dir: &str) -> Result<(String, String), String> {
+    let index = git(dir, &["rev-parse", "--git-path", "index"], &[])?;
+    let index = Path::new(dir).join(index.trim());
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default(); // silent-ok: clock before epoch, 0 only feeds a temp file name
+    let temp = TempIndex(std::env::temp_dir().join(format!(
+        "saengharness-work-index-{}-{nanos}",
+        std::process::id()
+    )));
+    if index.exists() {
+        std::fs::copy(&index, &temp.0).map_err(|e| format!("copy git index: {e}"))?;
+    }
+    let env = [("GIT_INDEX_FILE", temp.0.as_path())];
+    git(dir, &["add", "-N", "--all"], &env)?;
+    let stat = git(dir, &["diff", "HEAD", "--stat"], &env)?;
+    let full = git(dir, &["diff", "HEAD"], &env)?;
+    Ok((stat, full))
+}

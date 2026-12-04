@@ -1,0 +1,161 @@
+{
+  "total": 12,
+  "items": [
+    {
+      "id": 1,
+      "name": "item-1",
+      "status": "active",
+      "tags": [
+        "a",
+        "b"
+      ],
+      "owner": {
+        "team": "core",
+        "level": 1
+      }
+    },
+    {
+      "id": 2,
+      "name": "item-2",
+      "status": "active",
+      "tags": [
+        "a",
+        "b"
+      ],
+      "owner": {
+        "team": "core",
+        "level": 2
+      }
+    },
+    {
+      "id": 3,
+      "name": "item-3",
+      "status": "idle",
+      "tags": [
+        "a",
+        "b"
+      ],
+      "owner": {
+        "team": "core",
+        "level": 3
+      }
+    },
+    {
+      "id": 4,
+      "name": "item-4",
+      "status": "active",
+      "tags": [
+        "a",
+        "b"
+      ],
+      "owner": {
+        "team": "core",
+        "level": 0
+      }
+    },
+    {
+      "id": 5,
+      "name": "item-5",
+      "status": "active",
+      "tags": [
+        "a",
+        "b"
+      ],
+      "owner": {
+        "team": "core",
+        "level": 1
+      }
+    },
+    {
+      "id": 6,
+      "name": "item-6",
+      "status": "idle",
+      "tags": [
+        "a",
+        "b"
+      ],
+      "owner": {
+        "team": "core",
+        "level": 2
+      }
+    },
+    {
+      "id": 7,
+      "name": "item-7",
+      "status": "active",
+      "tags": [
+        "a",
+        "b"
+      ],
+      "owner": {
+        "team": "core",
+        "level": 3
+      }
+    },
+    {
+      "id": 8,
+      "name": "item-8",
+      "status": "active",
+      "tags": [
+        "a",
+        "b"
+      ],
+      "owner": {
+        "team": "core",
+        "level": 0
+      }
+    },
+    {
+      "id": 9,
+      "name": "item-9",
+      "status": "idle",
+      "tags": [
+        "a",
+        "b"
+      ],
+      "owner": {
+        "team": "core",
+        "level": 1
+      }
+    },
+    {
+      "id": 10,
+      "name": "item-10",
+      "status": "active",
+      "tags": [
+        "a",
+        "b"
+      ],
+      "owner": {
+        "team": "core",
+        "level": 2
+      }
+    },
+    {
+      "id": 11,
+      "name": "item-11",
+      "status": "active",
+      "tags": [
+        "a",
+        "b"
+      ],
+      "owner": {
+        "team": "core",
+        "level": 3
+      }
+    },
+    {
+      "id": 12,
+      "name": "item-12",
+      "status": "idle",
+      "tags": [
+        "a",
+        "b"
+      ],
+      "owner": {
+        "team": "core",
+        "level": 0
+      }
+    }
+  ]
+}

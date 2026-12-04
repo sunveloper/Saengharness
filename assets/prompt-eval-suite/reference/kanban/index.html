@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Personal Kanban Board</title>
+  <link rel="stylesheet" href="css/style.css" />
+  <link rel="stylesheet" href="css/components.css" />
+  <link rel="stylesheet" href="css/theme.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-brand">
+      <h1>📋 Kanban Board</h1>
+    </div>
+
+    <div class="header-controls">
+      <div class="search-box">
+        <input type="text" id="searchInput" placeholder="Search cards (title or description)..." />
+      </div>
+
+      <div class="filter-group">
+        <select id="filterLabel">
+          <option value="">All Labels</option>
+        </select>
+
+        <select id="filterAssignee">
+          <option value="">All Assignees</option>
+        </select>
+
+        <button id="clearFiltersBtn" class="btn btn-secondary btn-sm" title="Clear filters">Clear filters</button>
+      </div>
+
+      <div class="header-actions">
+        <button id="addColumnBtn" class="btn btn-primary">+ Add Column</button>
+        <button id="openArchiveBtn" class="btn btn-secondary">📦 Archive (<span id="archiveCount">0</span>)</button>
+        <button id="themeToggleBtn" class="btn btn-icon" aria-label="Toggle theme">🌙</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="board-container" id="boardContainer">
+  </main>
+
+  <div class="modal-overlay hidden" id="cardModalOverlay">
+    <div class="modal card-modal">
+      <div class="modal-header">
+        <h3 id="cardModalTitle">Add New Card</h3>
+        <button class="btn-close" id="closeCardModalBtn">&times;</button>
+      </div>
+      <form id="cardForm" class="modal-body">
+        <input type="hidden" id="cardIdInput" />
+        <input type="hidden" id="cardColumnIdInput" />
+
+        <div class="form-group">
+          <label for="cardTitleInput">Card Title (required) *</label>
+          <input type="text" id="cardTitleInput" required placeholder="e.g. Build the search system..." />
+        </div>
+
+        <div class="form-group">
+          <label for="cardDescInput">Description</label>
+          <textarea id="cardDescInput" rows="4" placeholder="Describe the task..."></textarea>
+        </div>
+
+        <div class="form-group">
+          <label>Labels</label>
+          <div class="labels-selector" id="labelsSelector">
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="cardAssigneeInput">Assignee</label>
+          <input type="text" id="cardAssigneeInput" placeholder="e.g. Somchai, Anong..." />
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="cancelCardModalBtn">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="saveCardBtn">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal-overlay hidden" id="deleteColumnModalOverlay">
+    <div class="modal confirm-modal">
+      <div class="modal-header">
+        <h3>Confirm Column Deletion</h3>
+        <button class="btn-close" id="closeDeleteColModalBtn">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p id="deleteColumnPromptText">This column has cards in it. How would you like to handle them?</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" id="cancelDeleteColBtn">Cancel</button>
+        <button type="button" class="btn btn-warning" id="archiveCardsAndDeleteColBtn">Move cards to archive & delete</button>
+        <button type="button" class="btn btn-danger" id="forceDeleteColBtn">Delete column and all cards</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-overlay hidden" id="archiveModalOverlay">
+    <div class="modal archive-modal">
+      <div class="modal-header">
+        <h3>📦 Archived Cards</h3>
+        <button class="btn-close" id="closeArchiveModalBtn">&times;</button>
+      </div>
+      <div class="modal-body archive-body" id="archiveListContainer">
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" id="clearAllArchiveBtn">Clear entire archive permanently</button>
+        <button type="button" class="btn btn-primary" id="doneArchiveModalBtn">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

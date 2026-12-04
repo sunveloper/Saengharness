@@ -1,0 +1,5 @@
+# cargo xtask check-silent baseline: kind<TAB>count<TAB>path. Shrink only; regenerate with
+# cargo xtask check-silent --write-baseline (docs/dev-scripts.md#check-silent).
+let-underscore	1	crates/common/src/process/program.rs
+ok-semicolon	1	crates/common/src/process/program.rs
+unwrap-or-default	1	xtask/src/check_smoke.rs

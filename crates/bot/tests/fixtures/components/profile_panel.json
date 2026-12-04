@@ -1,0 +1,96 @@
+[
+  {
+    "type": 1,
+    "components": [
+      {
+        "type": 3,
+        "options": [
+          {
+            "default": false,
+            "emoji": {
+              "name": "👤"
+            },
+            "label": "profile a",
+            "value": "profile:a"
+          },
+          {
+            "default": false,
+            "emoji": {
+              "name": "🔌"
+            },
+            "label": "provider p",
+            "value": "provider:p"
+          }
+        ],
+        "custom_id": "saengharness:main_dashboard:pp:edit",
+        "disabled": false,
+        "max_values": 1,
+        "min_values": 1,
+        "placeholder": "✏️ แก้…"
+      }
+    ]
+  },
+  {
+    "type": 1,
+    "components": [
+      {
+        "type": 3,
+        "options": [
+          {
+            "default": false,
+            "emoji": {
+              "name": "👤"
+            },
+            "label": "profile a",
+            "value": "profile:a"
+          },
+          {
+            "default": false,
+            "emoji": {
+              "name": "🔌"
+            },
+            "label": "provider p",
+            "value": "provider:p"
+          }
+        ],
+        "custom_id": "saengharness:main_dashboard:pp:remove",
+        "disabled": false,
+        "max_values": 1,
+        "min_values": 1,
+        "placeholder": "🗑️ ลบ…"
+      }
+    ]
+  },
+  {
+    "type": 1,
+    "components": [
+      {
+        "type": 2,
+        "custom_id": "saengharness:main_dashboard:pp:add_profile",
+        "emoji": {
+          "name": "👤"
+        },
+        "label": "เพิ่ม profile",
+        "style": 1
+      },
+      {
+        "type": 2,
+        "custom_id": "saengharness:main_dashboard:pp:add_provider",
+        "emoji": {
+          "name": "🔌"
+        },
+        "label": "เพิ่ม provider",
+        "style": 1
+      },
+      {
+        "type": 2,
+        "custom_id": "saengharness:main_dashboard:pp:refresh",
+        "emoji": {
+          "name": "🔄"
+        },
+        "label": "รีเฟรช",
+        "style": 2
+      }
+    ]
+  }
+]

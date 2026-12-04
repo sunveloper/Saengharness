@@ -1,0 +1,79 @@
+[
+  {
+    "type": 17,
+    "components": [
+      {
+        "type": 10,
+        "content": "### 📂 Explorer\n**โฟลเดอร์:** `<tmp>`"
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "custom_id": "saengharness:explorer:entry:0",
+            "emoji": {
+              "name": "📁"
+            },
+            "label": "d00",
+            "style": 2
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "custom_id": "saengharness:explorer:up",
+            "label": "⬆ ขึ้น",
+            "style": 2
+          },
+          {
+            "type": 2,
+            "custom_id": "saengharness:explorer:open",
+            "label": "🚀 เปิด Thread ที่นี่",
+            "style": 3
+          },
+          {
+            "type": 2,
+            "custom_id": "saengharness:explorer:copy",
+            "label": "📋 Copy Path",
+            "style": 2
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "custom_id": "saengharness:explorer:prev",
+            "disabled": true,
+            "label": "◀",
+            "style": 2
+          },
+          {
+            "type": 2,
+            "custom_id": "saengharness:explorer:files",
+            "label": "📄 แสดงไฟล์",
+            "style": 2
+          },
+          {
+            "type": 2,
+            "custom_id": "saengharness:explorer:next",
+            "disabled": true,
+            "label": "▶",
+            "style": 2
+          },
+          {
+            "type": 2,
+            "custom_id": "saengharness:explorer:close",
+            "label": "✖",
+            "style": 4
+          }
+        ]
+      }
+    ]
+  }
+]

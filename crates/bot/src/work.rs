@@ -1,0 +1,4151 @@
+//! `!work`: Azure DevOps daily work, fully automatic (docs/daily-work.md). Polls the cards
+//! assigned to the owner, and for every card in one of `AZDO_AUTO_STATES` that the allow-listed
+//! creator opened: moves it to In Progress, cuts a branch, lets the backend implement it,
+//! commits, pushes, merges into the base branch, links the commit under Related Work and moves it
+//! to Code Review. It then watches the card: Done ends it, Impediment sends it back through the
+//! same loop (up to `AZDO_MAX_ATTEMPTS`).
+
+pub mod approval;
+pub mod azdo;
+pub mod board;
+pub mod board_sync;
+pub mod branch;
+pub mod git;
+pub mod host;
+pub mod prompt;
+
+use common::config::keys::{self, FloatKey, IntKey, ListKey, StrKey};
+use common::store::Db;
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use chrono::{Datelike, NaiveDateTime, NaiveTime};
+use regex::Regex;
+use rusqlite::{Connection, OptionalExtension, params};
+use tokio::task::JoinHandle;
+use twilight_model::id::Id;
+use twilight_model::id::marker::ChannelMarker;
+
+use crate::card_job::{LoopSwitch, TurnOutcome};
+use crate::out::edit_queue::EditQueue;
+use crate::out::{DISCORD_CHUNK_SIZE, Edit, File, Message, MessageRef, chunk_text};
+use crate::router::Click;
+use crate::t;
+use approval::{Approval, Verb};
+use azdo::{Azdo, AzdoConfig, AzdoError, Comment, WorkItem, WorkPlanGroup};
+use branch::BranchConfig;
+
+pub const KIND: &str = "work";
+
+/// How many times a turn's own question is answered bot-side before the card parks for the owner
+/// (owner 2026-11-20).
+const GATE_AUTO_ROUNDS: u32 = 3;
+
+/// The card branch is being edited.
+pub const IMPLEMENTING: &str = "implementing";
+/// Merged into the base branch, waiting on the reviewer (Done or Impediment).
+pub const CODES_REVIEW: &str = "codes_review";
+/// The card does not say enough to change code yet (owner 2026-11-20): the poll looks again
+/// when the card's `rev` or its newest comment changes.
+pub const WAITING_DETAILS: &str = "waiting_details";
+/// The turn ended with a `SAENGHARNESS_GATE` line: the owner's answer in the card's thread resumes it.
+pub const WAITING_ANSWER: &str = "waiting_answer";
+/// The reviewer marked the card Done.
+pub const DONE: &str = "done";
+pub const FAILED: &str = "failed";
+/// The card left the assigned/open set before any work started.
+pub const STALE: &str = "stale";
+
+/// A row in one of these states is worked on again once its AzDO `rev` changes.
+const RETRYABLE: [&str; 2] = [STALE, FAILED];
+/// Rows that turn [`STALE`] once the card leaves the assigned/open set.
+const STALEABLE: [&str; 1] = [FAILED];
+
+/// Rank turns run in synthetic channels from here up, one per batch, never a real Discord id.
+pub const RANK_CHANNEL_BASE: u64 = 9_000_000_000_000_000_000;
+/// A diff longer than this goes as a file attachment.
+const INLINE_DIFF_MAX: usize = 1500;
+const STATUS_ROWS: usize = 20;
+/// `note` of a parked card: the reason, or the gate JSON.
+const NOTE_MAX_CHARS: usize = 1000;
+/// The owner's reply is cut at this many chars before it reaches the prompt.
+const ANSWER_MAX_CHARS: usize = 4000;
+
+pub const SCHEMA: &str = "CREATE TABLE azdo_work_items (
+    work_item_id INTEGER PRIMARY KEY,
+    rev INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    work_item_type TEXT NOT NULL,
+    status TEXT NOT NULL,
+    thread_id INTEGER,
+    plan_message_id INTEGER,
+    plan TEXT,
+    branch_name TEXT,
+    note TEXT,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE branch_seq (
+    day TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    PRIMARY KEY (day, scope)
+);
+CREATE TABLE work_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    poll_enabled INTEGER NOT NULL
+);";
+
+/// Appended to `bot::MIGRATIONS` after [`SCHEMA`]: the auto loop's columns.
+pub const AUTO_SCHEMA: &str = "ALTER TABLE azdo_work_items ADD COLUMN sha TEXT;
+ALTER TABLE azdo_work_items ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE azdo_work_items ADD COLUMN last_comment_id INTEGER NOT NULL DEFAULT 0;";
+
+/// Appended to `bot::MIGRATIONS` after [`AUTO_SCHEMA`] (docs/designs/work-now-approval.md): the
+/// `!work now` approval cards, one per parent, and the group a row was approved in.
+pub const APPROVAL_SCHEMA: &str = "CREATE TABLE azdo_work_approvals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    parent_id INTEGER NOT NULL,
+    child_ids TEXT NOT NULL,
+    channel_id INTEGER,
+    message_id INTEGER,
+    status TEXT NOT NULL,
+    title TEXT,
+    instructions TEXT,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX azdo_work_approvals_parent ON azdo_work_approvals (parent_id, status);
+ALTER TABLE azdo_work_items ADD COLUMN group_id INTEGER;";
+
+// ── Config ────────────────────────────────────────────────────────
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub azdo: AzdoConfig,
+    pub branch: BranchConfig,
+    /// One rank turn.
+    pub rank_timeout: Duration,
+    pub impl_timeout: Duration,
+    pub repo_path: String,
+    /// Azure Repos repository name, for the commit link (`Related Work`).
+    pub repo_name: String,
+    pub scope_path: String,
+    /// `AZDO_SCOPE_MAP` `(key lowercased, path)` in map order; empty = every card uses `scope_path`.
+    pub scope_map: Vec<(String, String)>,
+    /// Where the project's documents live when they sit outside `repo_path` (the wrapper repo).
+    /// Empty = the prompt has no `<project_docs>` block.
+    pub docs_path: String,
+    pub base_branch: String,
+    pub backend: String,
+    pub poll_seconds: u64,
+    pub max_cards: usize,
+    pub settle: Duration,
+    pub settle_max: Duration,
+    /// States the auto loop starts work on (`New` by default).
+    pub auto_states: Vec<String>,
+    pub in_progress_state: String,
+    pub code_review_state: String,
+    pub done_state: String,
+    pub impediment_states: Vec<String>,
+    pub max_attempts: i64,
+    /// Empty = any card assigned to the owner. Otherwise only cards this e-mail created.
+    pub auto_creator: String,
+    /// Owner 2026-11-20: one triage turn decides whether the card says enough to change code.
+    pub assess_details: bool,
+    /// Owner 2026-11-20: post every prompt the bot sends into the thread before it runs.
+    pub show_prompt: bool,
+    /// Owner 2026-11-20: answer a turn's own question with another turn instead of parking.
+    pub auto_answer: bool,
+    /// ROADMAP3 M1: `AZDO_COMMIT_SUBJECT_FORMAT` ([`prompt::commit_subject`]).
+    pub commit_subject_format: String,
+    /// ROADMAP3 M1: fix turns after the target repo's hook rejects the commit or push (0..3).
+    pub commit_fix_rounds: i64,
+    /// ROADMAP3 M4: fetch + ff-only pull of every workspace repo before a card ([`git::sync_workspace`]).
+    pub sync_wrapper_repos: bool,
+    pub work_hours: String,
+    /// Monday = 0.
+    pub work_days: Vec<u32>,
+    pub utc_offset: f64,
+    pub autostart: bool,
+    /// `!work sync` scopes `"<Project>/<Team>"`; empty = `project` + `team` (docs/work-board.md).
+    pub sync_scopes: Vec<String>,
+    /// Whose cards `!work sync` mirrors; set-but-empty = `assignee`; empty = refuse.
+    pub sync_assignee: String,
+    /// The field the board sums per column and row.
+    pub sync_sum_field: String,
+}
+
+impl Config {
+    pub fn from_settings(s: &common::config::Settings) -> Self {
+        let text = |key: StrKey| {
+            s.get(key)
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| key.default.to_owned())
+        };
+        let list = |key: ListKey| -> Vec<String> {
+            s.list(key)
+                .into_iter()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+                .collect()
+        };
+        let secs = |key: FloatKey, min: f64| Duration::from_secs_f64(s.float(key, min));
+        let int = |key: IntKey, min: i64, max: i64| s.int(key, min, max);
+        let date_format = text(keys::AZDO_BRANCH_DATE_FORMAT);
+        let date_format = if branch::valid_date_format(&date_format) {
+            date_format
+        } else {
+            tracing::warn!(value = %date_format, reason = "bad strftime", "work: AZDO_BRANCH_DATE_FORMAT fallback");
+            branch::DEFAULT_DATE_FORMAT.to_owned()
+        };
+        let mut type_map = branch::parse_type_map(&text(keys::AZDO_BRANCH_TYPE_MAP));
+        if type_map.is_empty() {
+            type_map = branch::parse_type_map(keys::AZDO_BRANCH_TYPE_MAP.default);
+        }
+        let raw_backend = text(keys::AZDO_BACKEND);
+        let backend = crate::prompt_eval::canonical_backend(&raw_backend).unwrap_or_else(|| {
+            tracing::warn!(value = %raw_backend, reason = "unknown backend", "work: AZDO_BACKEND fallback");
+            crate::backends::ANVIL.to_owned()
+        });
+        let work_days = parse_work_days(&text(keys::AZDO_WORK_DAYS));
+        let mut auto_states = list(keys::AZDO_AUTO_STATES);
+        if auto_states.is_empty() {
+            auto_states = keys::AZDO_AUTO_STATES
+                .default
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect();
+        }
+        Self {
+            azdo: AzdoConfig {
+                org_url: text(keys::AZDO_ORG_URL).trim_end_matches('/').to_owned(),
+                project: text(keys::AZDO_PROJECT),
+                team: text(keys::AZDO_TEAM),
+                pat: text(keys::AZDO_PAT),
+                api_version: text(keys::AZDO_API_VERSION),
+                iteration_path: text(keys::AZDO_ITERATION_PATH),
+                assignee: text(keys::AZDO_ASSIGNEE),
+                http_timeout: secs(keys::AZDO_HTTP_TIMEOUT_S, 5.0),
+                retry_unit: Duration::from_secs(1),
+            },
+            branch: BranchConfig {
+                format: text(keys::AZDO_BRANCH_FORMAT),
+                seq_scope: text(keys::AZDO_BRANCH_SEQ_SCOPE),
+                ticket_regex: text(keys::AZDO_TICKET_REGEX),
+                date_format,
+                type_map,
+                default_type: text(keys::AZDO_BRANCH_DEFAULT_TYPE),
+                seq_width: int(keys::AZDO_BRANCH_SEQ_WIDTH, 1, 6) as usize,
+                slug_max: int(keys::AZDO_BRANCH_TITLE_SLUG_MAX, 8, 120) as usize,
+            },
+            rank_timeout: secs(keys::AZDO_RANK_TIMEOUT_S, 60.0),
+            impl_timeout: secs(keys::AZDO_IMPL_TIMEOUT_S, 60.0),
+            repo_path: text(keys::AZDO_REPO_PATH),
+            repo_name: text(keys::AZDO_REPO_NAME),
+            scope_path: text(keys::AZDO_SCOPE_PATH),
+            // Set-but-empty stays empty: that is the documented "off".
+            scope_map: parse_scope_map(&s.str(keys::AZDO_SCOPE_MAP)),
+            docs_path: text(keys::AZDO_DOCS_PATH),
+            base_branch: text(keys::AZDO_BASE_BRANCH),
+            backend,
+            poll_seconds: int(keys::AZDO_POLL_SECONDS, 60, 86_400) as u64,
+            max_cards: int(keys::AZDO_MAX_CARDS_PER_POLL, 1, 20) as usize,
+            settle: Duration::from_secs(int(keys::AZDO_SETTLE_SECONDS, 0, 3600) as u64),
+            settle_max: Duration::from_secs(int(keys::AZDO_SETTLE_MAX_SECONDS, 60, 7200) as u64),
+            auto_states,
+            in_progress_state: text(keys::AZDO_IN_PROGRESS_STATE),
+            code_review_state: text(keys::AZDO_CODE_REVIEW_STATE),
+            done_state: text(keys::AZDO_DONE_STATE),
+            impediment_states: list(keys::AZDO_IMPEDIMENT_STATES),
+            max_attempts: int(keys::AZDO_MAX_ATTEMPTS, 1, 10),
+            auto_creator: text(keys::AZDO_AUTO_CREATOR),
+            assess_details: s.bool(keys::AZDO_ASSESS_DETAILS),
+            show_prompt: s.bool(keys::AZDO_SHOW_PROMPT),
+            auto_answer: s.bool(keys::AZDO_AUTO_ANSWER),
+            sync_wrapper_repos: s.bool(keys::AZDO_SYNC_WRAPPER_REPOS),
+            commit_subject_format: text(keys::AZDO_COMMIT_SUBJECT_FORMAT),
+            commit_fix_rounds: int(keys::AZDO_COMMIT_FIX_ROUNDS, 0, 3),
+            work_hours: text(keys::AZDO_WORK_HOURS),
+            work_days,
+            utc_offset: s
+                .get(keys::AZDO_UTC_OFFSET_HOURS)
+                .and_then(|v| v.trim().parse::<f64>().ok())
+                .filter(|v| v.is_finite())
+                .unwrap_or(keys::AZDO_UTC_OFFSET_HOURS.default),
+            autostart: s.bool(keys::AZDO_AUTOSTART),
+            sync_scopes: list(keys::AZDO_SYNC_SCOPES),
+            sync_assignee: Some(s.str(keys::AZDO_SYNC_ASSIGNEE).trim().to_owned())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| text(keys::AZDO_ASSIGNEE)),
+            sync_sum_field: text(keys::AZDO_SYNC_SUM_FIELD),
+        }
+    }
+}
+
+/// `"frontend=apps/web;backend=apps/api"` in order, keys lowercased; malformed pairs dropped.
+fn parse_scope_map(raw: &str) -> Vec<(String, String)> {
+    raw.split(';')
+        .filter_map(|pair| {
+            let (k, v) = pair.split_once('=')?;
+            let (k, v) = (k.trim(), v.trim());
+            (!k.is_empty() && !v.is_empty()).then(|| (k.to_lowercase(), v.to_owned()))
+        })
+        .collect()
+}
+
+/// The scope paths of one card (docs/designs/work-card-scope-and-already-fixed.md A): every
+/// `scope_map` path whose key is a whole tag of the card or a `[key]` in its title, map order,
+/// deduped; none matched = `[scope_path]`. Also returns the matched keys (for the log line).
+pub fn scope_match(cfg: &Config, item: &WorkItem) -> (Vec<String>, Vec<String>) {
+    let tags: Vec<String> = item
+        .tags
+        .split(';')
+        .map(|t| t.trim().to_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let title = item.title.to_lowercase();
+    let (mut paths, mut keys) = (Vec::new(), Vec::new());
+    for (key, path) in &cfg.scope_map {
+        if tags.contains(key) || title.contains(&format!("[{key}]")) {
+            keys.push(key.clone());
+            if !paths.contains(path) {
+                paths.push(path.clone());
+            }
+        }
+    }
+    if paths.is_empty() {
+        paths.push(cfg.scope_path.clone());
+    }
+    (paths, keys)
+}
+
+/// [`scope_match`]'s paths.
+pub fn scope_for(cfg: &Config, item: &WorkItem) -> Vec<String> {
+    scope_match(cfg, item).0
+}
+
+/// The scope of a group run over `items` (its parent and targets): the union of their
+/// [`scope_for`] in map order, then `scope_path` when some card matched nothing.
+pub fn scope_union(cfg: &Config, items: &[&WorkItem]) -> Vec<String> {
+    let all: Vec<String> = items.iter().flat_map(|i| scope_for(cfg, i)).collect();
+    let mut order: Vec<&String> = cfg.scope_map.iter().map(|(_, p)| p).collect();
+    order.push(&cfg.scope_path);
+    let mut out: Vec<String> = Vec::new();
+    for p in order {
+        if all.contains(p) && !out.contains(p) {
+            out.push(p.clone());
+        }
+    }
+    out
+}
+
+/// `` `apps/web` `` or `` `apps/web` or `apps/api` `` (prompt and thread lines).
+pub fn scope_text(scope: &[String]) -> String {
+    scope
+        .iter()
+        .map(|p| format!("`{p}`"))
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+
+/// `"0,1,2"` (Monday = 0); an empty or invalid list is Monday..Friday.
+fn parse_work_days(raw: &str) -> Vec<u32> {
+    let days: Option<Vec<u32>> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(|d| d.parse::<u32>().ok().filter(|d| *d <= 6))
+        .collect();
+    match days {
+        Some(days) if !days.is_empty() => days,
+        _ => {
+            tracing::warn!(
+                value = raw,
+                reason = "empty or invalid",
+                "work: AZDO_WORK_DAYS fallback"
+            );
+            vec![0, 1, 2, 3, 4]
+        }
+    }
+}
+
+fn parse_window(raw: &str) -> Option<(NaiveTime, NaiveTime)> {
+    let (a, b) = raw.split_once('-')?;
+    let t = |s: &str| NaiveTime::parse_from_str(s.trim(), "%H:%M").ok(); // silent-ok: caller warns "work: work hours ignored" when None
+    Some((t(a)?, t(b)?))
+}
+
+/// Inside `AZDO_WORK_HOURS` on an `AZDO_WORK_DAYS` day. A window that wraps midnight belongs to
+/// the day it started on; an unparsable window is always open.
+pub fn within_work_hours(cfg: &Config, now: NaiveDateTime) -> bool {
+    let Some((start, end)) = parse_window(&cfg.work_hours) else {
+        tracing::warn!(value = %cfg.work_hours, reason = "unparsable", "work: work hours ignored");
+        return true;
+    };
+    let t = now.time();
+    let weekday = now.weekday().num_days_from_monday();
+    let day_ok = |d: u32| cfg.work_days.contains(&d);
+    if start <= end {
+        return start <= t && t <= end && day_ok(weekday);
+    }
+    if t >= start {
+        day_ok(weekday)
+    } else if t <= end {
+        day_ok((weekday + 6) % 7)
+    } else {
+        false
+    }
+}
+
+// ── Store ─────────────────────────────────────────────────────────
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub work_item_id: i64,
+    pub rev: i64,
+    pub title: String,
+    pub work_item_type: String,
+    pub status: String,
+    pub thread_id: Option<u64>,
+    pub branch_name: Option<String>,
+    pub note: Option<String>,
+    /// Short sha of the branch commit, once merged.
+    pub sha: Option<String>,
+    /// Implementation turns taken after an Impediment.
+    pub attempts: i64,
+    /// Highest comment id the loop has read.
+    pub last_comment_id: i64,
+    /// The parent id of the `!work now` approval this row was started by; None = automatic loop.
+    pub group_id: Option<i64>,
+}
+
+/// A partial row update: `None` leaves a column alone.
+#[derive(Clone, Debug, Default)]
+pub struct Patch {
+    pub status: Option<String>,
+    pub thread_id: Option<u64>,
+    pub branch_name: Option<String>,
+    pub note: Option<String>,
+    pub rev: Option<i64>,
+    pub sha: Option<String>,
+    pub attempts: Option<i64>,
+    pub last_comment_id: Option<i64>,
+    pub group_id: Option<i64>,
+}
+
+impl Patch {
+    fn status(status: &str, note: &str) -> Self {
+        Self {
+            status: Some(status.into()),
+            note: Some(note.into()),
+            ..Self::default()
+        }
+    }
+}
+
+/// `!work` state in the bot's SQLite db (tables in [`SCHEMA`] + [`AUTO_SCHEMA`]).
+pub struct Store(Db);
+
+fn now_ts() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or_default() // silent-ok: clock before epoch, 0.0 is a sane timestamp
+}
+
+const ROW_COLUMNS: &str = "work_item_id, rev, title, work_item_type, status, thread_id, branch_name, note, sha, attempts, last_comment_id, group_id";
+
+const APPROVAL_COLUMNS: &str =
+    "id, parent_id, child_ids, channel_id, message_id, status, title, instructions";
+
+fn read_approval(r: &rusqlite::Row<'_>) -> rusqlite::Result<approval::Approval> {
+    let ids: String = r.get(2)?;
+    Ok(approval::Approval {
+        id: r.get(0)?,
+        parent_id: r.get(1)?,
+        // silent-ok: the column is written only by `insert_approval` as a JSON array
+        child_ids: serde_json::from_str(&ids).unwrap_or_default(),
+        channel_id: r.get::<_, Option<i64>>(3)?.map(|v| v as u64),
+        message_id: r.get::<_, Option<i64>>(4)?.map(|v| v as u64),
+        status: r.get(5)?,
+        title: r.get(6)?,
+        instructions: r.get(7)?,
+    })
+}
+
+fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
+    Ok(Row {
+        work_item_id: r.get(0)?,
+        rev: r.get(1)?,
+        title: r.get(2)?,
+        work_item_type: r.get(3)?,
+        status: r.get(4)?,
+        thread_id: r.get::<_, Option<i64>>(5)?.map(|v| v as u64),
+        branch_name: r.get(6)?,
+        note: r.get(7)?,
+        sha: r.get(8)?,
+        attempts: r.get(9)?,
+        last_comment_id: r.get(10)?,
+        group_id: r.get(11)?,
+    })
+}
+
+impl Store {
+    pub fn new(conn: Connection) -> Self {
+        Self(Db::new(conn))
+    }
+
+    /// Inserts or refreshes the card; a known row keeps its thread, branch, sha and counters.
+    pub fn upsert(&self, item: &WorkItem, status: &str) {
+        let now = now_ts();
+        let res = self.0.conn().execute(
+            "INSERT INTO azdo_work_items (work_item_id, rev, title, work_item_type, status, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+             ON CONFLICT(work_item_id) DO UPDATE SET rev = excluded.rev, title = excluded.title,
+                work_item_type = excluded.work_item_type, status = excluded.status,
+                updated_at = excluded.updated_at",
+            params![item.id, item.rev, item.title, item.work_item_type, status, now],
+        );
+        if let Err(e) = res {
+            tracing::error!(id = item.id, error = %e, "work: row upsert failed");
+        }
+    }
+
+    /// Owner 2026-11-20: an approved `!work now` card starts the card over — status `''`, no
+    /// thread, branch, note, sha, attempts, comment mark or group — so the same card runs again
+    /// while it is not Done. `rev` is left alone here; the caller (`Work::restart_row`) upserts
+    /// right after, which stores the card's current rev.
+    pub fn restart(&self, id: i64) -> Result<(), String> {
+        self.0
+            .conn()
+            .execute(
+                "UPDATE azdo_work_items SET status = '', thread_id = NULL, branch_name = NULL,
+                    note = NULL, sha = NULL, attempts = 0, last_comment_id = 0, group_id = NULL,
+                    updated_at = ?2
+                  WHERE work_item_id = ?1",
+                params![id, now_ts()],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Owner 2026-11-20: `!clear` in a card's thread forgets that card, so a later poll sees it
+    /// as new and opens a fresh thread (rows are per card, `thread_id` is not unique).
+    /// Returns the work item ids it dropped, oldest row first.
+    pub fn forget_thread(&self, thread: u64) -> Vec<i64> {
+        let conn = self.0.conn();
+        let ids: Vec<i64> = match conn.prepare(
+            "SELECT work_item_id FROM azdo_work_items WHERE thread_id = ?1 ORDER BY work_item_id",
+        ) {
+            Ok(mut stmt) => match stmt.query_map(params![thread as i64], |r| r.get(0)) {
+                Ok(rows) => rows.filter_map(Result::ok).collect(),
+                Err(e) => {
+                    tracing::error!(thread, error = %e, "work: thread rows not read; nothing forgotten");
+                    return Vec::new();
+                }
+            },
+            Err(e) => {
+                tracing::error!(thread, error = %e, "work: thread rows not read; nothing forgotten");
+                return Vec::new();
+            }
+        };
+        if ids.is_empty() {
+            return ids;
+        }
+        if let Err(e) = conn.execute(
+            "DELETE FROM azdo_work_items WHERE thread_id = ?1",
+            params![thread as i64],
+        ) {
+            tracing::error!(thread, ids = ?ids, error = %e, "work: rows not forgotten");
+            return Vec::new();
+        }
+        ids
+    }
+
+    /// Err on an unknown column value (`thread_id` 0) or a db fault.
+    pub fn update(&self, id: i64, patch: &Patch) -> Result<(), String> {
+        if patch.thread_id == Some(0) {
+            return Err(format!("thread_id 0 is not a Discord thread (WI #{id})"));
+        }
+        let mut sets = vec!["updated_at = ?".to_owned()];
+        let mut values: Vec<rusqlite::types::Value> = vec![now_ts().into()];
+        let mut set = |col: &str, v: rusqlite::types::Value| {
+            sets.push(format!("{col} = ?"));
+            values.push(v);
+        };
+        if let Some(v) = &patch.status {
+            set("status", v.clone().into());
+        }
+        if let Some(v) = patch.thread_id {
+            set("thread_id", (v as i64).into());
+        }
+        if let Some(v) = &patch.branch_name {
+            set("branch_name", v.clone().into());
+        }
+        if let Some(v) = &patch.note {
+            set("note", v.clone().into());
+        }
+        if let Some(v) = patch.rev {
+            set("rev", v.into());
+        }
+        if let Some(v) = &patch.sha {
+            set("sha", v.clone().into());
+        }
+        if let Some(v) = patch.attempts {
+            set("attempts", v.into());
+        }
+        if let Some(v) = patch.last_comment_id {
+            set("last_comment_id", v.into());
+        }
+        if let Some(v) = patch.group_id {
+            set("group_id", v.into());
+        }
+        values.push(id.into());
+        let sql = format!(
+            "UPDATE azdo_work_items SET {} WHERE work_item_id = ?",
+            sets.join(", ")
+        );
+        self.0
+            .conn()
+            .execute(&sql, rusqlite::params_from_iter(values))
+            .map(drop)
+            .map_err(|e| format!("work row update: {e}"))
+    }
+
+    pub fn get(&self, id: i64) -> Option<Row> {
+        self.0
+            .conn()
+            .query_row(
+                &format!("SELECT {ROW_COLUMNS} FROM azdo_work_items WHERE work_item_id = ?1"),
+                [id],
+                read_row,
+            )
+            .optional()
+            .unwrap_or_else(|e| {
+                tracing::error!(id, error = %e, "work: row read failed");
+                None
+            })
+    }
+
+    fn query(&self, sql: &str, args: &[&dyn rusqlite::ToSql]) -> Vec<Row> {
+        let conn = self.0.conn();
+        let rows = conn.prepare(sql).and_then(|mut stmt| {
+            stmt.query_map(args, read_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        });
+        rows.unwrap_or_else(|e| {
+            tracing::error!(error = %e, "work: rows read failed");
+            Vec::new()
+        })
+    }
+
+    /// Newest first.
+    pub fn all_rows(&self) -> Vec<Row> {
+        self.query(
+            &format!("SELECT {ROW_COLUMNS} FROM azdo_work_items ORDER BY updated_at DESC, work_item_id DESC"),
+            &[],
+        )
+    }
+
+    pub fn rows_with_status(&self, status: &str) -> Vec<Row> {
+        self.query(
+            &format!(
+                "SELECT {ROW_COLUMNS} FROM azdo_work_items WHERE status = ?1 ORDER BY work_item_id"
+            ),
+            &[&status],
+        )
+    }
+
+    /// Reserves the next branch counter of `(day, scope)`, starting at 1.
+    pub fn next_seq(&self, day: &str, scope: &str) -> i64 {
+        self.0
+            .conn()
+            .query_row(
+                "INSERT INTO branch_seq (day, scope, seq) VALUES (?1, ?2, 1)
+                 ON CONFLICT(day, scope) DO UPDATE SET seq = seq + 1 RETURNING seq",
+                params![day, scope],
+                |r| r.get(0),
+            )
+            .unwrap_or_else(|e| {
+                tracing::error!(day, scope, error = %e, "work: branch counter failed");
+                1
+            })
+    }
+
+    /// The counter values used so far; 0 when none.
+    pub fn peek_seq(&self, day: &str, scope: &str) -> i64 {
+        self.0
+            .conn()
+            .query_row(
+                "SELECT seq FROM branch_seq WHERE day = ?1 AND scope = ?2",
+                params![day, scope],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or(0)
+    }
+
+    /// The `!work on|off` switch ([`LoopSwitch::WORK`]); `None` = never switched.
+    pub fn poll_enabled(&self) -> Option<bool> {
+        LoopSwitch::WORK
+            .get(&self.0.conn())
+            .inspect_err(|e| tracing::warn!(error = %e, next = "AZDO_AUTOSTART", "work: poll switch unreadable"))
+            .ok()
+            .flatten()
+    }
+
+    pub fn set_poll_enabled(&self, on: bool) {
+        if let Err(e) = LoopSwitch::WORK.set(&self.0.conn(), on) {
+            tracing::error!(on, error = %e, "work: poll switch not saved");
+        }
+    }
+
+    fn approvals(&self, sql: &str, args: &[&dyn rusqlite::ToSql]) -> Vec<approval::Approval> {
+        let conn = self.0.conn();
+        let rows = conn.prepare(sql).and_then(|mut stmt| {
+            stmt.query_map(args, read_approval)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        });
+        rows.unwrap_or_else(|e| {
+            tracing::error!(error = %e, "work: approval rows read failed");
+            Vec::new()
+        })
+    }
+
+    /// The `open` approval cards of `parent`, oldest first.
+    pub fn approval_open(&self, parent: i64) -> Vec<approval::Approval> {
+        self.approvals(
+            &format!("SELECT {APPROVAL_COLUMNS} FROM azdo_work_approvals WHERE parent_id = ?1 AND status = 'open' ORDER BY id"),
+            &[&parent],
+        )
+    }
+
+    /// Every `open` approval card, oldest first.
+    pub fn open_approvals(&self) -> Vec<approval::Approval> {
+        self.approvals(
+            &format!("SELECT {APPROVAL_COLUMNS} FROM azdo_work_approvals WHERE status = 'open' ORDER BY id"),
+            &[],
+        )
+    }
+
+    /// Every child id shown on an `open` card: the automatic loop leaves them alone (D4).
+    pub fn open_approval_children(&self) -> HashSet<i64> {
+        self.open_approvals()
+            .into_iter()
+            .flat_map(|a| a.child_ids)
+            .collect()
+    }
+
+    /// A new `open` approval row; its id.
+    pub fn insert_approval(&self, parent: i64, child_ids: &[i64]) -> Result<i64, String> {
+        let ids = serde_json::to_string(child_ids).map_err(|e| e.to_string())?;
+        let conn = self.0.conn();
+        conn.execute(
+            "INSERT INTO azdo_work_approvals (parent_id, child_ids, status, created_at, updated_at)
+             VALUES (?1, ?2, 'open', ?3, ?3)",
+            params![parent, ids, now_ts()],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn approval(&self, id: i64) -> Option<approval::Approval> {
+        self.approvals(
+            &format!("SELECT {APPROVAL_COLUMNS} FROM azdo_work_approvals WHERE id = ?1"),
+            &[&id],
+        )
+        .into_iter()
+        .next()
+    }
+
+    pub fn set_approval_message(&self, id: i64, channel: u64, message: u64) -> Result<(), String> {
+        self.0
+            .conn()
+            .execute(
+                "UPDATE azdo_work_approvals SET channel_id = ?2, message_id = ?3, updated_at = ?4 WHERE id = ?1",
+                params![id, channel as i64, message as i64, now_ts()],
+            )
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+
+    /// `from` -> `to` in one statement; true only for the call that moved it (a double ✅ runs
+    /// once).
+    pub fn approval_cas(&self, id: i64, from: &str, to: &str) -> bool {
+        match self.0.conn().execute(
+            "UPDATE azdo_work_approvals SET status = ?3, updated_at = ?4 WHERE id = ?1 AND status = ?2",
+            params![id, from, to, now_ts()],
+        ) {
+            Ok(n) => n == 1,
+            Err(e) => {
+                tracing::error!(approval = id, from, to, error = %e, next = "click answered already", "work: approval row write failed");
+                false
+            }
+        }
+    }
+
+    /// The owner's modal text; None clears a column.
+    pub fn set_approval_edit(
+        &self,
+        id: i64,
+        title: Option<&str>,
+        instructions: Option<&str>,
+    ) -> Result<(), String> {
+        self.0
+            .conn()
+            .execute(
+                "UPDATE azdo_work_approvals SET title = ?2, instructions = ?3, updated_at = ?4 WHERE id = ?1",
+                params![id, title, instructions, now_ts()],
+            )
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+
+    /// The newest `approved` approval of `parent`: the owner's edit a later round of that group
+    /// (fix round, resumed answer) reuses.
+    pub fn approved_for(&self, parent: i64) -> Option<approval::Approval> {
+        self.approvals(
+            &format!("SELECT {APPROVAL_COLUMNS} FROM azdo_work_approvals WHERE parent_id = ?1 AND status = 'approved' ORDER BY id DESC LIMIT 1"),
+            &[&parent],
+        )
+        .into_iter()
+        .next()
+    }
+
+    /// The rows an approval of `group_id` (the parent id) started.
+    pub fn group_rows(&self, group_id: i64) -> Vec<Row> {
+        self.query(
+            &format!(
+                "SELECT {ROW_COLUMNS} FROM azdo_work_items WHERE group_id = ?1 ORDER BY work_item_id"
+            ),
+            &[&group_id],
+        )
+    }
+}
+
+/// The card is in a state the auto loop starts work on.
+pub fn in_auto_state(cfg: &Config, item: &WorkItem) -> bool {
+    cfg.auto_states
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(item.state.trim()))
+}
+
+/// The card's creator passes `AZDO_AUTO_CREATOR` (an empty setting allows every creator).
+pub fn creator_allowed(cfg: &Config, item: &WorkItem) -> bool {
+    if cfg.auto_creator.is_empty() {
+        return true;
+    }
+    let creator = if item.created_by_mail.is_empty() {
+        &item.created_by
+    } else {
+        &item.created_by_mail
+    };
+    creator.eq_ignore_ascii_case(&cfg.auto_creator)
+}
+
+/// The card reached `AZDO_DONE_STATE` (a parked card is dropped then).
+pub fn state_closed(cfg: &Config, item: &WorkItem) -> bool {
+    item.state.trim().eq_ignore_ascii_case(&cfg.done_state)
+}
+
+/// Why [`pick`] leaves a card alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Skip {
+    /// `!work now`: the card is in `AZDO_DONE_STATE`.
+    Closed,
+    /// The automatic loop: the state is not one of `AZDO_AUTO_STATES`.
+    NotAutoState,
+    /// The automatic loop: `AZDO_AUTO_CREATOR` did not create it.
+    Creator,
+}
+
+/// The one rule for "which cards run" (ROADMAP §1 P3, repo UI-state rule): the automatic loop
+/// takes a card in `AZDO_AUTO_STATES` that `AZDO_AUTO_CREATOR` created; `!work now` (`forced`)
+/// lists any card not in `AZDO_DONE_STATE`, whoever wrote it, on an approval card (owner
+/// 2026-11-29). `auto_groups` and `approval::approval_groups` apply it; [`pick_rule_text`] is what
+/// `!work help` and `!work status` print.
+pub fn pick(cfg: &Config, item: &WorkItem, forced: bool) -> Result<(), Skip> {
+    if forced {
+        return match state_closed(cfg, item) {
+            true => Err(Skip::Closed),
+            false => Ok(()),
+        };
+    }
+    if !in_auto_state(cfg, item) {
+        return Err(Skip::NotAutoState);
+    }
+    match creator_allowed(cfg, item) {
+        true => Ok(()),
+        false => Err(Skip::Creator),
+    }
+}
+
+/// [`pick`] in words, from the same config: the only text that says which cards run.
+pub fn pick_rule_text(cfg: &Config) -> String {
+    let creator = if cfg.auto_creator.is_empty() {
+        t!(th: "(ทุกคน)", en: "(anyone)")
+    } else {
+        &cfg.auto_creator
+    };
+    t!(
+        th: format!(
+            "รอบอัตโนมัติเริ่มการ์ดเมื่อ state ∈ {:?} และผู้สร้าง = `{creator}`; `!work now` ส่งการ์ดขออนุมัติ 1 ใบต่อ parent ของทุกการ์ดที่ assign ให้คุณและยังไม่ `{}` (ไม่สนเวลาทำงานและผู้สร้าง) — คุณกด ✅ ก่อนจึงเริ่ม และ state/link เขียนลง child ไม่แตะ parent",
+            cfg.auto_states, cfg.done_state
+        ),
+        en: format!(
+            "the automatic loop starts a card in state ∈ {:?} created by `{creator}`; `!work now` posts one approval card per parent for every card assigned to you that is not `{}` (ignores work hours and the creator) — nothing starts until you press ✅, and state/link writes go to the children, never the parent",
+            cfg.auto_states, cfg.done_state
+        )
+    )
+}
+
+/// No row yet, or a retryable row whose AzDO `rev` moved.
+pub fn needs_auto(store: &Store, item: &WorkItem) -> bool {
+    match store.get(item.id) {
+        None => true,
+        Some(row) => RETRYABLE.contains(&row.status.as_str()) && row.rev != item.rev,
+    }
+}
+
+/// The card the loop works and writes to (owner 2026-11-20): the oldest child that is not
+/// `done_state` when `card` has children, else `card` itself. `None` = every child is closed, so
+/// there is nothing left to do under this parent.
+pub fn work_target(card: &WorkItem, children: &[WorkItem], done_state: &str) -> Option<WorkItem> {
+    if children.is_empty() {
+        return Some(card.clone());
+    }
+    children
+        .iter()
+        .filter(|c| !c.state.trim().eq_ignore_ascii_case(done_state))
+        .min_by_key(|c| c.id)
+        .cloned()
+}
+
+/// Every group's children by parent id (my cards, their siblings, and the children of my own
+/// cards), in group order.
+pub fn group_children(groups: &[WorkPlanGroup]) -> HashMap<i64, Vec<WorkItem>> {
+    let mut out: HashMap<i64, Vec<WorkItem>> = HashMap::new();
+    let mut add = |pid: i64, item: &WorkItem| {
+        let list = out.entry(pid).or_default();
+        if !list.iter().any(|c| c.id == item.id) {
+            list.push(item.clone());
+        }
+    };
+    for group in groups {
+        if let Some(parent) = group.parent.as_ref() {
+            for item in group.mine.iter().chain(group.siblings.iter()) {
+                add(parent.id, item);
+            }
+        }
+        for child in &group.children {
+            if let Some(pid) = child.parent_id {
+                add(pid, child);
+            }
+        }
+    }
+    out
+}
+
+/// Highest comment id in `comments` (0 when there is none).
+pub fn newest_comment_id(comments: &[Comment]) -> i64 {
+    comments.iter().map(|c| c.id).max().unwrap_or_default() // silent-ok: no comments means 0, nothing to log
+}
+
+/// True when the card, its parent or either comment list carries any text at all.
+pub fn has_details(
+    item: &WorkItem,
+    parent: Option<&WorkItem>,
+    comments: &[Comment],
+    parent_comments: &[Comment],
+) -> bool {
+    let written = |w: &WorkItem| {
+        [
+            &w.description,
+            &w.repro_steps,
+            &w.system_info,
+            &w.acceptance_criteria,
+        ]
+        .iter()
+        .any(|text| !text.trim().is_empty())
+    };
+    written(item)
+        || parent.is_some_and(written)
+        || comments.iter().any(|c| !c.text.trim().is_empty())
+        || parent_comments.iter().any(|c| !c.text.trim().is_empty())
+}
+
+/// The batch reordered by the rank reply: one `WI-<id>` per line, an exact permutation, else None.
+pub fn parse_rank_order(reply: &str, batch: &[WorkItem]) -> Option<Vec<WorkItem>> {
+    static WI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)WI[-\s]?(\d+)").unwrap());
+    let ids: Vec<i64> = reply
+        .lines()
+        .filter_map(|line| WI.captures(line)?.get(1)?.as_str().parse().ok()) // silent-ok: non-matching lines are normal; permutation check below rejects bad replies
+        .collect();
+    let unique: HashSet<i64> = ids.iter().copied().collect();
+    let wanted: HashSet<i64> = batch.iter().map(|c| c.id).collect();
+    if ids.len() != batch.len() || unique != wanted {
+        return None;
+    }
+    Some(
+        ids.iter()
+            .filter_map(|id| batch.iter().find(|c| c.id == *id).cloned())
+            .collect(),
+    )
+}
+
+// ── Host ──────────────────────────────────────────────────────────
+
+/// What `!work` needs from the bot: blocking backend turns and session bookkeeping.
+pub trait WorkHost: Send + Sync {
+    /// One backend turn in `channel`'s session; the reply text (error replies start with ❌/⚠️/⏱️).
+    fn run(&self, backend: &str, prompt: &str, channel: u64, job: &str) -> String;
+    /// Starts `prompt` as a normal job in `channel`: the live ⏳ progress card, its phases and its
+    /// usage bar, exactly like a message the owner sends (owner 2026-11-20). Its id and a receiver
+    /// of `(is_error, result)`; `None` = no job runner, so `run` is used.
+    fn start_job(
+        &self,
+        _channel: u64,
+        _prompt: &str,
+    ) -> Option<(String, tokio::sync::oneshot::Receiver<(bool, String)>)> {
+        // silent-ok: default for test hosts; the caller falls back to `run`
+        None
+    }
+    fn prepare_session(&self, channel: u64) -> Result<PathBuf, String>;
+    /// ROADMAP3 M2: the backend's pre-open ping before a card thread opens (the `My Computer`
+    /// flow, `JobControl::ping_new_thread`); an error result = no thread. Default: no ping.
+    fn ping_new_thread(&self, backend: &str, channel: u64) -> String {
+        // silent-ok: default no-op for test hosts; no error exists
+        let _ = (backend, channel);
+        String::new()
+    }
+    /// Pins the thread's backend and its turn cwd (the workspace: `Work::workspace_path`).
+    fn bind_thread(&self, thread: u64, backend: &str, repo: &str);
+    fn kill_job(&self, job: &str);
+}
+
+// ── Work ──────────────────────────────────────────────────────────
+
+struct Watch {
+    ids: Vec<i64>,
+    changed_at: f64,
+    first_seen: f64,
+}
+
+/// One card a run writes to: its state, commit link and row (W2: every not-Done child of an
+/// approved group; the card itself for the automatic loop).
+#[derive(Clone, Debug)]
+struct Target {
+    item: WorkItem,
+    /// What the prompt carries for it: every comment, or only the fresh ones in a fix round.
+    comments: Vec<Comment>,
+    /// Implementation turns taken after an Impediment, this run included.
+    attempts: i64,
+}
+
+/// The owner's side of an approved `!work now` group (D2): the approval row and its edit.
+#[derive(Clone, Debug, Default)]
+struct GroupEdit {
+    approval: i64,
+    title: Option<String>,
+    instructions: Option<String>,
+}
+
+/// What [`Work::run`] works on. One card: `head` = the card, `parent` its parent, one target.
+/// A group (`group` set): `head` = the parent P, `parent` None, `parent_comments` = P's.
+struct Run<'a> {
+    head: &'a WorkItem,
+    parent: Option<&'a WorkItem>,
+    parent_comments: &'a [Comment],
+    targets: Vec<Target>,
+    owner_answer: Option<String>,
+    group: Option<GroupEdit>,
+    /// G4 step 1: the sync an approved group already ran before its rows were restarted.
+    synced: Option<Vec<git::SyncReport>>,
+}
+
+/// Monotonic seconds since the first call (the settle clock).
+pub fn mono_now() -> f64 {
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    START.elapsed().as_secs_f64()
+}
+
+/// Boot loop: waits for the wired [`Work`], recovers interrupted rows, then polls every
+/// `AZDO_POLL_SECONDS` while the switch is on.
+pub async fn run_loop(slot: Arc<std::sync::OnceLock<Arc<Work>>>) {
+    let work = loop {
+        if let Some(work) = slot.get() {
+            break work.clone();
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
+    work.recover().await;
+    if !work.cfg.azdo.configured() {
+        tracing::info!(reason = "not configured", "work: poll loop off");
+        return;
+    }
+    let every = Duration::from_secs(work.cfg.poll_seconds);
+    tracing::info!(secs = every.as_secs(), "work: poll loop start");
+    loop {
+        if work.poll_enabled() {
+            let summary = work.poll_at(false, mono_now(), work.local_now()).await;
+            tracing::info!(summary = %summary, "work: scheduled poll");
+        }
+        tokio::time::sleep(every).await;
+    }
+}
+
+pub struct Work {
+    cfg: Config,
+    store: Arc<Store>,
+    host: Arc<dyn WorkHost>,
+    azdo: Azdo,
+    queue: EditQueue,
+    main: Option<u64>,
+    poll_on: AtomicBool,
+    /// One poll at a time; every `run_card` (watchers and `auto_groups`) runs inside it, so it
+    /// is also the one-card-at-a-time lock on the clone (ROADMAP §1 P3: the old `impl_lock`
+    /// was always taken under this one and never blocked anything).
+    poll_lock: tokio::sync::Mutex<()>,
+    auth_reported: AtomicBool,
+    watches: Mutex<HashMap<i64, Watch>>,
+    background: Mutex<Vec<JoinHandle<()>>>,
+    /// `!work sync` and the web view of `/work` ([`Work::attach_board`]); unset = not wired.
+    board: std::sync::OnceLock<(Arc<board_sync::BoardSync>, u16)>,
+    /// Approval id -> parent title, for the ✏️ modal's prefill (a modal must answer within 3 s).
+    /// ponytail: in memory only; after a restart the modal reads the title from AzDO.
+    approval_titles: Mutex<HashMap<i64, String>>,
+}
+
+/// Least spacing of the progress card's repaints (a step change repaints at once).
+/// ponytail: constant, not `LIVE_CLI_PROGRESS_INTERVAL_S` (that setting is not on `Work`); wire it
+/// if the owner wants a different tick.
+const SYNC_CARD_TICK: Duration = Duration::from_secs(5);
+
+/// G2 of docs/designs/work-sync-progress.md: one embed card per sync in the main channel, edited
+/// as the sync publishes steps and every [`SYNC_CARD_TICK`], then to its final state. Reads the
+/// latest watch value only, so it never slows the sync; Discord failures never reach it.
+async fn progress_card_driver(
+    queue: EditQueue,
+    main: Option<u64>,
+    mut rx: tokio::sync::watch::Receiver<Option<board_sync::SyncProgress>>,
+    port: u16,
+) {
+    let url = format!("http://127.0.0.1:{port}/work");
+    let render = |p: &board_sync::SyncProgress| board_sync::progress_embed(p, Instant::now(), &url);
+    let mut handled: Option<Instant> = None;
+    loop {
+        if rx.changed().await.is_err() {
+            return;
+        }
+        let Some(mut p) = rx.borrow_and_update().clone() else {
+            continue;
+        };
+        if handled == Some(p.started) {
+            continue;
+        }
+        handled = Some(p.started);
+        let Some(channel) = main.and_then(Id::<ChannelMarker>::new_checked) else {
+            tracing::warn!(target: "bot::work", run_id = p.run_id, next = "sync continues without the card", "work-board: no main channel, progress card skipped");
+            continue;
+        };
+        let card = Message {
+            embeds: vec![render(&p)],
+            ..Message::default()
+        };
+        let message = match queue.out().send(channel, &card).await {
+            Ok(id) => id,
+            Err(e) => {
+                tracing::warn!(target: "bot::work", run_id = p.run_id, channel = channel.get(), error = %e, next = "sync continues without the card", "work-board: progress card post failed");
+                continue;
+            }
+        };
+        tracing::info!(target: "bot::work", run_id = p.run_id, channel = channel.get(), message_id = message.get(), "work-board: progress card posted");
+        let target = MessageRef { channel, message };
+        while p.outcome.is_none() {
+            tokio::select! {
+                changed = rx.changed() => if changed.is_err() { return },
+                () = tokio::time::sleep(SYNC_CARD_TICK) => {}
+            }
+            if let Some(latest) = rx.borrow_and_update().clone() {
+                p = latest;
+            }
+            if p.outcome.is_none() {
+                queue.queue_edit(target, edit_of(render(&p)));
+            }
+        }
+        queue.flush_edit(target, edit_of(render(&p))).await;
+        queue.close(message);
+        let outcome = format!("{:?}", p.outcome);
+        tracing::info!(target: "bot::work", run_id = p.run_id, outcome = %outcome, ms = p.ended.map_or(0, |e| e.saturating_duration_since(p.started).as_millis() as u64), "work-board: progress card final");
+    }
+}
+
+fn edit_of(embed: twilight_model::channel::message::Embed) -> Edit {
+    Edit {
+        embeds: Some(vec![embed]),
+        ..Edit::default()
+    }
+}
+
+/// `3m ago` style age of a unix timestamp.
+fn ago(then: i64, now: i64) -> String {
+    let secs = (now - then).max(0);
+    match secs {
+        0..60 => t!(th: format!("{secs} วินาทีที่แล้ว"), en: format!("{secs}s ago")),
+        60..3600 => t!(th: format!("{} นาทีที่แล้ว", secs / 60), en: format!("{}m ago", secs / 60)),
+        3600..86400 => {
+            t!(th: format!("{} ชม.ที่แล้ว", secs / 3600), en: format!("{}h ago", secs / 3600))
+        }
+        _ => t!(th: format!("{} วันที่แล้ว", secs / 86400), en: format!("{}d ago", secs / 86400)),
+    }
+}
+
+fn icon(status: &str) -> &'static str {
+    match status {
+        IMPLEMENTING => "🔧",
+        CODES_REVIEW => "🔍",
+        WAITING_DETAILS => "⏳",
+        WAITING_ANSWER => "🙋",
+        DONE => "✅",
+        FAILED => "❌",
+        STALE => "💤",
+        // `Store::restart` clears the status: a forced run picked the card, its turn not done yet.
+        "" => "🆕",
+        _ => "•",
+    }
+}
+
+fn rank_channel(batch: &[WorkItem]) -> u64 {
+    let mut ids: Vec<i64> = batch.iter().map(|c| c.id).collect();
+    ids.sort_unstable();
+    let key = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in key.bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    RANK_CHANNEL_BASE + (hash & 0xffff_ffff_ffff) * 16
+}
+
+fn help(cfg: &Config) -> String {
+    let lines = t!(
+        th: "**`!work`** — งาน Azure DevOps ประจำวัน (ทำงานเองทั้งวงจร)\n- `!work` / `!work status` — สถานะการ์ดทั้งหมด\n- `!work now` — ส่งการ์ดขออนุมัติ 1 ใบต่อ parent เดี๋ยวนี้ (ข้ามเวลาทำงาน)\n- `!work on` / `!work off` — เปิด/ปิด poll อัตโนมัติ\n- `!work sync` — ดึง Sprint Taskboard จาก Azure Boards มาที่หน้า `/work`",
+        en: "**`!work`** — daily Azure DevOps work (fully automatic)\n- `!work` / `!work status` — all cards' status\n- `!work now` — post one card per parent for you to confirm (ignores work hours)\n- `!work on` / `!work off` — turn automatic polling on/off\n- `!work sync` — pull the Azure Boards Sprint Taskboards into the `/work` page"
+    );
+    format!("{lines}\n{}", pick_rule_text(cfg))
+}
+
+impl Work {
+    pub fn new(
+        cfg: Config,
+        store: Arc<Store>,
+        host: Arc<dyn WorkHost>,
+        queue: EditQueue,
+        main: Option<u64>,
+    ) -> Arc<Self> {
+        let poll_on = store.poll_enabled().unwrap_or(cfg.autostart);
+        Arc::new(Self {
+            azdo: Azdo::new(cfg.azdo.clone()),
+            cfg,
+            store,
+            host,
+            queue,
+            main: main.filter(|m| *m != 0),
+            poll_on: AtomicBool::new(poll_on),
+            poll_lock: tokio::sync::Mutex::new(()),
+            auth_reported: AtomicBool::new(false),
+            watches: Mutex::new(HashMap::new()),
+            background: Mutex::new(Vec::new()),
+            board: std::sync::OnceLock::new(),
+            approval_titles: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Wires `!work sync` and the status card's Taskboard line (`port` = the web port that
+    /// serves `/work`). A second call is ignored.
+    pub fn attach_board(&self, sync: Arc<board_sync::BoardSync>, port: u16) {
+        let rx = sync.subscribe();
+        if self.board.set((sync, port)).is_err() {
+            tracing::warn!(
+                port,
+                reason = "already attached",
+                "work-board: attach ignored"
+            );
+            return;
+        }
+        // Not through `spawn`: the driver waits for the next sync forever, `join_background`
+        // would never return. It ends when the `BoardSync` (the watch sender) drops.
+        match tokio::runtime::Handle::try_current() {
+            Ok(rt) => {
+                rt.spawn(progress_card_driver(
+                    self.queue.clone(),
+                    self.main,
+                    rx,
+                    port,
+                ));
+            }
+            Err(e) => tracing::warn!(
+                error = %e,
+                next = "no progress card",
+                "work-board: progress card driver not started"
+            ),
+        }
+    }
+
+    /// The status card's `🗂️ Taskboard` line; `None` when the board is not wired.
+    fn taskboard_line(&self) -> Option<String> {
+        let (sync, port) = self.board.get()?;
+        let synced = match sync.store().last_synced() {
+            Some(at) => ago(at, board::unix_now()),
+            None => t!(th: "ยังไม่เคย sync", en: "never synced").to_owned(),
+        };
+        Some(t!(
+            th: format!("🗂️ Taskboard: http://127.0.0.1:{port}/work · sync ล่าสุด {synced}"),
+            en: format!("🗂️ Taskboard: http://127.0.0.1:{port}/work · synced {synced}")
+        ))
+    }
+
+    /// `!work sync`: one board sync, then its summary line.
+    async fn sync_board(&self) -> String {
+        let Some((sync, port)) = self.board.get() else {
+            tracing::warn!(reason = "board not wired", "work-board: sync refused");
+            return t!(th: "❌ sync ไม่สำเร็จ: ยังไม่ได้ต่อ Taskboard", en: "❌ sync failed: the Taskboard is not wired").to_owned();
+        };
+        let url = format!("http://127.0.0.1:{port}/work");
+        match sync.run().await {
+            Ok(r) => {
+                let secs = r.ms as f64 / 1000.0;
+                let mut text = t!(
+                    th: format!(
+                        "✅ sync เสร็จ — {} team · {} sprint · {} การ์ด (แม่ {}) · {} คอมเมนต์ · {secs:.1} s · {url}",
+                        r.scopes, r.sprints, r.items, r.parents, r.comments
+                    ),
+                    en: format!(
+                        "✅ sync done — {} team · {} sprint · {} cards ({} parents) · {} comments · {secs:.1} s · {url}",
+                        r.scopes, r.sprints, r.items, r.parents, r.comments
+                    )
+                );
+                for (scope, error) in &r.failed {
+                    text.push_str(&t!(
+                        th: format!("\n⚠️ `{scope}` ไม่สำเร็จ: {error}"),
+                        en: format!("\n⚠️ `{scope}` failed: {error}")
+                    ));
+                }
+                text
+            }
+            Err(AzdoError::Auth(e)) => format!("🔑 Azure DevOps: {e}"),
+            Err(e) => t!(th: format!("❌ sync ไม่สำเร็จ: {e}"), en: format!("❌ sync failed: {e}")),
+        }
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.cfg
+    }
+
+    pub fn poll_enabled(&self) -> bool {
+        self.poll_on.load(Ordering::SeqCst)
+    }
+
+    /// `!clear` in a card's thread (owner 2026-11-20): forget that card, so the next poll reads it
+    /// as new and opens a fresh thread. Returns the work item ids dropped, oldest first.
+    pub fn reset_thread(&self, thread: u64) -> Vec<i64> {
+        let ids = self.store.forget_thread(thread);
+        tracing::info!(thread, ids = ?ids, "work: thread cleared, card forgotten");
+        ids
+    }
+
+    fn set_poll(&self, on: bool) {
+        self.store.set_poll_enabled(on);
+        self.poll_on.store(on, Ordering::SeqCst);
+        tracing::info!(on, "work: poll switched");
+    }
+
+    /// Wall clock shifted by `AZDO_UTC_OFFSET_HOURS`.
+    pub fn local_now(&self) -> NaiveDateTime {
+        chrono::Utc::now().naive_utc()
+            + chrono::Duration::seconds((self.cfg.utc_offset * 3600.0) as i64)
+    }
+
+    fn spawn(&self, fut: impl Future<Output = ()> + Send + 'static) {
+        let handle = tokio::spawn(fut);
+        let mut bg = self
+            .background
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        bg.retain(|h| !h.is_finished());
+        bg.push(handle);
+    }
+
+    /// Awaits every background task, including ones they spawn.
+    pub async fn join_background(&self) {
+        loop {
+            let handles: Vec<JoinHandle<()>> = std::mem::take(
+                &mut *self
+                    .background
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+            if handles.is_empty() {
+                return;
+            }
+            for h in handles {
+                if let Err(e) = h.await {
+                    tracing::warn!(error = %e, reason = "background task join failed", "work: background task failed");
+                }
+            }
+        }
+    }
+
+    /// Sends `text` split at the Discord limit; the last message id.
+    async fn say(&self, channel: u64, text: &str) -> Option<u64> {
+        let mut last = None;
+        for chunk in chunk_text(text, DISCORD_CHUNK_SIZE) {
+            last = self
+                .send(
+                    channel,
+                    &Message {
+                        content: chunk,
+                        ..Message::default()
+                    },
+                )
+                .await;
+        }
+        last
+    }
+
+    async fn send(&self, channel: u64, msg: &Message) -> Option<u64> {
+        let target = Id::<ChannelMarker>::new_checked(channel)?;
+        match self.queue.out().send(target, msg).await {
+            Ok(id) => Some(id.get()),
+            Err(e) => {
+                tracing::warn!(channel, error = %e, "work: send failed");
+                None
+            }
+        }
+    }
+
+    fn patch(&self, id: i64, patch: &Patch) {
+        if let Err(e) = self.store.update(id, patch) {
+            tracing::error!(id, error = %e, "work: row update refused");
+        }
+    }
+
+    fn fail(&self, id: i64, note: &str) {
+        tracing::warn!(id, note, "work: card failed");
+        self.patch(id, &Patch::status(FAILED, note));
+    }
+
+    /// ROADMAP3 M1: one fix turn after the target repo's hook rejected `command`. True when the
+    /// caller should retry the command; false once `AZDO_COMMIT_FIX_ROUNDS` is spent or the fix
+    /// turn itself failed. `round` counts the turns taken.
+    async fn hook_fix_round(
+        &self,
+        id: i64,
+        thread: u64,
+        repo: &str,
+        command: &str,
+        output: &str,
+        round: &mut i64,
+    ) -> bool {
+        let max = self.cfg.commit_fix_rounds;
+        tracing::warn!(
+            id, command, round = *round, max,
+            output = %common::text::clip_chars(output, 300),
+            "work: hook rejected commit"
+        );
+        if *round >= max {
+            return false;
+        }
+        *round += 1;
+        tracing::info!(id, command, round = *round, max, "work: hook fix round");
+        self.say(
+            thread,
+            &t!(
+                th: format!("🔁 hook ปฏิเสธ `{command}` — ให้ LLM แก้ (รอบ {round}/{max})"),
+                en: format!("🔁 The repo's hook rejected `{command}` — asking the model to fix it (round {round}/{max})")
+            ),
+        )
+        .await;
+        let reply = self
+            .turn(
+                prompt::hook_fix_prompt(repo, command, output),
+                thread,
+                self.cfg.impl_timeout,
+            )
+            .await;
+        match reply {
+            Some(r) if !crate::kill_job::is_error_result(&r) => {
+                self.say(thread, r.trim()).await;
+                true
+            }
+            _ => {
+                tracing::warn!(id, command, round = *round, "work: hook fix turn failed");
+                false
+            }
+        }
+    }
+
+    /// Where this card's messages go: its thread, else the main channel.
+    fn channel_of(&self, id: i64) -> Option<u64> {
+        self.store.get(id).and_then(|r| r.thread_id).or(self.main)
+    }
+
+    /// One backend turn off the async runtime; None (job killed) when it outlives `limit`.
+    async fn turn(&self, prompt: String, channel: u64, limit: Duration) -> Option<String> {
+        // Owner 2026-11-20: the thread shows the prompt the bot sent, before the turn runs.
+        // ROADMAP3 M3: always the whole prompt as `prompt.md` under a one-line caption.
+        if self.cfg.show_prompt {
+            let msg = Message {
+                content: prompt::echo(),
+                files: vec![File {
+                    name: "prompt.md".to_owned(),
+                    bytes: prompt.as_bytes().to_vec(),
+                }],
+                ..Message::default()
+            };
+            self.send(channel, &msg).await;
+        }
+        // Owner 2026-11-20: a work turn runs as a normal job when the host has one, so the thread
+        // shows the same ⏳ progress card, phases and usage bar as a message the owner sends.
+        if let Some((job, done)) = self.host.start_job(channel, &prompt) {
+            tracing::info!(
+                channel,
+                backend = %self.cfg.backend,
+                job = %job,
+                progress = true,
+                "work: turn start"
+            );
+            let (host, kill_id) = (self.host.clone(), job.clone());
+            let kill = Box::new(move || host.kill_job(&kill_id));
+            return match crate::card_job::await_turn(done, limit, kill).await {
+                TurnOutcome::Done(reply) => Some(reply),
+                TurnOutcome::Failed(reply) => {
+                    // The job posted the failure into the thread already.
+                    tracing::warn!(channel, job = %job, reply = %reply, "work: turn failed");
+                    None
+                }
+                TurnOutcome::Dropped => {
+                    tracing::warn!(channel, job = %job, "work: turn ended without a result");
+                    None
+                }
+                TurnOutcome::TimedOut => {
+                    tracing::warn!(channel, job = %job, secs = limit.as_secs(), "work: turn timed out, killed");
+                    None
+                }
+            };
+        }
+        let job = crate::jobs::new_job_id();
+        let (host, backend, job_id) = (self.host.clone(), self.cfg.backend.clone(), job.clone());
+        tracing::info!(channel, backend = %backend, job = %job, "work: turn start");
+        let task =
+            tokio::task::spawn_blocking(move || host.run(&backend, &prompt, channel, &job_id));
+        match tokio::time::timeout(limit, task).await {
+            Ok(Ok(reply)) => Some(reply),
+            Ok(Err(e)) => {
+                tracing::error!(channel, job = %job, error = %e, "work: turn panicked");
+                Some(format!("❌ backend turn crashed: {e}"))
+            }
+            Err(_) => {
+                tracing::warn!(channel, job = %job, secs = limit.as_secs(), "work: turn timed out, killing");
+                let host = self.host.clone();
+                let _ = tokio::task::spawn_blocking(move || host.kill_job(&job)).await;
+                None
+            }
+        }
+    }
+
+    // ── Rank / settle ──
+
+    /// The AI build order of a batch; None for fewer than 2 cards or an unusable reply.
+    pub async fn rank_batch(
+        &self,
+        batch: &[WorkItem],
+        parent: Option<&WorkItem>,
+    ) -> Option<Vec<WorkItem>> {
+        if batch.len() < 2 {
+            return None;
+        }
+        let channel = rank_channel(batch);
+        if let Err(e) = self.host.prepare_session(channel) {
+            tracing::warn!(channel, error = %e, "work: rank skipped, no session");
+            return None;
+        }
+        let reply = self
+            .turn(
+                prompt::rank_prompt(batch, parent),
+                channel,
+                self.cfg.rank_timeout,
+            )
+            .await?;
+        if crate::kill_job::is_error_result(&reply) {
+            tracing::warn!(
+                channel,
+                reason = "error reply",
+                "work: rank fallback to AzDO order"
+            );
+            return None;
+        }
+        let order = parse_rank_order(&reply, batch);
+        match &order {
+            Some(o) => {
+                tracing::info!(order = ?o.iter().map(|c| c.id).collect::<Vec<_>>(), "work: batch ranked")
+            }
+            None => tracing::warn!(
+                reason = "not a clean permutation",
+                "work: rank fallback to AzDO order"
+            ),
+        }
+        order
+    }
+
+    /// Whether the parent's card set has been stable for `AZDO_SETTLE_SECONDS` (or seen for
+    /// `AZDO_SETTLE_MAX_SECONDS`); else the seconds left.
+    pub fn settle_ready(&self, key: i64, ids: &[i64], mono: f64) -> (bool, i64) {
+        let settle = self.cfg.settle.as_secs_f64();
+        if settle <= 0.0 {
+            return (true, 0);
+        }
+        let max = self.cfg.settle_max.as_secs_f64();
+        let mut sorted = ids.to_vec();
+        sorted.sort_unstable();
+        let mut watches = self.watches.lock().unwrap_or_else(PoisonError::into_inner);
+        let w = watches.entry(key).or_insert_with(|| Watch {
+            ids: sorted.clone(),
+            changed_at: mono,
+            first_seen: mono,
+        });
+        if w.ids != sorted {
+            tracing::info!(parent = key, ids = ?sorted, "work: settle window reset");
+            w.ids = sorted;
+            w.changed_at = mono;
+        }
+        let (stable, age) = (mono - w.changed_at, mono - w.first_seen);
+        if stable >= settle || age >= max {
+            return (true, 0);
+        }
+        (false, (settle - stable).min(max - age).ceil() as i64)
+    }
+
+    // ── Poll ──
+
+    /// The `AZDO_*` settings a poll or `!work now` needs; the owner-facing reason when one is
+    /// missing.
+    fn not_ready(&self) -> Option<String> {
+        if !self.cfg.azdo.configured() {
+            tracing::warn!(reason = "not configured", "work: poll skipped");
+            return Some(t!(
+                th: "Azure DevOps ยังไม่ได้ตั้งค่า (ต้องมี AZDO_ORG_URL, AZDO_PROJECT, AZDO_PAT)",
+                en: "Azure DevOps is not configured (AZDO_ORG_URL, AZDO_PROJECT, AZDO_PAT are required)"
+            )
+            .into());
+        }
+        if self.cfg.repo_path.trim().is_empty() {
+            tracing::warn!(reason = "no AZDO_REPO_PATH", "work: poll skipped");
+            return Some(
+                t!(
+                    th: "AZDO_REPO_PATH ยังไม่ได้ตั้ง — ไม่รู้จะให้ backend อ่าน repo ไหน",
+                    en: "AZDO_REPO_PATH is not set — no repo for the backend to read"
+                )
+                .into(),
+            );
+        }
+        None
+    }
+
+    /// `fetch_work_plan`, with the auth notice posted once; Err = the summary line.
+    async fn work_plan(&self) -> Result<Vec<WorkPlanGroup>, String> {
+        match self.azdo.fetch_work_plan().await {
+            Ok(groups) => {
+                self.auth_reported.store(false, Ordering::SeqCst);
+                Ok(groups)
+            }
+            Err(AzdoError::Auth(e)) => {
+                tracing::error!(error = %e, "work: AzDO auth failed");
+                if !self.auth_reported.swap(true, Ordering::SeqCst)
+                    && let Some(main) = self.main
+                {
+                    self.say(main, &format!("🔑 Azure DevOps: {e}")).await;
+                }
+                Err(t!(th: format!("PAT ใช้ไม่ได้: {e}"), en: format!("PAT unusable: {e}")))
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "work: AzDO read failed");
+                Err(t!(
+                    th: format!("อ่าน Azure DevOps ไม่สำเร็จ: {e}"),
+                    en: format!("Could not read Azure DevOps: {e}")
+                ))
+            }
+        }
+    }
+
+    /// One automatic poll pass at `now` (local time) and `mono` (settle clock); the summary line.
+    /// `force` ignores work hours, the settle window and the rank turn (the pick rule stays).
+    pub async fn poll_at(&self, force: bool, mono: f64, now: NaiveDateTime) -> String {
+        if let Some(reason) = self.not_ready() {
+            return reason;
+        }
+        if !force && !within_work_hours(&self.cfg, now) {
+            tracing::info!(reason = "outside work hours", "work: poll skipped");
+            return t!(
+                th: "อยู่นอกเวลาทำงาน — ข้ามรอบนี้",
+                en: "Outside work hours — skipping this round"
+            )
+            .into();
+        }
+        let Ok(_guard) = self.poll_lock.try_lock() else {
+            tracing::warn!(reason = "previous poll running", "work: poll skipped");
+            return t!(
+                th: "รอบก่อนยังไม่เสร็จ — ข้ามรอบนี้",
+                en: "The previous round is not finished — skipping this round"
+            )
+            .into();
+        };
+        tracing::info!(force, "work: poll start");
+        let groups = match self.work_plan().await {
+            Ok(groups) => groups,
+            Err(summary) => return summary,
+        };
+        self.poll_groups(groups, force, mono).await
+    }
+
+    async fn poll_groups(&self, groups: Vec<WorkPlanGroup>, force: bool, mono: f64) -> String {
+        // ROADMAP §1 P2: the cards the two watchers ran this poll; `auto_groups` skips them so a
+        // forced poll never runs one card twice.
+        let mut handled = self.watch_reviews().await;
+        let reviews = handled.len();
+        let resumed = self.watch_waits().await;
+        let parked = resumed.len();
+        handled.extend(resumed);
+        // The child of one of my cards is open work too (it is the card the loop writes to).
+        let open: HashSet<i64> = groups
+            .iter()
+            .flat_map(|g| {
+                g.mine
+                    .iter()
+                    .map(|c| c.id)
+                    .chain(g.children.iter().map(|c| c.id))
+            })
+            .collect();
+        for row in self.store.all_rows() {
+            if STALEABLE.contains(&row.status.as_str()) && !open.contains(&row.work_item_id) {
+                tracing::info!(id = row.work_item_id, "work: card stale");
+                self.patch(
+                    row.work_item_id,
+                    &Patch::status(STALE, "no longer assigned / open in the sprint"),
+                );
+            }
+        }
+        let mut summary = self.auto_groups(groups, force, mono, &handled).await;
+        if reviews > 0 {
+            summary.push_str(&t!(
+                th: format!("\nตรวจการ์ด Code Review {reviews} ใบ: ได้ Impediment"),
+                en: format!("\nChecked {reviews} Code Review card(s): Impediment found")
+            ));
+        }
+        if parked > 0 {
+            summary.push_str(&t!(
+                th: format!("\nหยิบการ์ดที่ค้างอยู่ {parked} ใบกลับมาทำต่อ"),
+                en: format!("\nResumed {parked} parked card(s)")
+            ));
+        }
+        summary
+    }
+
+    /// The cards the reviewer sent back with Impediment: reads the card again and runs the whole
+    /// loop on it. Returns the ids picked up. G6: rows of a `!work now` group (`group_id`) are
+    /// judged one by one, then a group gets ONE fix round for its Impediment children and one
+    /// notice once its last child is Done.
+    async fn watch_reviews(&self) -> HashSet<i64> {
+        let mut picked = HashSet::new();
+        let mut fixes: Vec<(i64, Vec<Target>)> = Vec::new();
+        let mut finished: Vec<i64> = Vec::new();
+        for row in self.store.rows_with_status(CODES_REVIEW) {
+            let id = row.work_item_id;
+            let item = match self.azdo.fetch_by_ids(&[id]).await {
+                Ok(items) if !items.is_empty() => items.into_iter().next().unwrap_or_default(), // silent-ok: non-empty checked by the guard
+                Ok(_) => {
+                    tracing::warn!(id, reason = "not returned", "work: review re-check skipped");
+                    continue;
+                }
+                Err(e) => {
+                    tracing::warn!(id, error = %e, "work: review re-check skipped");
+                    continue;
+                }
+            };
+            let state = item.state.trim();
+            if state.eq_ignore_ascii_case(&self.cfg.done_state) {
+                tracing::info!(id, state, group = ?row.group_id, "work: card done");
+                self.patch(id, &Patch::status(DONE, ""));
+                if let Some(group) = row.group_id {
+                    if !finished.contains(&group) {
+                        finished.push(group);
+                    }
+                    continue;
+                }
+                if let Some(channel) = self.channel_of(id) {
+                    self.say(
+                        channel,
+                        &t!(
+                            th: format!("✅ WI #{id} ถูกปิดเป็น `{}` แล้ว — จบงานนี้", self.cfg.done_state),
+                            en: format!("✅ WI #{id} was closed as `{}` — this card is done", self.cfg.done_state)
+                        ),
+                    )
+                    .await;
+                }
+                continue;
+            }
+            if !self
+                .cfg
+                .impediment_states
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(state))
+            {
+                continue;
+            }
+            tracing::info!(id, state, attempts = row.attempts, "work: card impediment");
+            // Owner 2026-11-20: a card sent back with nothing written since the bot set it to
+            // Code Review is polled again, not worked again — the reviewer may not have written
+            // the feedback yet. `rev` moves on any field edit or comment, so one comparison
+            // covers both.
+            let comments = self.comments_of(id).await;
+            let fresh: Vec<Comment> = comments
+                .iter()
+                .filter(|c| c.id > row.last_comment_id)
+                .cloned()
+                .collect();
+            if fresh.is_empty() && item.rev <= row.rev {
+                tracing::info!(
+                    id,
+                    rev = item.rev,
+                    seen_rev = row.rev,
+                    last_comment_id = row.last_comment_id,
+                    "work: impediment without new content, waiting"
+                );
+                continue;
+            }
+            picked.insert(id);
+            let attempts = row.attempts + 1;
+            if attempts > self.cfg.max_attempts {
+                tracing::warn!(
+                    id,
+                    attempts,
+                    cap = self.cfg.max_attempts,
+                    "work: attempts exhausted"
+                );
+                if let Some(channel) = self.channel_of(id) {
+                    self.say(
+                        channel,
+                        &t!(
+                            th: format!(
+                                "❌ WI #{id} กลับมาเป็น `{state}` ครบ {} รอบแล้ว — หยุดแก้ ต้องให้คนดูเอง",
+                                self.cfg.max_attempts
+                            ),
+                            en: format!(
+                                "❌ WI #{id} came back as `{state}` {} times — stopping, a human has to look at it",
+                                self.cfg.max_attempts
+                            )
+                        ),
+                    )
+                    .await;
+                }
+                self.fail(id, "impediment attempts exhausted");
+                if let Some(group) = row.group_id
+                    && !finished.contains(&group)
+                {
+                    finished.push(group);
+                }
+                continue;
+            }
+            if let Some(group) = row.group_id {
+                let target = Target {
+                    item,
+                    comments: fresh,
+                    attempts,
+                };
+                match fixes.iter_mut().find(|(g, _)| *g == group) {
+                    Some((_, list)) => list.push(target),
+                    None => fixes.push((group, vec![target])),
+                }
+                continue;
+            }
+            let parent = match item.parent_id {
+                Some(pid) => match self.azdo.fetch_by_ids(&[pid]).await {
+                    Ok(items) => items.into_iter().next(),
+                    Err(e) => {
+                        tracing::warn!(id, parent = pid, error = %e, "work: parent read failed");
+                        None
+                    }
+                },
+                None => None,
+            };
+            let parent_comments = match parent.as_ref() {
+                Some(p) => self.comments_of(p.id).await,
+                None => Vec::new(),
+            };
+            self.run_card(
+                &item,
+                parent.as_ref(),
+                &fresh,
+                &parent_comments,
+                attempts,
+                None,
+            )
+            .await;
+        }
+        for group in finished {
+            self.group_done_notice(group).await;
+        }
+        for (group, targets) in fixes {
+            tracing::info!(
+                parent = group,
+                targets = ?targets.iter().map(|t| t.item.id).collect::<Vec<_>>(),
+                attempts = ?targets.iter().map(|t| t.attempts).collect::<Vec<_>>(),
+                "work: group fix round"
+            );
+            self.rerun_group(group, targets, None).await;
+        }
+        picked
+    }
+
+    /// G6: one notice once a group is finished = no row still active (a fix round's rows are
+    /// still `codes_review` here) and at least one `done`; `failed` / `stale` rows are named, not
+    /// waited for. A group not finished yet posts nothing.
+    async fn group_done_notice(&self, group: i64) {
+        let rows = self.store.group_rows(group);
+        let over = |r: &Row| [DONE, FAILED, STALE].contains(&r.status.as_str());
+        if !rows.iter().all(over) || !rows.iter().any(|r| r.status == DONE) {
+            return;
+        }
+        let failed: Vec<String> = rows
+            .iter()
+            .filter(|r| r.status != DONE)
+            .map(|r| format!("WI #{}", r.work_item_id))
+            .collect();
+        tracing::info!(parent = group, children = rows.len(), failed = ?failed, "work: group done");
+        let text = if failed.is_empty() {
+            t!(
+                th: format!("✅ WI #{group}: child ทุกใบ Done แล้ว — จบงานนี้"),
+                en: format!("✅ WI #{group}: every child is Done — this work is finished")
+            )
+        } else {
+            let names = failed.join(", ");
+            t!(
+                th: format!("⚠️ WI #{group}: child ที่เหลือ Done แล้ว — ไม่สำเร็จ: {names} (ต้องให้คนดูเอง)"),
+                en: format!("⚠️ WI #{group}: the other children are Done — failed: {names} (a human has to look at them)")
+            )
+        };
+        if let Some(channel) = rows.iter().find_map(|r| r.thread_id).or(self.main) {
+            self.say(channel, &text).await;
+        }
+    }
+
+    async fn comments_of(&self, id: i64) -> Vec<Comment> {
+        match self.azdo.comments(id).await {
+            Ok(comments) => comments,
+            Err(e) => {
+                tracing::warn!(id, error = %e, "work: comments unreadable");
+                Vec::new()
+            }
+        }
+    }
+
+    async fn auto_groups(
+        &self,
+        groups: Vec<WorkPlanGroup>,
+        force: bool,
+        mono: f64,
+        handled: &HashSet<i64>,
+    ) -> String {
+        // D4 (docs/designs/work-now-approval.md): a card on an open `!work now` card, or in a row
+        // an approval started, belongs to the owner's path; the automatic loop never runs it.
+        let pending_approval = self.store.open_approval_children();
+        let total: usize = groups.iter().map(|g| g.mine.len()).sum();
+        let keys: HashSet<i64> = groups
+            .iter()
+            .filter_map(|g| g.parent.as_ref().map(|p| p.id))
+            .collect();
+        let mut waiting: Vec<String> = Vec::new();
+        let mut skipped_creator = 0;
+        // (group index, cards to work on in order)
+        let mut ready: Vec<(usize, Vec<WorkItem>)> = Vec::new();
+        let mut any_pending = false;
+        // Owner 2026-11-20: a card that has children is a heading; the child is what gets the
+        // state write and the commit link, and the card's own text is the child's context.
+        let children = group_children(&groups);
+        let mut picked_targets: HashSet<i64> = HashSet::new();
+        for (gi, g) in groups.iter().enumerate() {
+            let mut pending: Vec<WorkItem> = Vec::new();
+            for card in &g.mine {
+                // The one pick rule (`pick`, ROADMAP §1 P3): what help and status print.
+                match pick(&self.cfg, card, false) {
+                    Ok(()) => {}
+                    Err(Skip::Creator) => {
+                        skipped_creator += 1;
+                        continue;
+                    }
+                    Err(Skip::Closed | Skip::NotAutoState) => continue,
+                }
+                let kids = children.get(&card.id).map_or(&[][..], Vec::as_slice);
+                let Some(target) = work_target(card, kids, &self.cfg.done_state) else {
+                    tracing::info!(
+                        id = card.id,
+                        children = kids.len(),
+                        "work: card skipped, every child is closed"
+                    );
+                    continue;
+                };
+                if target.id != card.id {
+                    tracing::info!(
+                        id = card.id,
+                        child = target.id,
+                        state = %target.state,
+                        "work: card delegated to its child"
+                    );
+                }
+                if pending_approval.contains(&target.id) {
+                    tracing::info!(
+                        id = target.id,
+                        reason = "pending owner approval",
+                        "work: card skipped"
+                    );
+                    continue;
+                }
+                if self
+                    .store
+                    .get(target.id)
+                    .is_some_and(|row| row.group_id.is_some())
+                {
+                    tracing::info!(id = target.id, reason = "owner group", "work: card skipped");
+                    continue;
+                }
+                if !needs_auto(&self.store, &target) {
+                    continue;
+                }
+                if handled.contains(&target.id) {
+                    tracing::info!(
+                        id = target.id,
+                        reason = "a watcher already ran it this poll",
+                        "work: card skipped"
+                    );
+                    continue;
+                }
+                if !picked_targets.insert(target.id) {
+                    tracing::info!(id = target.id, "work: card already picked in this poll");
+                    continue;
+                }
+                pending.push(target);
+            }
+            if pending.is_empty() {
+                continue;
+            }
+            any_pending = true;
+            let key = g.parent.as_ref().map_or(0, |p| p.id);
+            if !force && key != 0 {
+                let ids: Vec<i64> = g.mine.iter().map(|c| c.id).collect();
+                let (ok, left) = self.settle_ready(key, &ids, mono);
+                if !ok {
+                    tracing::info!(
+                        parent = key,
+                        cards = pending.len(),
+                        left,
+                        "work: group settling"
+                    );
+                    waiting.push(t!(
+                        th: format!("parent #{key}: {} ใบ (รออีก ~{left}s)", pending.len()),
+                        en: format!("parent #{key}: {} cards (~{left}s more)", pending.len())
+                    ));
+                    continue;
+                }
+            }
+            let mut batch = pending;
+            if !force
+                && batch.len() >= 2
+                && let Some(order) = self.rank_batch(&batch, g.parent.as_ref()).await
+            {
+                batch = order;
+            }
+            ready.push((gi, batch));
+        }
+        if skipped_creator > 0 {
+            tracing::info!(
+                cards = skipped_creator,
+                creator = %self.cfg.auto_creator,
+                "work: cards skipped, creator filter"
+            );
+        }
+        let flat: Vec<(usize, WorkItem)> = ready
+            .iter()
+            .flat_map(|(gi, batch)| batch.iter().map(|c| (*gi, c.clone())))
+            .collect();
+        let take = flat.len().min(self.cfg.max_cards);
+        let deferred = flat.len() - take;
+        {
+            let mut watches = self.watches.lock().unwrap_or_else(PoisonError::into_inner);
+            if !any_pending {
+                watches.clear();
+            } else {
+                let mut planned_per_group: HashMap<usize, usize> = HashMap::new();
+                for (gi, _) in flat.iter().take(take) {
+                    *planned_per_group.entry(*gi).or_default() += 1;
+                }
+                for (gi, batch) in &ready {
+                    if planned_per_group.get(gi).copied().unwrap_or(0) == batch.len()
+                        && let Some(p) = &groups[*gi].parent
+                    {
+                        watches.remove(&p.id);
+                    }
+                }
+                watches.retain(|k, _| keys.contains(k));
+            }
+        }
+        let mut worked = 0;
+        let by_id: HashMap<i64, WorkItem> = groups
+            .iter()
+            .flat_map(|g| {
+                g.mine
+                    .iter()
+                    .chain(g.siblings.iter())
+                    .chain(g.children.iter())
+                    .chain(g.parent.iter())
+            })
+            .map(|c| (c.id, c.clone()))
+            .collect();
+        for (_, item) in flat.iter().take(take) {
+            let parent = item.parent_id.and_then(|pid| by_id.get(&pid));
+            self.work_card(item, parent).await;
+            worked += 1;
+        }
+        tracing::info!(
+            worked,
+            deferred,
+            waiting = waiting.len(),
+            total,
+            "work: poll done"
+        );
+        if worked == 0 && waiting.is_empty() {
+            return t!(
+                th: format!("การ์ดที่ assign ให้คุณ {total} ใบ — ไม่มีใบใหม่ที่ต้องทำ"),
+                en: format!("{total} cards assigned to you — none new to work on")
+            );
+        }
+        let mut out = t!(
+            th: format!("เริ่มทำการ์ด {worked} ใบ"),
+            en: format!("Started {worked} new card(s)")
+        );
+        if deferred > 0 {
+            out.push_str(&t!(
+                th: format!(" (เหลือ {deferred} ใบไว้รอบถัดไป)"),
+                en: format!(" ({deferred} left for the next round)")
+            ));
+        }
+        if !waiting.is_empty() {
+            out.push_str(&t!(
+                th: format!("\nรอรวบชุดงาน (settle window): {}", waiting.join("; ")),
+                en: format!("\nWaiting to batch the work (settle window): {}", waiting.join("; "))
+            ));
+        }
+        out
+    }
+
+    /// Reads the card and runs the loop once (under the caller's `poll_lock`).
+    async fn work_card(&self, item: &WorkItem, parent: Option<&WorkItem>) {
+        let comments = self.comments_of(item.id).await;
+        let parent_comments = match parent {
+            Some(p) => self.comments_of(p.id).await,
+            None => Vec::new(),
+        };
+        let attempts = self.store.get(item.id).map_or(0, |r| r.attempts);
+        self.run_card(item, parent, &comments, &parent_comments, attempts, None)
+            .await;
+    }
+
+    fn card_url(&self, item: &WorkItem) -> String {
+        if !item.web_url.is_empty() {
+            return item.web_url.clone();
+        }
+        format!(
+            "{}/{}/_workitems/edit/{}",
+            self.cfg.azdo.org_url, self.cfg.azdo.project, item.id
+        )
+    }
+
+    /// The commit page in the project's Azure Repos; "" without `AZDO_REPO_NAME`.
+    fn commit_url(&self, sha: &str) -> String {
+        if self.cfg.repo_name.trim().is_empty() {
+            return String::new();
+        }
+        format!(
+            "{}/{}/_git/{}/commit/{sha}",
+            self.cfg.azdo.org_url,
+            azdo::quote(&self.cfg.azdo.project),
+            azdo::quote(self.cfg.repo_name.trim())
+        )
+    }
+
+    /// ROADMAP3 M2: the folder a card thread is bound to and the instruction turn names — the
+    /// wrapper repo (`docs_path`) when set, else the code repo. The one resolver for the thread's
+    /// pending repo, the status card's `workspace` line and the `<repository>` prompt block's
+    /// "shell starts in" note; the bot's own git commands always run in `repo_path`.
+    pub fn workspace_path(cfg: &Config) -> &str {
+        let docs = cfg.docs_path.trim();
+        if docs.is_empty() {
+            cfg.repo_path.trim()
+        } else {
+            docs
+        }
+    }
+
+    /// ROADMAP3 M2: a card thread opened like the dashboard's `My Computer` button
+    /// (`card_job::open_repo_thread`): backend ping, ⏳ embed in the main channel, thread named
+    /// `[WI-<id>][<backend>]` on it, embed deleted. None when the ping or Discord refused.
+    async fn open_thread(&self, item: &WorkItem) -> Option<u64> {
+        let Some(main) = self.main.and_then(Id::<ChannelMarker>::new_checked) else {
+            tracing::warn!(
+                id = item.id,
+                reason = "no main channel",
+                "work: thread not opened"
+            );
+            return None;
+        };
+        let name = crate::thread_naming::format_thread_name(
+            &self.cfg.backend,
+            &format!("WI-{}", item.id),
+            None,
+            None,
+        );
+        let path = Self::workspace_path(&self.cfg).to_owned();
+        let (host, backend) = (self.host.clone(), self.cfg.backend.clone());
+        let channel = main.get();
+        let ping = async move {
+            tokio::task::spawn_blocking(move || host.ping_new_thread(&backend, channel))
+                .await
+                .unwrap_or_else(|error| format!("❌ ping panicked: {error}"))
+        };
+        // `anvil:<profile>` labels as its backend, like the thread name's `[Anvil]` box.
+        // silent-ok: `split` always yields a first piece; no error to log
+        let key = self.cfg.backend.split(':').next().unwrap_or_default();
+        let label = crate::thread_naming::label(key);
+        let thread =
+            crate::card_job::open_repo_thread(self.queue.out(), main, label, &path, &name, ping)
+                .await?;
+        tracing::info!(id = item.id, thread = thread.get(), workspace = %path, "work: thread opened");
+        Some(thread.get())
+    }
+
+    /// The thread of this run (opened once, named after `item`, stored on every row of `ids`);
+    /// None when Discord refused one.
+    async fn thread_of(&self, item: &WorkItem, ids: &[i64]) -> Option<u64> {
+        let known = ids
+            .iter()
+            .find_map(|id| self.store.get(*id).and_then(|r| r.thread_id));
+        let thread = match known {
+            Some(t) => t,
+            None => self.open_thread(item).await?,
+        };
+        for id in ids {
+            if self.store.get(*id).and_then(|r| r.thread_id) != Some(thread) {
+                self.patch(
+                    *id,
+                    &Patch {
+                        thread_id: Some(thread),
+                        ..Patch::default()
+                    },
+                );
+            }
+        }
+        self.host
+            .bind_thread(thread, &self.cfg.backend, Self::workspace_path(&self.cfg));
+        if let Err(e) = self.host.prepare_session(thread) {
+            tracing::warn!(id = item.id, thread, error = %e, "work: session dir not prepared");
+        }
+        if known.is_none() {
+            // ROADMAP3 M2: turn 0 = the exact `My Computer` instruction turn (UI language, the one
+            // `t!` prompt), so the model reads the workspace's rules before the triage prompt. A
+            // failed turn is not fatal: `<project_docs>` still names the read-only docs.
+            let prompt = crate::dispatch::repo_instruction_prompt(Self::workspace_path(&self.cfg));
+            match self.turn(prompt, thread, self.cfg.rank_timeout).await {
+                Some(reply) if !crate::kill_job::is_error_result(&reply) => {
+                    self.say(thread, reply.trim()).await;
+                }
+                _ => {
+                    tracing::warn!(id = item.id, thread, "work: workspace turn failed");
+                }
+            }
+        }
+        Some(thread)
+    }
+
+    /// Whether the card says enough to change code; parks it as [`WAITING_DETAILS`] otherwise
+    /// (owner 2026-11-20). A card with nothing written yet never costs a turn.
+    async fn details_ready(
+        &self,
+        item: &WorkItem,
+        parent: Option<&WorkItem>,
+        comments: &[Comment],
+        parent_comments: &[Comment],
+        thread: u64,
+    ) -> bool {
+        if !self.cfg.assess_details {
+            return true;
+        }
+        let id = item.id;
+        if !has_details(item, parent, comments, parent_comments) {
+            tracing::info!(id, reason = "empty card", "work: card waiting for details");
+            self.park_details(
+                id,
+                thread,
+                t!(
+                    th: "การ์ดยังไม่มีรายละเอียดหรือ comment เลย (อาจกำลังเขียนอยู่)",
+                    en: "the card has no description and no comment yet (it may still be written)"
+                ),
+                comments,
+            )
+            .await;
+            return false;
+        }
+        let prompt = prompt::assess_prompt(item, parent, comments, parent_comments);
+        // silent-ok: a timed-out or failed triage turn must not stall the card forever, so the
+        // loop implements it anyway (the old behaviour).
+        let Some(reply) = self.turn(prompt, thread, self.cfg.rank_timeout).await else {
+            tracing::warn!(id, "work: detail assessment timed out, implementing anyway");
+            return true;
+        };
+        if crate::kill_job::is_error_result(&reply) {
+            tracing::warn!(id, "work: detail assessment errored, implementing anyway");
+            return true;
+        }
+        let (ready, reason) = prompt::parse_assess(&reply);
+        if ready {
+            tracing::info!(id, "work: card details ready");
+            return true;
+        }
+        tracing::info!(id, %reason, "work: card waiting for details");
+        self.park_details(id, thread, &reason, comments).await;
+        false
+    }
+
+    /// Posts why the card waits and parks it; the poll looks again when a new comment lands.
+    async fn park_details(&self, id: i64, thread: u64, reason: &str, comments: &[Comment]) {
+        self.say(
+            thread,
+            &t!(
+                th: format!("⏳ WI #{id} ยังไม่เริ่มแก้โค้ด — {reason}\nเติมรายละเอียดใน Azure DevOps แล้วระบบจะเริ่มเองในรอบถัดไป"),
+                en: format!("⏳ WI #{id} not started yet — {reason}\nAdd the details in Azure DevOps and the loop picks the card up again")
+            ),
+        )
+        .await;
+        self.patch(
+            id,
+            &Patch {
+                status: Some(WAITING_DETAILS.into()),
+                note: Some(reason.chars().take(NOTE_MAX_CHARS).collect()),
+                last_comment_id: Some(newest_comment_id(comments)),
+                ..Patch::default()
+            },
+        );
+    }
+
+    /// The turn stopped with a `SAENGHARNESS_GATE` line: the partial work is dropped (the answer may
+    /// change the approach) and every target row waits for the owner's reply in its thread with
+    /// the same note.
+    async fn park_for_answer(&self, ids: &[i64], thread: u64, gate: &serde_json::Value) {
+        let question = gate
+            .get("question")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default(); // silent-ok: `parse_gate` only returns a gate that has a question
+        let options: Vec<String> = gate
+            .get("options")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|o| o.as_str())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default(); // silent-ok: a gate with no options is a plain question
+        let resume = gate
+            .get("resume_when")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default(); // silent-ok: resume_when is optional in the gate JSON
+        let mut text = t!(
+            th: format!("🙋 ต้องรอคำตอบจากเจ้าของก่อนไปต่อ\n\n**{question}**"),
+            en: format!("🙋 Waiting for the owner's answer before going on\n\n**{question}**")
+        );
+        for (i, option) in options.iter().enumerate() {
+            text.push_str(&format!("\n{}. {option}", i + 1));
+        }
+        if !resume.is_empty() {
+            text.push_str(&format!("\n-# {resume}"));
+        }
+        text.push_str(t!(
+            th: "\n\nตอบใน thread นี้ได้เลย — ระบบจะเริ่มแก้โค้ดต่อทันที",
+            en: "\n\nReply in this thread — the loop resumes the code edit right away"
+        ));
+        let msg = self.say(thread, &text).await.unwrap_or_default(); // silent-ok: Out already logs a failed send
+        tracing::info!(ids = ?ids, msg, "work: card waiting for the owner's answer");
+        let note = serde_json::json!({
+            "question": question,
+            "options": options,
+            "resume_when": resume,
+            "msg": msg,
+        });
+        for id in ids {
+            self.patch(
+                *id,
+                &Patch {
+                    status: Some(WAITING_ANSWER.into()),
+                    note: Some(note.to_string()),
+                    ..Patch::default()
+                },
+            );
+        }
+    }
+
+    /// The newest non-bot message after `after` in `thread`, cut at [`ANSWER_MAX_CHARS`].
+    async fn owner_reply(&self, thread: u64, after: u64) -> Option<String> {
+        let after = Id::<twilight_model::id::marker::MessageMarker>::new_checked(after)?;
+        let messages = self
+            .queue
+            .out()
+            .messages_after(Id::new(thread), after, 100)
+            .await
+            .ok()?; // silent-ok: a read failure just retries next poll
+        let mut picked: Option<(u64, String)> = None;
+        for message in messages {
+            if message.author.bot || message.content.trim().is_empty() {
+                continue;
+            }
+            let id = message.id.get();
+            if picked.as_ref().is_none_or(|(seen, _)| id < *seen) {
+                picked = Some((id, message.content.trim().to_owned()));
+            }
+        }
+        picked.map(|(_, text)| text.chars().take(ANSWER_MAX_CHARS).collect())
+    }
+
+    /// Parked cards (owner 2026-11-20): a `WAITING_DETAILS` card retries once a new comment lands,
+    /// a `WAITING_ANSWER` card resumes with the owner's reply. Returns the ids picked up.
+    async fn watch_waits(&self) -> HashSet<i64> {
+        let mut picked = HashSet::new();
+        // G6: a parked group reads its thread once and resumes all its targets in one run.
+        let mut replies: HashMap<i64, Option<String>> = HashMap::new();
+        let mut resumes: Vec<(i64, Option<String>, Vec<Target>)> = Vec::new();
+        let mut closed: Vec<i64> = Vec::new();
+        for row in self
+            .store
+            .rows_with_status(WAITING_DETAILS)
+            .into_iter()
+            .chain(self.store.rows_with_status(WAITING_ANSWER))
+        {
+            let id = row.work_item_id;
+            let answer = if row.status == WAITING_ANSWER {
+                let (Some(thread), Some(note)) = (row.thread_id, row.note.clone()) else {
+                    continue;
+                };
+                let Ok(gate) = serde_json::from_str::<serde_json::Value>(&note) else {
+                    continue;
+                };
+                let after = gate.get("msg").and_then(|v| v.as_u64()).unwrap_or_default(); // silent-ok: 0 reads the whole thread
+                let reply = match row.group_id {
+                    Some(group) => match replies.get(&group) {
+                        Some(seen) => seen.clone(),
+                        None => {
+                            let read = self.owner_reply(thread, after).await;
+                            replies.insert(group, read.clone());
+                            read
+                        }
+                    },
+                    None => self.owner_reply(thread, after).await,
+                };
+                match reply {
+                    Some(text) => Some(text),
+                    None => continue,
+                }
+            } else {
+                let comments = self.comments_of(id).await;
+                if newest_comment_id(&comments) <= row.last_comment_id {
+                    continue;
+                }
+                None
+            };
+            let item = match self.azdo.fetch_by_ids(&[id]).await {
+                Ok(items) if !items.is_empty() => items.into_iter().next().unwrap_or_default(), // silent-ok: non-empty checked by the guard
+                Ok(_) => continue,
+                Err(e) => {
+                    tracing::warn!(id, error = %e, "work: parked card skipped");
+                    continue;
+                }
+            };
+            // No creator check (ROADMAP §1 P2, 2026-11-22): a parked row exists only for a card
+            // the bot started, and `!work now` starts cards whoever wrote them.
+            if state_closed(&self.cfg, &item) {
+                if row.group_id.is_some() {
+                    // A group child Done meanwhile: close its row (no AzDO write); the group
+                    // resumes only the rest.
+                    tracing::info!(id, state = %item.state, group = ?row.group_id, "work: parked group child done");
+                    self.patch(id, &Patch::status(DONE, ""));
+                    if let Some(group) = row.group_id
+                        && !closed.contains(&group)
+                    {
+                        closed.push(group);
+                    }
+                    continue;
+                }
+                tracing::info!(id, state = %item.state, "work: parked card closed, left alone");
+                continue;
+            }
+            picked.insert(id);
+            tracing::info!(id, answer = answer.is_some(), group = ?row.group_id, "work: parked card resumed");
+            if let Some(group) = row.group_id {
+                let target = Target {
+                    comments: self.comments_of(id).await,
+                    item,
+                    attempts: row.attempts,
+                };
+                match resumes.iter_mut().find(|(g, _, _)| *g == group) {
+                    Some((_, _, list)) => list.push(target),
+                    None => resumes.push((group, answer, vec![target])),
+                }
+                continue;
+            }
+            let parent = match item.parent_id {
+                Some(pid) => match self.azdo.fetch_by_ids(&[pid]).await {
+                    Ok(items) => items.into_iter().next(),
+                    Err(e) => {
+                        tracing::warn!(id, parent = pid, error = %e, "work: parent read failed");
+                        None
+                    }
+                },
+                None => None,
+            };
+            let comments = self.comments_of(id).await;
+            let parent_comments = match parent.as_ref() {
+                Some(p) => self.comments_of(p.id).await,
+                None => Vec::new(),
+            };
+            self.run_card(
+                &item,
+                parent.as_ref(),
+                &comments,
+                &parent_comments,
+                row.attempts,
+                answer,
+            )
+            .await;
+        }
+        // WN.W2.2: a parked group whose every child turned Done gets the same one notice as the
+        // review watch; a group with a child left to resume is not finished and posts nothing.
+        for group in closed {
+            self.group_done_notice(group).await;
+        }
+        for (group, answer, targets) in resumes {
+            self.rerun_group(group, targets, answer).await;
+        }
+        picked
+    }
+
+    /// The whole loop for one card: In Progress → implement → commit → push → merge → link →
+    /// Code Review ([`Run`] with one target and no group).
+    async fn run_card(
+        &self,
+        item: &WorkItem,
+        parent: Option<&WorkItem>,
+        comments: &[Comment],
+        parent_comments: &[Comment],
+        attempts: i64,
+        owner_answer: Option<String>,
+    ) {
+        self.run(Run {
+            head: item,
+            parent,
+            parent_comments,
+            targets: vec![Target {
+                item: item.clone(),
+                comments: comments.to_vec(),
+                attempts,
+            }],
+            owner_answer,
+            group: None,
+            synced: None,
+        })
+        .await;
+    }
+
+    /// ROADMAP3 M4, step 0: the workspace's repos are brought up to date before the thread
+    /// opens (the wrapper's docs and the code repo's base must be current for the turns).
+    /// Blocking git off the runtime; a repo that cannot be pulled is reported, never fixed.
+    async fn sync_workspace(&self, id: i64) -> Vec<git::SyncReport> {
+        if !self.cfg.sync_wrapper_repos {
+            return Vec::new();
+        }
+        let (root, repo) = (
+            Self::workspace_path(&self.cfg).to_owned(),
+            self.cfg.repo_path.clone(),
+        );
+        let reports = tokio::task::spawn_blocking(move || git::sync_workspace(&root, &repo))
+            .await
+            .unwrap_or_else(|error| {
+                tracing::error!(id, %error, "work: workspace sync panicked");
+                Vec::new()
+            });
+        tracing::info!(
+            id,
+            dirs = reports.len(),
+            pulled = reports.iter().filter(|r| r.pulled).count(),
+            "work: workspace synced"
+        );
+        reports
+    }
+
+    /// W2 (docs/designs/work-now-approval.md G4): one run for an approved `!work now` group —
+    /// one thread `WI-<P>`, one turn, one branch, one commit; every AzDO write goes to `targets`
+    /// (the not-Done children), never to `parent` unless it is the only target (G1 c).
+    async fn run_group(
+        &self,
+        parent: &WorkItem,
+        parent_comments: &[Comment],
+        targets: Vec<Target>,
+        owner_answer: Option<String>,
+        edit: GroupEdit,
+        synced: Option<Vec<git::SyncReport>>,
+    ) {
+        self.run(Run {
+            head: parent,
+            parent: None,
+            parent_comments,
+            targets,
+            owner_answer,
+            group: Some(edit),
+            synced,
+        })
+        .await;
+    }
+
+    /// The scope a run's prompt and thread lines name: the head card's [`scope_for`], or for a
+    /// group the [`scope_union`] of the parent and every target (same as the prompts compute).
+    fn run_scope(&self, run: &Run<'_>) -> Vec<String> {
+        if run.group.is_none() {
+            return scope_for(&self.cfg, run.head);
+        }
+        let items: Vec<&WorkItem> = std::iter::once(run.head)
+            .chain(run.targets.iter().map(|t| &t.item))
+            .collect();
+        scope_union(&self.cfg, &items)
+    }
+
+    /// Every target row `failed` with the same note (a step that ran for all of them failed).
+    fn fail_all(&self, ids: &[i64], note: &str) {
+        for id in ids {
+            self.fail(*id, note);
+        }
+    }
+
+    /// The thread head of a run: what the card or group is and what starts now (D7: ids,
+    /// titles, states and the owner's own edit only; the AzDO text rides in the file).
+    fn head_text(&self, run: &Run<'_>, title: &str, round: i64) -> String {
+        let head = run.head;
+        let id = head.id;
+        let scope = scope_text(&self.run_scope(run));
+        let Some(edit) = run.group.as_ref() else {
+            let mut text = t!(
+                th: format!(
+                    "### 📋 Azure DevOps {} #{id}\n**{}** — สถานะ `{}`\n{}",
+                    head.work_item_type,
+                    head.title,
+                    head.state,
+                    self.card_url(head)
+                ),
+                en: format!(
+                    "### 📋 Azure DevOps {} #{id}\n**{}** — status `{}`\n{}",
+                    head.work_item_type,
+                    head.title,
+                    head.state,
+                    self.card_url(head)
+                )
+            );
+            text.push_str(&format!(
+                "\n\n{}",
+                if round > 0 {
+                    t!(
+                        th: format!("🔁 แก้รอบที่ {round} (การ์ดกลับมาเป็น Impediment)"),
+                        en: format!("🔁 Round {round} (the card came back as Impediment)")
+                    )
+                } else {
+                    t!(
+                        th: format!("เริ่มงานอัตโนมัติ: ตั้งสถานะเป็น `{}` แล้วแก้โค้ดใน {scope}", self.cfg.in_progress_state),
+                        en: format!("Starting automatically: state → `{}`, editing the code in {scope}", self.cfg.in_progress_state)
+                    )
+                }
+            ));
+            return text;
+        };
+        let mut text = format!(
+            "### 📋 WI #{id} {title}\n{} · `{}` · {}",
+            head.work_item_type,
+            head.state,
+            self.card_url(head)
+        );
+        for t in &run.targets {
+            text.push_str(&format!(
+                "\n• WI #{} {} · `{}`",
+                t.item.id,
+                common::text::clip_fit(t.item.title.trim(), 120),
+                t.item.state
+            ));
+        }
+        if let Some(edited) = edit.title.as_deref().filter(|t| !t.is_empty()) {
+            text.push_str(&t!(
+                th: format!("\n✏️ ชื่อที่แก้: **{edited}**"),
+                en: format!("\n✏️ Edited title: **{edited}**")
+            ));
+        }
+        if let Some(note) = edit.instructions.as_deref().filter(|t| !t.is_empty()) {
+            let shown = common::text::clip_fit(note, 300);
+            text.push_str(&t!(
+                th: format!("\n📝 คำสั่งเพิ่ม: {shown}"),
+                en: format!("\n📝 Instructions: {shown}")
+            ));
+        }
+        let n = run.targets.len();
+        text.push_str(&format!(
+            "\n\n{}",
+            if round > 0 {
+                t!(
+                    th: format!("🔁 แก้รอบที่ {round} (child {n} ใบกลับมาเป็น Impediment)"),
+                    en: format!("🔁 Round {round} ({n} child card(s) came back as Impediment)")
+                )
+            } else {
+                t!(
+                    th: format!("เริ่มงานที่อนุมัติ: ตั้ง child {n} ใบเป็น `{}` แล้วแก้โค้ดใน {scope} ในครั้งเดียว — parent ไม่ถูกแตะ", self.cfg.in_progress_state),
+                    en: format!("Approved run: {n} child card(s) → `{}`, one code change in {scope} — the parent is never written", self.cfg.in_progress_state)
+                )
+            }
+        ));
+        text
+    }
+
+    /// The shared step loop of [`Self::run_card`] and [`Self::run_group`]: sync, thread +
+    /// turn 0, head, In Progress on every target, clean tree, branch, implementation turn (gate
+    /// / auto-answer), commit + hook fix rounds, push, merge, link + Code Review per target.
+    async fn run(&self, mut run: Run<'_>) {
+        let head = run.head;
+        let id = head.id;
+        let ids: Vec<i64> = run.targets.iter().map(|t| t.item.id).collect();
+        let round = run.targets.iter().map(|t| t.attempts).max().unwrap_or(0);
+        let owner_answer = run.owner_answer.clone();
+        match run.group.as_ref() {
+            None => tracing::info!(
+                id,
+                rev = head.rev,
+                attempts = round,
+                resumed = owner_answer.is_some(),
+                "work: card start"
+            ),
+            Some(g) => tracing::info!(
+                approval = g.approval,
+                parent = id,
+                targets = ?ids,
+                round,
+                resumed = owner_answer.is_some(),
+                "work: group start"
+            ),
+        }
+        // D2: the owner's edited title names the commit and the branch slug of a group.
+        let title = run
+            .group
+            .as_ref()
+            .and_then(|g| g.title.clone())
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| head.title.clone());
+        // G4: an approved group synced before its rows were restarted; every other run syncs here.
+        let sync = match run.synced.take() {
+            Some(reports) => reports,
+            None => self.sync_workspace(id).await,
+        };
+        // The rows must exist before the thread is opened: `thread_of` patches the thread id.
+        for t in &run.targets {
+            self.store.upsert(&t.item, IMPLEMENTING);
+        }
+        let Some(thread) = self.thread_of(head, &ids).await else {
+            return self.fail_all(&ids, "could not open a Discord thread");
+        };
+        if !sync.is_empty() {
+            let cells: Vec<String> = sync.iter().map(git::SyncReport::cell).collect();
+            self.say(thread, &format!("🔄 sync: {}", cells.join(" · ")))
+                .await;
+        }
+        // Owner 2026-11-20: a card that does not say enough to change code, or that says
+        // nothing at all yet (still being written), is parked and looked at again later. A
+        // resumed turn already passed this check. D3: an approved group skips it.
+        if let ([only], None) = (run.targets.as_slice(), run.group.as_ref())
+            && round == 0
+            && owner_answer.is_none()
+            && !self
+                .details_ready(
+                    &only.item,
+                    run.parent,
+                    &only.comments,
+                    run.parent_comments,
+                    thread,
+                )
+                .await
+        {
+            return;
+        }
+        // Owner 2026-11-20: the thread shows the card's own fields and its parent's, then every
+        // comment, before the first turn — the owner reads what the prompt got. D7 (2026-11-29):
+        // only as the attached `WI-<id>-details.txt`, never inline.
+        let files = if round == 0 {
+            let kids: Vec<(WorkItem, Vec<Comment>)> = run
+                .targets
+                .iter()
+                .map(|t| (t.item.clone(), t.comments.clone()))
+                .collect();
+            let text = match (run.parent, run.group.is_some()) {
+                (Some(p), _) => prompt::details_file(p, run.parent_comments, &kids),
+                (None, true) => prompt::details_file(head, run.parent_comments, &kids),
+                (None, false) => prompt::details_file(head, &kids[0].1, &[]),
+            };
+            vec![File {
+                name: format!("WI-{id}-details.txt"),
+                bytes: text.into_bytes(),
+            }]
+        } else {
+            Vec::new()
+        };
+        let matched: Vec<String> = std::iter::once(head)
+            .chain(run.targets.iter().map(|t| &t.item))
+            .flat_map(|i| scope_match(&self.cfg, i).1)
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        tracing::info!(
+            id,
+            scope = ?self.run_scope(&run),
+            matched = %if matched.is_empty() { "none".to_owned() } else { matched.join(",") },
+            "work: scope resolved"
+        );
+        let head_msg = Message {
+            content: self.head_text(&run, &title, round),
+            files,
+            ..Message::default()
+        };
+        self.send(thread, &head_msg).await;
+        // Children written In Progress before a failure keep that state (no rollback, design
+        // Failure rules); the log and the note name them.
+        let mut written: Vec<i64> = Vec::new();
+        for t in &run.targets {
+            let child = t.item.id;
+            let Err(e) = self
+                .azdo
+                .set_state(child, &self.cfg.in_progress_state)
+                .await
+            else {
+                written.push(child);
+                continue;
+            };
+            if run.group.is_some() {
+                tracing::error!(parent = id, child, state = %self.cfg.in_progress_state, error = %e, written = ?written, next = "every target failed, no code turn; written children keep the state", "work: group state write failed");
+            } else {
+                tracing::error!(id, state = %self.cfg.in_progress_state, error = %e, "work: state write failed");
+            }
+            self.say(
+                thread,
+                &t!(
+                    th: format!("❌ ตั้งสถานะการ์ด WI #{child} เป็น `{}` ไม่ได้: {e}", self.cfg.in_progress_state),
+                    en: format!("❌ Could not set WI #{child} to `{}`: {e}", self.cfg.in_progress_state)
+                ),
+            )
+            .await;
+            let note = if run.group.is_some() {
+                let kept = if written.is_empty() {
+                    String::new()
+                } else {
+                    let names: Vec<String> = written.iter().map(|c| format!("WI #{c}")).collect();
+                    format!(
+                        "; already {} (no rollback): {}",
+                        self.cfg.in_progress_state,
+                        names.join(", ")
+                    )
+                };
+                format!(
+                    "state -> {} on WI #{child}: {e}{kept}",
+                    self.cfg.in_progress_state
+                )
+            } else {
+                format!("state -> {}: {e}", self.cfg.in_progress_state)
+            };
+            return self.fail_all(&ids, &note);
+        }
+        let repo = self.cfg.repo_path.clone();
+        let r = repo.clone();
+        let clean = tokio::task::spawn_blocking(move || git::is_clean(&r))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        match clean {
+            Err(e) => {
+                self.say(
+                    thread,
+                    &t!(
+                        th: format!("❌ อ่านสถานะ git ไม่ได้: {e}"),
+                        en: format!("❌ Cannot read the git status: {e}")
+                    ),
+                )
+                .await;
+                return self.fail_all(&ids, &format!("git status: {e}"));
+            }
+            Ok(false) => {
+                tracing::warn!(id, repo = %repo, reason = "dirty tree", "work: card refused");
+                self.say(
+                    thread,
+                    &t!(
+                        th: format!("❌ `{repo}` มีไฟล์ค้างอยู่ (uncommitted/untracked) — เคลียร์ให้เกลี้ยงก่อน การ์ดนี้จะลองใหม่รอบหน้า"),
+                        en: format!("❌ `{repo}` has leftover files (uncommitted/untracked) — clean it up; this card retries next round")
+                    ),
+                )
+                .await;
+                return self.fail_all(&ids, "working tree was dirty");
+            }
+            Ok(true) => {}
+        }
+        let (store, bcfg, base, r) = (
+            self.store.clone(),
+            self.cfg.branch.clone(),
+            self.cfg.base_branch.clone(),
+            repo.clone(),
+        );
+        // Named from the head card (G4 step 6): its type and ticket, the edited title's slug.
+        let (kind, ticket_title, slug, tags, now) = (
+            head.work_item_type.clone(),
+            head.title.clone(),
+            title.clone(),
+            head.tags.clone(),
+            self.local_now(),
+        );
+        let cut = tokio::task::spawn_blocking(move || {
+            let name = branch::build_branch_name(
+                &bcfg,
+                &store,
+                id,
+                &kind,
+                &ticket_title,
+                &slug,
+                &tags,
+                now,
+                &|n| git::branch_exists(&r, n),
+            )?;
+            let sha = git::create_branch(&r, &base, &name)?;
+            Ok::<_, String>((name, sha))
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+        let (branch_name, cut_sha) = match cut {
+            Ok(v) => v,
+            Err(e) => {
+                self.say(
+                    thread,
+                    &t!(
+                        th: format!("❌ ตัด branch ไม่สำเร็จ: {e}"),
+                        en: format!("❌ Could not cut the branch: {e}")
+                    ),
+                )
+                .await;
+                return self.fail_all(&ids, &format!("branch: {e}"));
+            }
+        };
+        for child in &ids {
+            self.patch(
+                *child,
+                &Patch {
+                    status: Some(IMPLEMENTING.into()),
+                    branch_name: Some(branch_name.clone()),
+                    note: Some(String::new()),
+                    ..Patch::default()
+                },
+            );
+        }
+        tracing::info!(id, branch = %branch_name, sha = %cut_sha, "work: branch cut");
+        self.say(
+            thread,
+            &t!(
+                th: format!("🌿 ตัด branch `{branch_name}` จาก `origin/{}` (`{cut_sha}`) แล้ว — เริ่มแก้โค้ด", self.cfg.base_branch),
+                en: format!("🌿 Cut branch `{branch_name}` from `origin/{}` (`{cut_sha}`) — editing the code", self.cfg.base_branch)
+            ),
+        )
+        .await;
+        let r = repo.clone();
+        let current = tokio::task::spawn_blocking(move || git::current_branch(&r))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        if current.as_deref() != Ok(branch_name.as_str()) {
+            let seen = current.unwrap_or_else(|e| e);
+            tracing::error!(id, expected = %branch_name, seen = %seen, "work: branch moved before implementation");
+            self.say(
+                thread,
+                &t!(
+                    th: format!("❌ branch ปัจจุบันเป็น `{seen}` ไม่ใช่ `{branch_name}` — ไม่เริ่มแก้โค้ด"),
+                    en: format!("❌ The current branch is `{seen}`, not `{branch_name}` — not starting the code edit")
+                ),
+            )
+            .await;
+            return self.fail_all(&ids, "branch changed before implementation");
+        }
+        let prompt = match run.group.as_ref() {
+            Some(edit) => {
+                let kids: Vec<(WorkItem, Vec<Comment>)> = run
+                    .targets
+                    .iter()
+                    .map(|t| (t.item.clone(), t.comments.clone()))
+                    .collect();
+                prompt::group_prompt(
+                    &self.cfg,
+                    head,
+                    run.parent_comments,
+                    &kids,
+                    &branch_name,
+                    edit.title.as_deref(),
+                    edit.instructions.as_deref(),
+                    owner_answer.as_deref(),
+                    round,
+                )
+            }
+            None => prompt::impl_prompt(
+                &self.cfg,
+                head,
+                run.parent,
+                &run.targets[0].comments,
+                run.parent_comments,
+                &branch_name,
+                owner_answer.as_deref(),
+                round,
+            ),
+        };
+        let Some(reply) = self.turn(prompt, thread, self.cfg.impl_timeout).await else {
+            self.say(
+                thread,
+                &t!(
+                    th: format!(
+                        "❌ แก้โค้ดไม่เสร็จใน {} วินาที — branch `{branch_name}` ยังอยู่ ไปดูของที่ค้างไว้เองได้",
+                        self.cfg.impl_timeout.as_secs()
+                    ),
+                    en: format!(
+                        "❌ The code edit did not finish in {} s — branch `{branch_name}` is still there, check what was left behind",
+                        self.cfg.impl_timeout.as_secs()
+                    )
+                ),
+            )
+            .await;
+            return self.fail_all(&ids, "implementation timed out");
+        };
+        if crate::kill_job::is_error_result(&reply) {
+            self.say(
+                thread,
+                &t!(
+                    th: format!("❌ backend ตอบ error ตอนแก้โค้ด — branch `{branch_name}` ยังอยู่"),
+                    en: format!("❌ The backend returned an error while editing code — branch `{branch_name}` is still there")
+                ),
+            )
+            .await;
+            return self.fail_all(&ids, "implementation errored");
+        }
+        // Owner 2026-11-20: the only way a turn may stop and ask. `!work` is full auto: the bot
+        // answers the question itself and the turn carries on. With `AZDO_AUTO_ANSWER` off, or
+        // past `GATE_AUTO_ROUNDS`, the card parks and `watch_waits` resumes it with the owner's
+        // answer.
+        let mut reply = reply;
+        let mut asked = 0u32;
+        while let Some(gate) = prompt::parse_gate(&reply) {
+            if !self.cfg.auto_answer || asked >= GATE_AUTO_ROUNDS {
+                let (r, base, name) = (
+                    repo.clone(),
+                    self.cfg.base_branch.clone(),
+                    branch_name.clone(),
+                );
+                // The resumed turn starts from a clean tree on a fresh branch cut by the answer.
+                let dropped =
+                    tokio::task::spawn_blocking(move || git::discard_to(&r, &base, &name))
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()));
+                if let Err(e) = dropped {
+                    tracing::warn!(id, branch = %branch_name, error = %e, "work: gate cleanup failed");
+                }
+                return self.park_for_answer(&ids, thread, &gate).await;
+            }
+            asked += 1;
+            tracing::info!(id, round = asked, "work: answering the gate bot-side");
+            self.say(
+                thread,
+                &t!(
+                    th: format!(
+                        "🤔 LLM ถามกลับ — ระบบตัดสินใจเอง (รอบ {asked}/{GATE_AUTO_ROUNDS})"
+                    ),
+                    en: format!(
+                        "🤔 The model asked a question — deciding it bot-side (round {asked}/{GATE_AUTO_ROUNDS})"
+                    )
+                ),
+            )
+            .await;
+            let answered = self
+                .turn(prompt::answer_prompt(&gate), thread, self.cfg.impl_timeout)
+                .await;
+            match answered {
+                Some(r) if !crate::kill_job::is_error_result(&r) => reply = r,
+                _ => {
+                    self.say(
+                        thread,
+                        t!(
+                            th: "❌ backend ไม่ได้ตอบคำถามของตัวเอง — หยุดงานไว้ก่อน",
+                            en: "❌ The backend did not answer its own question — stopping the card"
+                        ),
+                    )
+                    .await;
+                    return self.fail_all(&ids, "gate answer failed");
+                }
+            }
+        }
+        self.say(thread, prompt::strip_already_done(&reply).trim())
+            .await;
+        let r = repo.clone();
+        let diff = tokio::task::spawn_blocking(move || git::diff_report(&r))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        let (stat, full) = match diff {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(id, error = %e, "work: diff unreadable");
+                self.say(
+                    thread,
+                    &t!(
+                        th: format!("⚠️ แก้โค้ดเสร็จแล้ว แต่อ่าน diff ไม่ได้: {e}"),
+                        en: format!("⚠️ The code edit is done, but the diff is unreadable: {e}")
+                    ),
+                )
+                .await;
+                return self.fail_all(&ids, &format!("diff: {e}"));
+            }
+        };
+        if full.trim().is_empty() {
+            if let Some((claim, reason)) = prompt::parse_already_done(&reply)
+                && self
+                    .already_done(&run, thread, &branch_name, &claim, &reason)
+                    .await
+            {
+                return;
+            }
+            self.say(
+                thread,
+                &t!(
+                    th: format!("⚠️ จบงานแล้วแต่ไม่มีไฟล์เปลี่ยนเลยบน branch `{branch_name}` — แผน/คำสั่งอาจไม่ได้ถูกลงมือจริง"),
+                    en: format!("⚠️ Finished, but no file changed on branch `{branch_name}` — the work may not have been carried out")
+                ),
+            )
+            .await;
+            return self.fail_all(&ids, "no changes in working tree");
+        }
+        // ROADMAP3 M1: a Conventional Commits subject (the target repo's `commit-msg` hook judges
+        // it), body `AB#<id>` + card url + branch; a hook rejection gets a fix turn and a retry.
+        // W2: `AB#c` for every target on one line, then each target's url.
+        let subject = prompt::commit_subject(
+            &self.cfg.commit_subject_format,
+            &branch::branch_type_for(&self.cfg.branch, &head.work_item_type),
+            &branch::ticket_for(&self.cfg.branch, id, &head.title, &head.tags),
+            id,
+            &title,
+        );
+        let refs: Vec<String> = ids.iter().map(|c| format!("AB#{c}")).collect();
+        let urls: Vec<String> = run.targets.iter().map(|t| self.card_url(&t.item)).collect();
+        let body = format!(
+            "{}\n{}\nbranch {branch_name} · backend {}",
+            refs.join(" "),
+            urls.join("\n"),
+            self.cfg.backend
+        );
+        let mut hook_round = 0;
+        let sha = loop {
+            let (r, s, b) = (repo.clone(), subject.clone(), body.clone());
+            let committed = tokio::task::spawn_blocking(move || git::commit_all(&r, &s, &b))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            match committed {
+                Ok(sha) => break sha,
+                Err(e) => {
+                    if !self
+                        .hook_fix_round(id, thread, &repo, "git commit", &e, &mut hook_round)
+                        .await
+                    {
+                        tracing::error!(id, branch = %branch_name, error = %e, "work: commit failed");
+                        self.say(
+                            thread,
+                            &t!(
+                                th: format!("❌ commit ไม่สำเร็จ: {e}"),
+                                en: format!("❌ The commit failed: {e}")
+                            ),
+                        )
+                        .await;
+                        // The note keeps the hook's first line (the argv echo holds the body).
+                        let why = e.split_once(" failed: ").map_or(e.as_str(), |(_, w)| w);
+                        let first = why.lines().find(|l| !l.trim().is_empty()).unwrap_or(why);
+                        return self.fail_all(&ids, &format!("commit: {first}"));
+                    }
+                }
+            }
+        };
+        tracing::info!(id, branch = %branch_name, sha = %sha, "work: committed");
+        let (r, name) = (repo.clone(), branch_name.clone());
+        let pushed = tokio::task::spawn_blocking(move || git::push(&r, &name))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        if let Err(e) = pushed {
+            tracing::error!(id, branch = %branch_name, error = %e, "work: push failed");
+            self.say(
+                thread,
+                &t!(
+                    th: format!("❌ push branch ไม่สำเร็จ: {e}"),
+                    en: format!("❌ Pushing the branch failed: {e}")
+                ),
+            )
+            .await;
+            return self.fail_all(&ids, &format!("push: {e}"));
+        }
+        tracing::info!(id, branch = %branch_name, "work: pushed");
+        let (r, base, name) = (
+            repo.clone(),
+            self.cfg.base_branch.clone(),
+            branch_name.clone(),
+        );
+        let merged = tokio::task::spawn_blocking(move || git::merge_into_base(&r, &base, &name))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        let merge_sha = match merged {
+            Ok(sha) => sha,
+            Err(e) => {
+                tracing::error!(id, branch = %branch_name, error = %e, "work: merge failed");
+                self.say(
+                    thread,
+                    &t!(
+                        th: format!(
+                            "❌ merge เข้า `{}` ไม่สำเร็จ: {e}\nbranch `{branch_name}` ยังอยู่ (push แล้ว) — ต้องแก้ conflict เอง",
+                            self.cfg.base_branch
+                        ),
+                        en: format!(
+                            "❌ Merging into `{}` failed: {e}\nbranch `{branch_name}` is still there (pushed) — the conflict needs a human",
+                            self.cfg.base_branch
+                        )
+                    ),
+                )
+                .await;
+                return self.fail_all(&ids, &format!("merge: {e}"));
+            }
+        };
+        tracing::info!(id, branch = %branch_name, merge = %merge_sha, "work: merged");
+        let link = self.commit_url(&sha);
+        let reviewed = self.link_and_review(&run, thread, &sha, "").await;
+        if reviewed.is_empty() {
+            return;
+        }
+        let stat = if stat.trim().is_empty() {
+            "(no stat)"
+        } else {
+            stat.trim()
+        };
+        // WN.W2.2: a group names only the children whose code-review write went in.
+        let names = |list: &[i64]| -> String {
+            list.iter()
+                .map(|c| format!("WI #{c}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let children = if run.group.is_some() {
+            let list = names(&reviewed);
+            t!(
+                th: format!("\nchild ที่ส่งรีวิวแล้ว: {list}"),
+                en: format!("\nChildren sent for review: {list}")
+            )
+        } else {
+            String::new()
+        };
+        self.say(
+            thread,
+            &t!(
+                th: format!(
+                    "### 🔍 ส่งรีวิวแล้ว — WI #{id}\nbranch `{branch_name}` (`{sha}`) → merge เข้า `{}` (`{merge_sha}`)\nสถานะการ์ด: `{}` · link commit: {}{children}\n```\n{stat}\n```",
+                    self.cfg.base_branch,
+                    self.cfg.code_review_state,
+                    if link.is_empty() { "(ไม่ได้ตั้ง AZDO_REPO_NAME)".to_owned() } else { link }
+                ),
+                en: format!(
+                    "### 🔍 Sent for review — WI #{id}\nbranch `{branch_name}` (`{sha}`) → merged into `{}` (`{merge_sha}`)\nCard state: `{}` · commit link: {}{children}\n```\n{stat}\n```",
+                    self.cfg.base_branch,
+                    self.cfg.code_review_state,
+                    if link.is_empty() { "(AZDO_REPO_NAME is not set)".to_owned() } else { link }
+                )
+            ),
+        )
+        .await;
+        self.say_not_reviewed(thread, &ids, &reviewed).await;
+        if full.chars().count() <= INLINE_DIFF_MAX {
+            self.say(thread, &format!("```diff\n{full}\n```")).await;
+        } else {
+            let msg = Message {
+                content: t!(th: "diff เต็มอยู่ในไฟล์แนบ", en: "The full diff is in the attached file")
+                    .into(),
+                files: vec![File {
+                    name: format!("WI-{id}.diff"),
+                    bytes: full.into_bytes(),
+                }],
+                ..Message::default()
+            };
+            self.send(thread, &msg).await;
+        }
+        match run.group {
+            None => tracing::info!(id, branch = %branch_name, "work: card in code review"),
+            Some(_) => {
+                tracing::info!(parent = id, children = ?reviewed, sha = %sha, branch = %branch_name, "work: group in code review")
+            }
+        }
+    }
+
+    /// The "not sent for review" line naming the targets whose Code Review write failed.
+    async fn say_not_reviewed(&self, thread: u64, ids: &[i64], reviewed: &[i64]) {
+        let failed: Vec<String> = ids
+            .iter()
+            .filter(|c| !reviewed.contains(c))
+            .map(|c| format!("WI #{c}"))
+            .collect();
+        if failed.is_empty() {
+            return;
+        }
+        let list = failed.join(", ");
+        self.say(
+            thread,
+            &t!(
+                th: format!("⚠️ ไม่ได้ส่งรีวิว (ตั้งสถานะ `{}` ไม่สำเร็จ — แถวเป็น failed): {list}", self.cfg.code_review_state),
+                en: format!("⚠️ Not sent for review (the `{}` write failed — row failed): {list}", self.cfg.code_review_state)
+            ),
+        )
+        .await;
+    }
+
+    /// docs/designs/work-card-scope-and-already-fixed.md B: the turn changed nothing and claimed
+    /// `claim` already delivers the card. Verified on `origin/<base>`: the unused branch is
+    /// dropped, every target gets a comment naming the commit, then [`Self::link_and_review`].
+    /// False = the claim was rejected (thread line + WARN); the caller runs the empty-diff failure.
+    async fn already_done(
+        &self,
+        run: &Run<'_>,
+        thread: u64,
+        branch_name: &str,
+        claim: &str,
+        reason: &str,
+    ) -> bool {
+        let id = run.head.id;
+        let base = self.cfg.base_branch.clone();
+        let (r, c, b) = (self.cfg.repo_path.clone(), claim.to_owned(), base.clone());
+        let verified = tokio::task::spawn_blocking(move || git::verify_on_base(&r, &c, &b))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        let (full_sha, subject) = match verified {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(id, sha = %claim, base = %base, error = %e, next = "empty-diff failure path", "work: already-done claim rejected");
+                self.say(
+                    thread,
+                    &t!(
+                        th: format!("⚠️ LLM บอกว่างานนี้มีอยู่แล้วใน commit `{claim}` แต่ตรวจไม่ผ่าน: {e}"),
+                        en: format!("⚠️ The model says commit `{claim}` already delivers this, but the check failed: {e}")
+                    ),
+                )
+                .await;
+                return false;
+            }
+        };
+        let short: String = full_sha.chars().take(9).collect();
+        let (r, b, name) = (
+            self.cfg.repo_path.clone(),
+            base.clone(),
+            branch_name.to_owned(),
+        );
+        let dropped = tokio::task::spawn_blocking(move || git::discard_to(&r, &b, &name))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        if let Err(e) = dropped {
+            tracing::warn!(id, branch = %branch_name, error = %e, "work: already-done cleanup failed");
+        }
+        let text = t!(
+            th: format!("งานนี้มีอยู่แล้วใน {base}: commit {short} — {subject}. เหตุผล: {reason}"),
+            en: format!("Already on {base}: commit {short} — {subject}. Reason: {reason}")
+        );
+        for t in &run.targets {
+            let child = t.item.id;
+            if let Err(e) = self.azdo.add_comment(child, &text).await {
+                tracing::error!(id = child, sha = %short, error = %e, next = "link and state still run", "work: already-done comment failed");
+                self.say(
+                    thread,
+                    &t!(
+                        th: format!("⚠️ เขียน comment ใน WI #{child} ไม่ได้: {e}"),
+                        en: format!("⚠️ Could not write the comment on WI #{child}: {e}")
+                    ),
+                )
+                .await;
+            }
+        }
+        let reviewed = self
+            .link_and_review(run, thread, &short, &format!("already fixed in {short}"))
+            .await;
+        let ids: Vec<i64> = run.targets.iter().map(|t| t.item.id).collect();
+        tracing::info!(id, sha = %full_sha, subject = %subject, targets = ?ids, reviewed = ?reviewed, "work: already done");
+        self.say(
+            thread,
+            &t!(
+                th: format!("✅ งานนี้มีอยู่แล้วใน `{base}` (`{short}` {subject}) — ใส่ commit ใน child แล้วส่ง `{}`", self.cfg.code_review_state),
+                en: format!("✅ Already on `{base}` (`{short}` {subject}) — the commit is on the child cards, sent to `{}`", self.cfg.code_review_state)
+            ),
+        )
+        .await;
+        self.say_not_reviewed(thread, &ids, &reviewed).await;
+        true
+    }
+
+    /// After the change is on the base branch: the commit link under Related Work and
+    /// `code_review_state` on every target, then the Impediment bookkeeping on the rows that
+    /// made it (`note` lands in their row). A failed state write fails that row only. Returns the
+    /// targets now in Code Review.
+    async fn link_and_review(&self, run: &Run<'_>, thread: u64, sha: &str, note: &str) -> Vec<i64> {
+        let id = run.head.id;
+        let link = self.commit_url(sha);
+        let mut reviewed: Vec<i64> = Vec::new();
+        for t in &run.targets {
+            let child = t.item.id;
+            if link.is_empty() {
+                tracing::warn!(
+                    id = child,
+                    reason = "no AZDO_REPO_NAME",
+                    "work: commit link skipped"
+                );
+            } else if let Err(e) = self
+                .azdo
+                .add_link(child, &link, &format!("commit {sha}"))
+                .await
+            {
+                tracing::error!(id = child, url = %link, error = %e, "work: link write failed");
+                self.say(
+                    thread,
+                    &t!(
+                        th: format!("⚠️ เพิ่ม link commit ใน Related Work ของ WI #{child} ไม่ได้: {e}"),
+                        en: format!("⚠️ Could not add the commit link under Related Work of WI #{child}: {e}")
+                    ),
+                )
+                .await;
+            }
+        }
+        for t in &run.targets {
+            let child = t.item.id;
+            let Err(e) = self
+                .azdo
+                .set_state(child, &self.cfg.code_review_state)
+                .await
+            else {
+                reviewed.push(child);
+                continue;
+            };
+            if run.group.is_some() {
+                tracing::error!(parent = id, child, state = %self.cfg.code_review_state, error = %e, next = "this row failed, the others go to code review", "work: group state write failed");
+            } else {
+                tracing::error!(id, state = %self.cfg.code_review_state, error = %e, "work: state write failed");
+            }
+            self.say(
+                thread,
+                &t!(
+                    th: format!(
+                        "⚠️ merge ขึ้น `{}` แล้ว แต่ตั้งสถานะ WI #{child} เป็น `{}` ไม่ได้: {e}",
+                        self.cfg.base_branch, self.cfg.code_review_state
+                    ),
+                    en: format!(
+                        "⚠️ Merged into `{}`, but WI #{child} could not be set to `{}`: {e}",
+                        self.cfg.base_branch, self.cfg.code_review_state
+                    )
+                ),
+            )
+            .await;
+            self.fail(
+                child,
+                &format!("state -> {}: {e}", self.cfg.code_review_state),
+            );
+        }
+        if reviewed.is_empty() {
+            return reviewed;
+        }
+        // Owner 2026-11-20: the Impediment round waits for content written after this transition,
+        // so the row stores the rev Azure DevOps reports once the state write is in — the rev this
+        // card carried before the bot's own writes would resume it with no feedback at all.
+        let reread: HashMap<i64, i64> = match self.azdo.fetch_by_ids(&reviewed).await {
+            Ok(items) => items.into_iter().map(|i| (i.id, i.rev)).collect(),
+            Err(e) => {
+                tracing::warn!(id, ids = ?reviewed, error = %e, "work: card re-read after Code Review failed");
+                HashMap::new()
+            }
+        };
+        for t in run.targets.iter().filter(|t| reviewed.contains(&t.item.id)) {
+            let child = t.item.id;
+            // The Impediment round is handed only the fresh comments, so the stored high-water
+            // mark must never move backwards.
+            let last_comment_id = newest_comment_id(&t.comments)
+                .max(self.store.get(child).map_or(0, |row| row.last_comment_id));
+            self.patch(
+                child,
+                &Patch {
+                    status: Some(CODES_REVIEW.into()),
+                    note: Some(note.to_owned()),
+                    sha: Some(sha.to_owned()),
+                    attempts: Some(t.attempts),
+                    last_comment_id: Some(last_comment_id),
+                    rev: Some(reread.get(&child).copied().unwrap_or(t.item.rev)),
+                    ..Patch::default()
+                },
+            );
+        }
+        reviewed
+    }
+
+    /// Boot pass: an interrupted implementation fails with a thread notice naming the branch
+    /// (the tree is left for the owner); Code Review rows are picked up by the next poll. G6:
+    /// one notice per thread, so a group's rows share one.
+    pub async fn recover(self: &Arc<Self>) {
+        let mut told: HashSet<u64> = HashSet::new();
+        for row in self.store.rows_with_status(IMPLEMENTING) {
+            let id = row.work_item_id;
+            self.fail(id, "bot restarted during implementation");
+            let branch = row.branch_name.clone().unwrap_or_default(); // silent-ok: branch_name is optional, empty in the notice
+            if let Some(thread) = row.thread_id
+                && !told.insert(thread)
+            {
+                continue;
+            }
+            let id = row.group_id.unwrap_or(id);
+            if let Some(channel) = row.thread_id.or(self.main) {
+                self.say(
+                    channel,
+                    &t!(
+                        th: format!("⚠️ บอทรีสตาร์ทระหว่างแก้โค้ด WI #{id} — branch `{branch}` ยังอยู่ ไปดูของที่ค้างไว้เองได้"),
+                        en: format!("⚠️ The bot restarted while editing code for WI #{id} — branch `{branch}` is still there, check what was left behind")
+                    ),
+                )
+                .await;
+            }
+        }
+    }
+
+    fn status_text(&self) -> String {
+        let cfg = &self.cfg;
+        let poll = if self.poll_enabled() {
+            t!(th: "เปิด", en: "on")
+        } else {
+            t!(th: "ปิด", en: "off")
+        };
+        let repo = if cfg.repo_path.is_empty() {
+            t!(th: "(ไม่ได้ตั้ง)", en: "(not set)")
+        } else {
+            &cfg.repo_path
+        };
+        // ROADMAP3 M2: the thread's workspace (one resolver with `thread_of`'s bind).
+        let workspace = Self::workspace_path(cfg);
+        let repo = if workspace.is_empty() || workspace == repo {
+            repo.to_owned()
+        } else {
+            format!("{repo}` · workspace `{workspace}")
+        };
+        let rule = pick_rule_text(cfg);
+        let waiting = self.store.open_approvals().len();
+        let rule = t!(
+            th: format!("{rule}\n🗳️ รออนุมัติ {waiting} การ์ด"),
+            en: format!("{rule}\n🗳️ waiting for approval: {waiting} card(s)")
+        );
+        let mut out = t!(
+            th: format!(
+                "### 📊 Azure DevOps daily work (อัตโนมัติ)\npoll: {poll} · ทุก {}s · {} วัน {:?}\nrepo: `{repo}` · scope `{}` · base `origin/{}`\n{rule}\nตั้งสถานะ: `{}` → `{}` (Done = `{}`, Impediment = {:?}) · แก้ซ้ำได้ {} รอบ",
+                cfg.poll_seconds, cfg.work_hours, cfg.work_days, cfg.scope_path, cfg.base_branch,
+                cfg.in_progress_state, cfg.code_review_state, cfg.done_state,
+                cfg.impediment_states, cfg.max_attempts
+            ),
+            en: format!(
+                "### 📊 Azure DevOps daily work (automatic)\npoll: {poll} · every {}s · {} days {:?}\nrepo: `{repo}` · scope `{}` · base `origin/{}`\n{rule}\nstates: `{}` → `{}` (Done = `{}`, Impediment = {:?}) · up to {} fix rounds",
+                cfg.poll_seconds, cfg.work_hours, cfg.work_days, cfg.scope_path, cfg.base_branch,
+                cfg.in_progress_state, cfg.code_review_state, cfg.done_state,
+                cfg.impediment_states, cfg.max_attempts
+            )
+        );
+        if let Some(line) = self.taskboard_line() {
+            out.push('\n');
+            out.push_str(&line);
+        }
+        let rows = self.store.all_rows();
+        if rows.is_empty() {
+            out.push_str(t!(th: "\nยังไม่มีการ์ดในระบบ", en: "\nNo cards in the system yet"));
+            return out;
+        }
+        let day = self.local_now().format("%Y-%m-%d").to_string();
+        let scopes: Vec<String> = if cfg.branch.seq_scope.trim().eq_ignore_ascii_case("day") {
+            vec!["day".into()]
+        } else {
+            let mut s: Vec<String> = cfg.branch.type_map.values().cloned().collect();
+            s.push(cfg.branch.default_type.clone());
+            s.sort();
+            s.dedup();
+            s
+        };
+        out.push_str(&t!(
+            th: format!("\nเลขลำดับวันนี้ ({day}):"),
+            en: format!("\nToday's sequence numbers ({day}):")
+        ));
+        for scope in scopes {
+            let used = self.store.peek_seq(&day, &scope);
+            out.push_str(&t!(
+                th: format!("\n- `{scope}` ใช้ไปแล้ว {used}"),
+                en: format!("\n- `{scope}` used {used}")
+            ));
+        }
+        out.push_str(t!(th: "\nการ์ด:", en: "\nCards:"));
+        for row in rows.iter().take(STATUS_ROWS) {
+            let title: String = row.title.chars().take(60).collect();
+            out.push_str(&format!(
+                "\n{} **#{}** {title} [{}]",
+                icon(&row.status),
+                row.work_item_id,
+                row.status
+            ));
+            if let Some(b) = row.branch_name.as_deref().filter(|b| !b.is_empty()) {
+                out.push_str(&format!(" · `{b}`"));
+            }
+            if let Some(n) = row.note.as_deref().filter(|n| !n.is_empty()) {
+                out.push_str(&format!(" — {n}"));
+            }
+        }
+        out
+    }
+
+    /// An approved card starts the row over in `group` (the parent id): no thread, attempts or
+    /// mark, so `run_card` opens a fresh thread (owner 2026-11-20, D6).
+    fn restart_row(&self, item: &WorkItem, group: i64) {
+        if self.store.get(item.id).is_some() {
+            tracing::info!(id = item.id, group, "work: forced restart, new thread");
+            if let Err(e) = self.store.restart(item.id) {
+                tracing::error!(id = item.id, error = %e, "work: restart failed");
+            }
+        }
+        self.store.upsert(item, "");
+        self.patch(
+            item.id,
+            &Patch {
+                group_id: Some(group),
+                ..Patch::default()
+            },
+        );
+    }
+
+    // ── `!work now` approval cards (docs/designs/work-now-approval.md, W1) ──
+
+    /// The comments for the details file; an unreadable list is named in the file (G2).
+    async fn file_comments(&self, id: i64) -> Vec<Comment> {
+        match self.azdo.comments(id).await {
+            Ok(comments) => comments,
+            Err(e) => {
+                tracing::warn!(id, error = %e, next = "file says comments unreadable", "work: comments unreadable");
+                vec![Comment {
+                    id: 0,
+                    author: "bot".into(),
+                    text: "(comments unreadable)".into(),
+                }]
+            }
+        }
+    }
+
+    /// `!work now` (D5): one approval card per parent group in the main channel; nothing starts,
+    /// nothing is written to AzDO. An older open card of the same parent is superseded (D6).
+    pub async fn post_approvals(&self) -> String {
+        if let Some(reason) = self.not_ready() {
+            return reason;
+        }
+        let groups = match self.work_plan().await {
+            Ok(groups) => groups,
+            Err(summary) => return summary,
+        };
+        let total: usize = groups.iter().map(|g| g.mine.len()).sum();
+        let cards = approval::approval_groups(&groups, &self.cfg);
+        let Some(main) = self.main else {
+            tracing::warn!(
+                cards = cards.len(),
+                reason = "no main channel",
+                "work: approval card not posted"
+            );
+            return t!(th: "`!work now`: ไม่มี channel หลักให้ส่งการ์ด", en: "`!work now`: no main channel to post the cards in").into();
+        };
+        let (mut posted, mut superseded, mut children) = (0usize, 0usize, 0usize);
+        let mut unposted: Vec<i64> = Vec::new();
+        for group in &cards {
+            let parent = &group.parent;
+            for old in self.store.approval_open(parent.id) {
+                if !self
+                    .store
+                    .approval_cas(old.id, approval::OPEN, approval::SUPERSEDED)
+                {
+                    continue;
+                }
+                superseded += 1;
+                let target = old.channel_id.zip(old.message_id).and_then(|(c, m)| {
+                    Some(MessageRef {
+                        channel: Id::new_checked(c)?,
+                        message: Id::new_checked(m)?,
+                    })
+                });
+                if let Some(target) = target
+                    && let Err(e) = self
+                        .queue
+                        .out()
+                        .edit(target, &approval::repaint(approval::SUPERSEDED, &old))
+                        .await
+                {
+                    tracing::warn!(approval = old.id, error = %e, "work: superseded card not repainted");
+                }
+            }
+            let ids: Vec<i64> = group.children.iter().map(|c| c.id).collect();
+            let id = match self.store.insert_approval(parent.id, &ids) {
+                Ok(id) => id,
+                Err(e) => {
+                    tracing::error!(parent = parent.id, children = ?ids, error = %e, next = "card skipped", "work: approval row write failed");
+                    unposted.push(parent.id);
+                    continue;
+                }
+            };
+            self.approval_titles
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(id, parent.title.clone());
+            let parent_comments = self.file_comments(parent.id).await;
+            let mut kids: Vec<(WorkItem, Vec<Comment>)> = Vec::new();
+            for child in group.children.iter().filter(|c| c.id != parent.id) {
+                kids.push((child.clone(), self.file_comments(child.id).await));
+            }
+            let row = Approval {
+                id,
+                parent_id: parent.id,
+                child_ids: ids.clone(),
+                channel_id: None,
+                message_id: None,
+                status: approval::OPEN.into(),
+                title: None,
+                instructions: None,
+            };
+            let mut msg = approval::card(group, &row, &self.card_url(parent));
+            msg.files = vec![File {
+                name: format!("WI-{}-details.txt", parent.id),
+                bytes: prompt::details_file(parent, &parent_comments, &kids).into_bytes(),
+            }];
+            let Some(message) = self.send(main, &msg).await else {
+                tracing::warn!(
+                    approval = id,
+                    parent = parent.id,
+                    next = "row stays open; the next `!work now` supersedes it",
+                    "work: approval card not posted"
+                );
+                unposted.push(parent.id);
+                continue;
+            };
+            if let Err(e) = self.store.set_approval_message(id, main, message) {
+                tracing::error!(approval = id, message_id = message, error = %e, next = "superseding cannot repaint it", "work: approval row write failed");
+            }
+            tracing::info!(approval = id, parent = parent.id, children = ?ids, "work: approval card");
+            posted += 1;
+            children += ids.len();
+        }
+        tracing::info!(
+            cards = posted,
+            superseded,
+            children,
+            total,
+            "work: approval cards posted"
+        );
+        if !unposted.is_empty() {
+            tracing::error!(
+                failed = unposted.len(),
+                posted,
+                parents = ?unposted,
+                next = "rows stay open; the next `!work now` supersedes them",
+                "work: approval card not posted"
+            );
+        }
+        if posted == 0 && !unposted.is_empty() {
+            let failed = unposted.len();
+            return t!(
+                th: format!("❌ `!work now`: ส่งการ์ดขออนุมัติไม่สำเร็จ {failed} ใบ — ยังไม่มีงานเริ่ม ลอง `!work now` ใหม่"),
+                en: format!("❌ `!work now`: {failed} approval card(s) failed to post — nothing started, try `!work now` again")
+            );
+        }
+        if posted == 0 {
+            return t!(
+                th: "`!work now`: ไม่มีงานที่ยังไม่ Done",
+                en: "`!work now`: nothing assigned to you is still open"
+            )
+            .into();
+        }
+        t!(
+            th: format!("`!work now`: ส่งการ์ดขออนุมัติ {posted} ใบ (ต่อ parent) — กด ✅ เพื่อเริ่ม"),
+            en: format!("`!work now`: posted {posted} approval card(s) (one per parent) — press ✅ to start")
+        )
+    }
+
+    /// The parent title the ✏️ modal prefills: the cached one, else AzDO's.
+    async fn approval_title(&self, row: &Approval) -> String {
+        let cached = self
+            .approval_titles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&row.id)
+            .cloned();
+        if let Some(title) = cached {
+            return title;
+        }
+        match self.azdo.fetch_by_ids(&[row.parent_id]).await {
+            Ok(items) => items
+                .into_iter()
+                .next()
+                .map(|p| p.title)
+                .unwrap_or_default(), // silent-ok: a missing parent prefills an empty title
+            Err(e) => {
+                tracing::warn!(approval = row.id, parent = row.parent_id, error = %e, next = "empty prefill", "work: approval title unreadable");
+                String::new()
+            }
+        }
+    }
+
+    /// ✅ / ✏️ / ❌ on an approval card and the ✏️ modal submit (`saengharness:work:<verb>:<id>`).
+    pub async fn click(self: &Arc<Self>, mut click: Click) {
+        let Some((verb, id)) = approval::parse_custom_id(&click.custom_id) else {
+            tracing::warn!(custom_id = %click.custom_id, reason = "bad id", "work: approval clicked");
+            if let Err(e) = self.queue.out().defer_update(&click.interaction).await {
+                tracing::warn!(error = %e, "work: click ack failed");
+            }
+            return;
+        };
+        let Some(row) = self.store.approval(id) else {
+            tracing::info!(approval = id, verb = ?verb, outcome = "missing", "work: approval clicked");
+            if let Err(e) = self.queue.out().defer_update(&click.interaction).await {
+                tracing::warn!(error = %e, "work: click ack failed");
+            }
+            return;
+        };
+        let won = row.status == approval::OPEN
+            && match verb {
+                Verb::Approve => self
+                    .store
+                    .approval_cas(id, approval::OPEN, approval::APPROVED),
+                Verb::Reject => self
+                    .store
+                    .approval_cas(id, approval::OPEN, approval::REJECTED),
+                Verb::Edit | Verb::Submit => true,
+            };
+        tracing::info!(approval = id, verb = ?verb, outcome = if won { "won" } else { "already" }, "work: approval clicked");
+        if !won {
+            // Superseded, answered, or a lost race: show what the row says now.
+            let now = self.store.approval(id).unwrap_or(row);
+            let mut edit = approval::repaint(&now.status, &now);
+            if let Some(text) = edit.content.as_mut() {
+                text.push_str(
+                    t!(th: "\nℹ️ ตอบการ์ดนี้ไปแล้ว", en: "\nℹ️ This card was already answered"),
+                );
+            }
+            self.queue.respond_edit(&mut click.interaction, edit).await;
+            return;
+        }
+        match verb {
+            Verb::Edit => {
+                let title = self.approval_title(&row).await;
+                // The modal answers the interaction itself: no defer first.
+                if let Err(e) = self
+                    .queue
+                    .out()
+                    .modal(&click.interaction, &approval::modal(&row, &title))
+                    .await
+                {
+                    tracing::warn!(approval = id, error = %e, "work: approval modal not opened");
+                }
+            }
+            Verb::Submit => {
+                // D3 (W1 review): ack first; the title compare below may read AzDO (cache miss
+                // after a restart) and Discord drops an interaction left 3 s unanswered.
+                match self.queue.out().defer_update(&click.interaction).await {
+                    Ok(()) => click.interaction.acknowledged = true,
+                    Err(e) => {
+                        tracing::warn!(approval = id, error = %e, next = "editing anyway", "work: click ack failed")
+                    }
+                }
+                let field = |n: usize| {
+                    click
+                        .values
+                        .get(n)
+                        .map(|v| v.trim().to_owned())
+                        .filter(|v| !v.is_empty())
+                };
+                let parent_title = self.approval_title(&row).await;
+                let title = field(0).filter(|t| *t != parent_title.trim());
+                let instructions = field(1);
+                if let Err(e) =
+                    self.store
+                        .set_approval_edit(id, title.as_deref(), instructions.as_deref())
+                {
+                    tracing::error!(approval = id, error = %e, next = "card left as it was", "work: approval row write failed");
+                }
+                let stored = self.store.approval(id).unwrap_or(row);
+                tracing::info!(
+                    approval = id,
+                    title_changed = stored.title.is_some(),
+                    instructions_chars = stored
+                        .instructions
+                        .as_deref()
+                        .map_or(0, |t| t.chars().count()),
+                    "work: approval edited"
+                );
+                let edit = approval::repaint(approval::OPEN, &stored);
+                self.queue.respond_edit(&mut click.interaction, edit).await;
+            }
+            Verb::Reject => {
+                let edit = approval::repaint(approval::REJECTED, &row);
+                self.queue.respond_edit(&mut click.interaction, edit).await;
+            }
+            Verb::Approve => {
+                let edit = approval::repaint(approval::APPROVED, &row);
+                self.queue.respond_edit(&mut click.interaction, edit).await;
+                let me = self.clone();
+                self.spawn(async move { me.run_approval(row).await });
+            }
+        }
+    }
+
+    /// Repaints the posted approval card as `status`; a card never posted is left alone.
+    async fn repaint_card(&self, row: &Approval, status: &str) {
+        let card = row.channel_id.zip(row.message_id).and_then(|(c, m)| {
+            Some(MessageRef {
+                channel: Id::new_checked(c)?,
+                message: Id::new_checked(m)?,
+            })
+        });
+        if let Some(card) = card
+            && let Err(e) = self
+                .queue
+                .out()
+                .edit(card, &approval::repaint(status, row))
+                .await
+        {
+            tracing::warn!(approval = row.id, status, error = %e, "work: approval card not repainted");
+        }
+    }
+
+    /// ✅ (G4): waits for the poll lock, re-reads the parent and its children, restarts the rows
+    /// of the children that are not Done in the group and runs them as one group run.
+    async fn run_approval(&self, row: Approval) {
+        let _guard = self.poll_lock.lock().await;
+        let mut ids = vec![row.parent_id];
+        ids.extend(row.child_ids.iter().copied());
+        let read = match self.azdo.fetch_by_ids(&ids).await {
+            Ok(items) => items
+                .iter()
+                .find(|i| i.id == row.parent_id)
+                .cloned()
+                .map(|p| (p, items))
+                .ok_or_else(|| format!("WI #{} not returned", row.parent_id)),
+            Err(e) => Err(e.to_string()),
+        };
+        let (parent, items) = match read {
+            Ok(v) => v,
+            Err(e) => {
+                // D2 (W1 review): the card goes back to `open` so the owner can press ✅ again.
+                let reopened = self
+                    .store
+                    .approval_cas(row.id, approval::APPROVED, approval::OPEN);
+                tracing::error!(approval = row.id, parent = row.parent_id, error = %e, reopened, next = "nothing started; the card is open again for another ✅", "work: group start failed");
+                if reopened {
+                    let now = self.store.approval(row.id).unwrap_or(row.clone());
+                    self.repaint_card(&now, approval::OPEN).await;
+                }
+                if let Some(main) = self.main {
+                    self.say(main, &t!(
+                        th: format!("❌ WI #{}: อ่าน Azure DevOps ไม่สำเร็จ — ยังไม่เริ่ม กด ✅ ใหม่ได้: {e}", row.parent_id),
+                        en: format!("❌ WI #{}: could not read Azure DevOps — nothing started, press ✅ again: {e}", row.parent_id)
+                    )).await;
+                }
+                return;
+            }
+        };
+        let mut targets: Vec<WorkItem> = items
+            .into_iter()
+            .filter(|i| row.child_ids.contains(&i.id) && !state_closed(&self.cfg, i))
+            .collect();
+        targets.sort_by_key(|i| i.id);
+        if targets.is_empty() {
+            // Terminal: a later click repaints this text from the stored status.
+            let stored = self
+                .store
+                .approval_cas(row.id, approval::APPROVED, approval::EMPTY);
+            tracing::info!(
+                approval = row.id,
+                parent = row.parent_id,
+                reason = "every child is Done",
+                stored,
+                "work: group start"
+            );
+            return self.repaint_card(&row, approval::EMPTY).await;
+        }
+        // G4: step 1 workspace sync, then step 2 the row restarts.
+        let synced = self.sync_workspace(row.parent_id).await;
+        for item in &targets {
+            self.restart_row(item, row.parent_id);
+        }
+        let parent_comments = self.comments_of(parent.id).await;
+        let mut run: Vec<Target> = Vec::new();
+        for item in targets {
+            let comments = if item.id == parent.id {
+                parent_comments.clone()
+            } else {
+                self.comments_of(item.id).await
+            };
+            run.push(Target {
+                item,
+                comments,
+                attempts: 0,
+            });
+        }
+        let edit = GroupEdit {
+            approval: row.id,
+            title: row.title.clone(),
+            instructions: row.instructions.clone(),
+        };
+        self.run_group(&parent, &parent_comments, run, None, edit, Some(synced))
+            .await;
+    }
+
+    /// A later round of a group (Impediment fix, owner answer): reads the parent `group` (the
+    /// approval's parent id), its comments and the owner's stored edit, then runs `targets`.
+    async fn rerun_group(&self, group: i64, targets: Vec<Target>, answer: Option<String>) {
+        let ids: Vec<i64> = targets.iter().map(|t| t.item.id).collect();
+        let solo = targets.iter().find(|t| t.item.id == group).cloned();
+        let parent = match solo.as_ref() {
+            Some(t) => Some(t.item.clone()),
+            None => match self.azdo.fetch_by_ids(&[group]).await {
+                Ok(items) => items.into_iter().next(),
+                Err(e) => {
+                    tracing::error!(parent = group, targets = ?ids, error = %e, next = "rows left as they are; the next poll retries", "work: group start failed");
+                    return;
+                }
+            },
+        };
+        let Some(parent) = parent else {
+            tracing::error!(parent = group, targets = ?ids, reason = "parent not returned", next = "rows left as they are; the next poll retries", "work: group start failed");
+            return;
+        };
+        let parent_comments = match solo {
+            Some(t) => t.comments,
+            None => self.comments_of(group).await,
+        };
+        let edit = self
+            .store
+            .approved_for(group)
+            .map(|a| GroupEdit {
+                approval: a.id,
+                title: a.title,
+                instructions: a.instructions,
+            })
+            .unwrap_or_default(); // silent-ok: no approved row left (forgotten) = no owner edit
+        self.run_group(&parent, &parent_comments, targets, answer, edit, None)
+            .await;
+    }
+
+    /// `!work [status|now|on|off|sync|help]`.
+    pub async fn handle_command(self: &Arc<Self>, channel: Id<ChannelMarker>, arg: &str) {
+        let ch = channel.get();
+        let action = arg.split_whitespace().next().unwrap_or("").to_lowercase();
+        tracing::info!(channel = ch, action = %action, "work: command");
+        match action.as_str() {
+            "" | "status" => {
+                let text = self.status_text();
+                self.say(ch, &text).await;
+            }
+            "on" => {
+                self.set_poll(true);
+                self.say(
+                    ch,
+                    t!(th: "✅ เปิด poll Azure DevOps แล้ว", en: "✅ Azure DevOps polling turned on"),
+                )
+                .await;
+            }
+            "off" => {
+                self.set_poll(false);
+                self.say(
+                    ch,
+                    t!(
+                        th: "🚫 ปิด poll แล้ว — เปิดใหม่ด้วย `!work on`",
+                        en: "🚫 Polling turned off — turn it back on with `!work on`"
+                    ),
+                )
+                .await;
+            }
+            "now" => {
+                self.say(
+                    ch,
+                    t!(th: "🔄 poll Azure DevOps...", en: "🔄 Polling Azure DevOps..."),
+                )
+                .await;
+                let me = self.clone();
+                self.spawn(async move {
+                    let summary = me.post_approvals().await;
+                    me.say(ch, &summary).await;
+                });
+            }
+            "sync" => {
+                if let Some(key) = self.board.get().and_then(|(sync, _)| sync.missing()) {
+                    tracing::warn!(
+                        key,
+                        next = "no HTTP call",
+                        "work-board: sync not configured"
+                    );
+                    self.say(
+                        ch,
+                        &t!(
+                            th: format!("❌ sync ไม่สำเร็จ: ยังไม่ได้ตั้ง `{key}`"),
+                            en: format!("❌ sync failed: `{key}` is not set")
+                        ),
+                    )
+                    .await;
+                    return;
+                }
+                if self.board.get().is_some_and(|(sync, _)| sync.busy()) {
+                    self.say(
+                        ch,
+                        t!(th: "⏳ sync กำลังทำอยู่", en: "⏳ a sync is already running"),
+                    )
+                    .await;
+                    return;
+                }
+                self.say(
+                    ch,
+                    t!(th: "🔄 sync Azure Boards...", en: "🔄 Syncing Azure Boards..."),
+                )
+                .await;
+                let me = self.clone();
+                self.spawn(async move {
+                    let summary = me.sync_board().await;
+                    me.say(ch, &summary).await;
+                });
+            }
+            _ => {
+                self.say(ch, &help(&self.cfg)).await;
+            }
+        }
+    }
+}

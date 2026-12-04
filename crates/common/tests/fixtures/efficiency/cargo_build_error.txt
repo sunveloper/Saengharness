@@ -1,0 +1,29 @@
+   <ESC>[1m<ESC>[92mCompiling<ESC>[0m libc v0.2.150
+   <ESC>[1m<ESC>[92mCompiling<ESC>[0m serde v1.0.193
+   <ESC>[1m<ESC>[92mCompiling<ESC>[0m demo-core v0.3.0 (/work/demo/crates/core)
+   <ESC>[1m<ESC>[92mCompiling<ESC>[0m demo-cli v0.3.0 (/work/demo/crates/cli)
+<ESC>[1m<ESC>[91merror[E0308]<ESC>[0m<ESC>[1m: mismatched types<ESC>[0m
+  <ESC>[1m<ESC>[94m--> <ESC>[0mcrates/core/src/parse.rs:41:20
+   <ESC>[1m<ESC>[94m|<ESC>[0m
+<ESC>[1m<ESC>[94m41<ESC>[0m <ESC>[1m<ESC>[94m| <ESC>[0m    let count: usize = items.len() as i32;
+   <ESC>[1m<ESC>[94m|<ESC>[0m                ---   <ESC>[1m<ESC>[91m^^^^^^^^^^^^^^^^^^<ESC>[0m <ESC>[1m<ESC>[91mexpected `usize`, found `i32`<ESC>[0m
+   <ESC>[1m<ESC>[94m|<ESC>[0m                |
+   <ESC>[1m<ESC>[94m|<ESC>[0m                expected due to this
+
+<ESC>[1m<ESC>[91merror[E0599]<ESC>[0m<ESC>[1m: no method named `lenn` found for struct `Vec<String>` in the current scope<ESC>[0m
+  <ESC>[1m<ESC>[94m--> <ESC>[0mcrates/core/src/parse.rs:57:19
+   <ESC>[1m<ESC>[94m|<ESC>[0m
+<ESC>[1m<ESC>[94m57<ESC>[0m <ESC>[1m<ESC>[94m| <ESC>[0m    if names.lenn() > 3 {
+   <ESC>[1m<ESC>[94m|<ESC>[0m              <ESC>[1m<ESC>[91m^^^^<ESC>[0m <ESC>[1m<ESC>[91mhelp: there is a method `len` with a similar name<ESC>[0m
+
+<ESC>[1m<ESC>[93mwarning<ESC>[0m<ESC>[1m: unused variable: `verbose`<ESC>[0m
+  <ESC>[1m<ESC>[94m--> <ESC>[0mcrates/cli/src/main.rs:12:9
+   <ESC>[1m<ESC>[94m|<ESC>[0m
+<ESC>[1m<ESC>[94m12<ESC>[0m <ESC>[1m<ESC>[94m| <ESC>[0m    let verbose = false;
+   <ESC>[1m<ESC>[94m|<ESC>[0m         <ESC>[1m<ESC>[93m^^^^^^^<ESC>[0m <ESC>[1m<ESC>[93mhelp: if this is intentional, prefix it with an underscore: `_verbose`<ESC>[0m
+   <ESC>[1m<ESC>[94m|<ESC>[0m
+   <ESC>[1m<ESC>[94m= <ESC>[0m<ESC>[1mnote<ESC>[0m: `#[warn(unused_variables)]` on by default
+
+Some errors have detailed explanations: E0308, E0599.
+For more information about an error, try `rustc --explain E0308`.
+<ESC>[1m<ESC>[91merror<ESC>[0m<ESC>[1m:<ESC>[0m could not compile `demo-core` (lib) due to 2 previous errors

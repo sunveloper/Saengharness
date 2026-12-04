@@ -1,0 +1,415 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Runs the provided closure on a thread where blocking is acceptable."><title>spawn_blocking in tokio::task - Rust</title><script></script><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="/-/rustdoc.static/" data-current-crate="tokio" data-themes="" data-resource-suffix="-20261020-1.101.0-nightly-19833af72" data-rustdoc-version="1.101.0-nightly (19833af72 2026-10-20)" data-channel="nightly" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-9b351432.js" ><script></script><script></script><script></script><noscript></noscript>
+<script></script></head><body class="rustdoc-page">
+<div class="nav-container">
+    <div class="container">
+        <div class="pure-menu pure-menu-horizontal" role="navigation" aria-label="Main navigation">
+            <form action="/releases/search"
+                  method="GET"
+                  id="nav-search-form"
+                  class="landing-search-form-nav  ">
+                <a href="/" class="pure-menu-heading pure-menu-link docsrs-logo" aria-label="Docs.rs">
+                    <span title="Docs.rs"><span class="fa fa-solid fa-cubes " aria-hidden="true"></span></span>
+                    <span class="title">Docs.rs</span>
+                </a><ul class="pure-menu-list">
+    <script></script><li class="pure-menu-item pure-menu-has-children crate-dropdown">
+            <a href="#" class="pure-menu-link crate-name" title="An event-driven, non-blocking I/O platform for writing asynchronous I/O
+backed applications.
+">
+                <span class="fa fa-solid fa-cube " aria-hidden="true"></span>
+                <span class="title">tokio-1.54.1</span>
+            </a><div class="pure-menu-children package-details-menu">
+                <ul class="pure-menu-list menu-item-divided">
+                    <li class="pure-menu-heading" id="crate-title">
+                        tokio 1.54.1
+                        <span id="clipboard" class="svg-clipboard" title="Copy crate name and version information"></span>
+                    </li><li class="pure-menu-item">
+                        <a href="/tokio/1.54.1/tokio/task/fn.spawn_blocking.html" class="pure-menu-link description" id="permalink" data-fragment="retain" title="Get a link to this specific version"><span class="fa fa-solid fa-link " aria-hidden="true"></span> Permalink
+                        </a>
+                    </li><li class="pure-menu-item">
+                        <a href="/crate/tokio/latest" class="pure-menu-link description" title="See tokio in docs.rs">
+                            <span class="fa fa-solid fa-cube " aria-hidden="true"></span> Docs.rs crate page
+                        </a>
+                    </li><li class="pure-menu-item">
+                            <span class="pure-menu-link description license"><span class="fa fa-solid fa-scale-unbalanced-flip " aria-hidden="true"></span>
+                            <a href="https://spdx.org/licenses/MIT" class="pure-menu-sublink">MIT</a></span>
+                        </li><li class="pure-menu-item">
+                            <span class="pure-menu-link description" title="Built with rustc 1.101.0-nightly (19833af72 2026-10-20)">
+                                <span class="fa fa-solid fa-gears " aria-hidden="true"></span> 21 October 2026
+                            </span>
+                        </li></ul>
+                <div class="pure-g menu-item-divided">
+                    <div class="pure-u-1-2 right-border">
+                        <ul class="pure-menu-list">
+                            <li class="pure-menu-heading">Links</li>
+                            <li class="pure-menu-item">
+                                    <a href="https://tokio.rs" class="pure-menu-link">
+                                        <span class="fa fa-solid fa-house " aria-hidden="true"></span> Homepage
+                                    </a>
+                                </li><li class="pure-menu-item">
+                                    <a href="https://github.com/tokio-rs/tokio" class="pure-menu-link">
+                                        <span class="fa fa-solid fa-code-branch " aria-hidden="true"></span> Repository
+                                    </a>
+                                </li><li class="pure-menu-item">
+                                <a href="https://crates.io/crates/tokio" class="pure-menu-link" title="See tokio in crates.io">
+                                    <span class="fa fa-solid fa-cube " aria-hidden="true"></span> crates.io
+                                </a>
+                            </li>
+                            <li class="pure-menu-item">
+                                <a href="/crate/tokio/latest/source/" title="Browse source of tokio-1.54.1" class="pure-menu-link">
+                                    <span class="fa fa-solid fa-folder-open " aria-hidden="true"></span> Source
+                                </a>
+                            </li>
+                        </ul>
+                    </div><div class="pure-u-1-2">
+                        <ul class="pure-menu-list" id="topbar-owners">
+                            <li class="pure-menu-heading">Owners</li><li class="pure-menu-item">
+                                    <a href="https://crates.io/users/carllerche" class="pure-menu-link">
+                                        <span class="fa fa-solid fa-user " aria-hidden="true"></span> carllerche
+                                    </a>
+                                </li><li class="pure-menu-item">
+                                    <a href="https://crates.io/users/Darksonn" class="pure-menu-link">
+                                        <span class="fa fa-solid fa-user " aria-hidden="true"></span> Darksonn
+                                    </a>
+                                </li><li class="pure-menu-item">
+                                    <a href="https://crates.io/teams/github:tokio-rs:core" class="pure-menu-link">
+                                        <span class="fa fa-solid fa-user " aria-hidden="true"></span> github:tokio-rs:core
+                                    </a>
+                                </li></ul>
+                    </div>
+                </div>
+                <div class="pure-g menu-item-divided">
+                    <div class="pure-u-1-2 right-border">
+                        <ul class="pure-menu-list">
+                            <li class="pure-menu-heading">Dependencies</li>
+                            <li class="pure-menu-item">
+                                <div class="pure-menu pure-menu-scrollable sub-menu" tabindex="-1">
+                                    <ul class="pure-menu-list">
+                                        <li class="pure-menu-item"><a href="/bytes/^1.2.1/" class="pure-menu-link">
+                bytes ^1.2.1
+                    <i class="dependencies normal">normal</i>
+                        <i>optional</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/mio/^1.2.0/" class="pure-menu-link">
+                mio ^1.2.0
+                    <i class="dependencies normal">normal</i>
+                        <i>optional</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/parking_lot/^0.12.0/" class="pure-menu-link">
+                parking_lot ^0.12.0
+                    <i class="dependencies normal">normal</i>
+                        <i>optional</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/pin-project-lite/^0.2.11/" class="pure-menu-link">
+                pin-project-lite ^0.2.11
+                    <i class="dependencies normal">normal</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/tokio-macros/~2.7.0/" class="pure-menu-link">
+                tokio-macros ~2.7.0
+                    <i class="dependencies normal">normal</i>
+                        <i>optional</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/async-stream/^0.3/" class="pure-menu-link">
+                async-stream ^0.3
+                    <i class="dependencies dev">dev</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/futures/^0.3.0/" class="pure-menu-link">
+                futures ^0.3.0
+                    <i class="dependencies dev">dev</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/futures-concurrency/^7.6.3/" class="pure-menu-link">
+                futures-concurrency ^7.6.3
+                    <i class="dependencies dev">dev</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/futures-test/^0.3.31/" class="pure-menu-link">
+                futures-test ^0.3.31
+                    <i class="dependencies dev">dev</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/mockall/^0.13.0/" class="pure-menu-link">
+                mockall ^0.13.0
+                    <i class="dependencies dev">dev</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/tokio-stream/^0.1/" class="pure-menu-link">
+                tokio-stream ^0.1
+                    <i class="dependencies dev">dev</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/tokio-test/^0.4.0/" class="pure-menu-link">
+                tokio-test ^0.4.0
+                    <i class="dependencies dev">dev</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/wasm-bindgen-test/^0.3.0/" class="pure-menu-link">
+                wasm-bindgen-test ^0.3.0
+                    <i class="dependencies dev">dev</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/tracing-mock/=0.1.0-beta.1/" class="pure-menu-link">
+                tracing-mock =0.1.0-beta.1
+                    <i class="dependencies dev">dev</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/backtrace/^0.3.58/" class="pure-menu-link">
+                backtrace ^0.3.58
+                    <i class="dependencies normal">normal</i>
+                        <i>optional</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/io-uring/^0.7.11/" class="pure-menu-link">
+                io-uring ^0.7.11
+                    <i class="dependencies normal">normal</i>
+                        <i>optional</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/libc/^0.2.168/" class="pure-menu-link">
+                libc ^0.2.168
+                    <i class="dependencies normal">normal</i>
+                        <i>optional</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/mio/^1.2.0/" class="pure-menu-link">
+                mio ^1.2.0
+                    <i class="dependencies normal">normal</i>
+                        <i>optional</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/slab/^0.4.9/" class="pure-menu-link">
+                slab ^0.4.9
+                    <i class="dependencies normal">normal</i>
+                        <i>optional</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/backtrace/^0.3.58/" class="pure-menu-link">
+                backtrace ^0.3.58
+                    <i class="dependencies dev">dev</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/nix/^0.31.0/" class="pure-menu-link">
+                nix ^0.31.0
+                    <i class="dependencies dev">dev</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/tempfile/^3.1.0/" class="pure-menu-link">
+                tempfile ^3.1.0
+                    <i class="dependencies dev">dev</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/socket2/^0.6.3/" class="pure-menu-link">
+                socket2 ^0.6.3
+                    <i class="dependencies normal">normal</i>
+                        <i>optional</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/loom/^0.7/" class="pure-menu-link">
+                loom ^0.7
+                    <i class="dependencies dev">dev</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/rand/^0.9/" class="pure-menu-link">
+                rand ^0.9
+                    <i class="dependencies dev">dev</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/proptest/^1/" class="pure-menu-link">
+                proptest ^1
+                    <i class="dependencies dev">dev</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/socket2/^0.6.0/" class="pure-menu-link">
+                socket2 ^0.6.0
+                    <i class="dependencies dev">dev</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/mio-aio/^2/" class="pure-menu-link">
+                mio-aio ^2
+                    <i class="dependencies dev">dev</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/libc/^0.2.168/" class="pure-menu-link">
+                libc ^0.2.168
+                    <i class="dependencies normal">normal</i>
+                        <i>optional</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/tracing/^0.1.29/" class="pure-menu-link">
+                tracing ^0.1.29
+                    <i class="dependencies normal">normal</i>
+                        <i>optional</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/libc/^0.2.168/" class="pure-menu-link">
+                libc ^0.2.168
+                    <i class="dependencies normal">normal</i>
+                        <i>optional</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/signal-hook-registry/^1.1.1/" class="pure-menu-link">
+                signal-hook-registry ^1.1.1
+                    <i class="dependencies normal">normal</i>
+                        <i>optional</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/libc/^0.2.168/" class="pure-menu-link">
+                libc ^0.2.168
+                    <i class="dependencies dev">dev</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/windows-sys/^0.61/" class="pure-menu-link">
+                windows-sys ^0.61
+                    <i class="dependencies normal">normal</i>
+                        <i>optional</i>
+            </a>
+        </li><li class="pure-menu-item"><a href="/windows-sys/^0.61/" class="pure-menu-link">
+                windows-sys ^0.61
+                    <i class="dependencies dev">dev</i>
+            </a>
+        </li>
+                                    </ul>
+                                </div>
+                            </li>
+                        </ul>
+                    </div>
+                    <div class="pure-u-1-2">
+                        <ul class="pure-menu-list">
+                            <li class="pure-menu-heading">Versions</li>
+                            <li class="pure-menu-item">
+                                <div class="pure-menu pure-menu-scrollable sub-menu" id="releases-list" tabindex="-1" data-url="/crate/tokio/latest/menus/releases/tokio/task/fn.spawn_blocking.html">
+                                    <span class="rotate"><span class="fa fa-solid fa-spinner " aria-hidden="true"></span></span>
+                                </div>
+                            </li>
+                        </ul>
+                    </div>
+                </div>
+                    <div class="pure-g">
+                        <div class="pure-u-1">
+                            <ul class="pure-menu-list">
+                                <li>
+                                    <a href="/crate/tokio/latest" class="pure-menu-link">
+                                        <b>100%</b>
+                                        of the crate is documented
+                                    </a>
+                                </li>
+                            </ul>
+                        </div>
+                    </div></div>
+        </li><li class="pure-menu-item pure-menu-has-children">
+                <a href="#" class="pure-menu-link" aria-label="Platform">
+                    <span class="fa fa-solid fa-gears " aria-hidden="true"></span>
+                    <span class="title">Platform</span>
+                </a>
+                <ul class="pure-menu-children" id="platforms" data-url="/crate/tokio/latest/menus/platforms/tokio/task/fn.spawn_blocking.html"><li class="pure-menu-item">
+            <a href="/crate/tokio/latest/target-redirect/tokio/task/fn.spawn_blocking.html" class="pure-menu-link" data-fragment="retain" rel="nofollow">x86_64-unknown-linux-gnu</a>
+        </li></ul>
+            </li><li class="pure-menu-item">
+                <a href="/crate/tokio/latest/features" title="Browse available feature flags of tokio-1.54.1" class="pure-menu-link">
+                    <span class="fa fa-solid fa-flag " aria-hidden="true"></span>
+                    <span class="title">Feature flags</span>
+                </a>
+            </li>
+    <li id="crate-warnings" class="pure-menu-item hidden" data-url="/-/partial/crate-warnings/tokio/"></li>
+</ul><div class="spacer"></div>
+                <div id="abnormalities" class="hidden"></div>
+                <ul class="pure-menu-list">
+                    <li class="pure-menu-item pure-menu-has-children">
+                        <a href="#" class="pure-menu-link" aria-label="docs.rs">docs.rs</a>
+                        <ul class="pure-menu-children aligned-icons"><li class="pure-menu-item"><a class="pure-menu-link" href="/about"><span class="fa fa-solid fa-circle-info " aria-hidden="true"></span> About docs.rs</a></li><li class="pure-menu-item"><a class="pure-menu-link" href="/about/badges"><span class="fa fa-brands fa-fonticons " aria-hidden="true"></span> Badges</a></li><li class="pure-menu-item"><a class="pure-menu-link" href="/about/builds"><span class="fa fa-solid fa-gears " aria-hidden="true"></span> Builds</a></li><li class="pure-menu-item"><a class="pure-menu-link" href="/about/metadata"><span class="fa fa-solid fa-table " aria-hidden="true"></span> Metadata</a></li><li class="pure-menu-item"><a class="pure-menu-link" href="/about/redirections"><span class="fa fa-solid fa-road " aria-hidden="true"></span> Shorthand URLs</a></li><li class="pure-menu-item"><a class="pure-menu-link" href="/about/download"><span class="fa fa-solid fa-download " aria-hidden="true"></span> Download</a></li><li class="pure-menu-item"><a class="pure-menu-link" href="/about/rustdoc-json"><span class="fa fa-solid fa-file-code " aria-hidden="true"></span> Rustdoc JSON</a></li><li class="pure-menu-item"><a class="pure-menu-link" href="/releases/queue"><span class="fa fa-solid fa-gears " aria-hidden="true"></span> Build queue</a></li><li class="pure-menu-item"><a class="pure-menu-link" href="https://foundation.rust-lang.org/policies/privacy-policy/#docs.rs" target="_blank"><span class="fa fa-solid fa-shield-halved " aria-hidden="true"></span> Privacy policy</a></li>
+                        </ul>
+                    </li>
+                </ul>
+                <ul class="pure-menu-list"><li class="pure-menu-item pure-menu-has-children">
+                        <a href="#" class="pure-menu-link" aria-label="Rust">Rust</a>
+                        <ul class="pure-menu-children">
+                            <li class="pure-menu-item"><a class="pure-menu-link" href="https://www.rust-lang.org/" target="_blank">Rust website</a></li>
+                            <li class="pure-menu-item"><a class="pure-menu-link" href="https://doc.rust-lang.org/book/" target="_blank">The Book</a></li>
+                            <li class="pure-menu-item"><a class="pure-menu-link" href="https://doc.rust-lang.org/std/" target="_blank">Standard Library API Reference</a></li>
+                            <li class="pure-menu-item"><a class="pure-menu-link" href="https://doc.rust-lang.org/rust-by-example/" target="_blank">Rust by Example</a></li>
+                            <li class="pure-menu-item"><a class="pure-menu-link" href="https://doc.rust-lang.org/cargo/guide/" target="_blank">The Cargo Guide</a></li>
+                            <li class="pure-menu-item"><a class="pure-menu-link" href="https://doc.rust-lang.org/nightly/clippy" target="_blank">Clippy Documentation</a></li>
+                        </ul>
+                    </li>
+                </ul>
+                <div id="search-input-nav">
+                    <label for="nav-search">
+                        <span class="fa fa-solid fa-magnifying-glass " aria-hidden="true"></span>
+                    </label>
+                    <input id="nav-search" name="query" type="text" aria-label="Find crate by search query" tabindex="-1"
+                        placeholder="Find crate"
+                        >
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+<div id="alerts" class="hidden"></div><div class="rustdoc fn container-rustdoc" id="rustdoc_body_wrapper" tabindex="-1"><script></script>
+<script></script>
+<iframe src="/-/storage-change-detection.html" width="0" height="0" style="display: none"></iframe><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">spawn_blocking</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../tokio/index.html">tokio</a><span class="version">1.54.1</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">spawn_<wbr>blocking</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#when-to-use-spawn_blocking-vs-dedicated-threads" title="When to use `spawn_blocking` vs dedicated threads">When to use <code>spawn_blocking</code> vs dedicated threads</a></li><li><a href="#related-apis-and-patterns-for-bridging-asynchronous-and-blocking-code" title="Related APIs and patterns for bridging asynchronous and blocking code">Related APIs and patterns for bridging asynchronous and blocking code</a></li><li><a href="#examples" title="Examples">Examples</a></li></ul></section><div id="rustdoc-modnav"><h2><a href="index.html">In tokio::<wbr>task</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../index.html">tokio</a>::<wbr><a href="index.html">task</a></div><h1>Function <span class="fn">spawn_<wbr>blocking</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../src/tokio/task/blocking.rs.html#220-226">Source</a> </span></div><pre class="rust item-decl"><code>pub fn spawn_blocking&lt;F, R&gt;(f: F) -&gt; <a class="struct" href="struct.JoinHandle.html" title="struct tokio::task::JoinHandle">JoinHandle</a>&lt;R&gt; <a href="#" class="tooltip" data-notable-ty="JoinHandle&lt;R&gt;">ⓘ</a><div class="where">where
+    F: <a class="trait" href="https://doc.rust-lang.org/nightly/core/ops/function/trait.FnOnce.html" title="trait core::ops::function::FnOnce">FnOnce</a>() -&gt; R + <a class="trait" href="https://doc.rust-lang.org/nightly/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + 'static,
+    R: <a class="trait" href="https://doc.rust-lang.org/nightly/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + 'static,</div></code></pre><span class="item-info"><div class="stab portability">Available on <strong>crate feature <code>rt</code></strong> only.</div></span><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Runs the provided closure on a thread where blocking is acceptable.</p>
+<p>In general, issuing a blocking call or performing a lot of compute in a
+future without yielding is problematic, as it may prevent the executor from
+driving other futures forward. This function runs the provided closure on a
+thread dedicated to blocking operations. See the <a href="../index.html#cpu-bound-tasks-and-blocking-code">CPU-bound tasks and
+blocking code</a> section for more information.</p>
+<p>Tokio will spawn more blocking threads when they are requested through this
+function until the upper limit configured on the <a href="../runtime/struct.Builder.html" title="struct tokio::runtime::Builder"><code>Builder</code></a> is reached.
+After reaching the upper limit, the tasks are put in a queue.
+The thread limit is very large by default, because <code>spawn_blocking</code> is often
+used for various kinds of IO operations that cannot be performed
+asynchronously.  When you run CPU-bound code using <code>spawn_blocking</code>, you
+should keep this large upper limit in mind. When running many CPU-bound
+computations, a semaphore or some other synchronization primitive should be
+used to limit the number of computations executed in parallel. Specialized
+CPU-bound executors, such as <a href="https://docs.rs/rayon">rayon</a>, may also be a good fit.</p>
+<p>This function is intended for non-async operations that eventually finish on
+their own. If you want to spawn an ordinary thread, you should use
+<a href="https://doc.rust-lang.org/nightly/std/thread/functions/fn.spawn.html" title="fn std::thread::functions::spawn"><code>thread::spawn</code></a> instead.</p>
+<p>Be aware that tasks spawned using <code>spawn_blocking</code> cannot be aborted
+because they are not async. If you call <a href="struct.JoinHandle.html#method.abort" title="method tokio::task::JoinHandle::abort"><code>abort</code></a> on a <code>spawn_blocking</code>
+task, then this <em>will not have any effect</em>, and the task will continue
+running normally. The exception is if the task has not started running
+yet; in that case, calling <code>abort</code> may prevent the task from starting.</p>
+<p>When you shut down the executor, it will attempt to <code>abort</code> all tasks
+including <code>spawn_blocking</code> tasks. However, <code>spawn_blocking</code> tasks
+cannot be aborted once they start running, which means that runtime
+shutdown will wait indefinitely for all started <code>spawn_blocking</code> to
+finish running. You can use <a href="../runtime/struct.Runtime.html#method.shutdown_timeout" title="method tokio::runtime::Runtime::shutdown_timeout"><code>shutdown_timeout</code></a> to stop waiting for
+them after a certain timeout. Be aware that this will still not cancel
+the tasks — they are simply allowed to keep running after the method
+returns. It is possible for a blocking task to be cancelled if it has
+not yet started running, but this is not guaranteed.</p>
+<h2 id="when-to-use-spawn_blocking-vs-dedicated-threads"><a class="doc-anchor" href="#when-to-use-spawn_blocking-vs-dedicated-threads">§</a>When to use <code>spawn_blocking</code> vs dedicated threads</h2>
+<p><code>spawn_blocking</code> is intended for <em>bounded</em> blocking work that eventually finishes.
+Each call occupies a thread from the runtime’s blocking thread pool for the duration
+of the task. Long-lived tasks therefore reduce the pool’s effective capacity, which
+can delay other blocking operations once the pool is saturated and work is queued.</p>
+<p>For workloads that run indefinitely or for extended periods (for example,
+background workers or persistent processing loops), prefer a dedicated thread created with
+<a href="https://doc.rust-lang.org/nightly/std/thread/functions/fn.spawn.html" title="fn std::thread::functions::spawn"><code>thread::spawn</code></a>.</p>
+<p>As a rule of thumb:</p>
+<ul>
+<li>Use <code>spawn_blocking</code> for short-lived blocking operations</li>
+<li>Use dedicated threads for long-lived or persistent blocking workloads</li>
+</ul>
+<p>Note that if you are using the single threaded runtime, this function will
+still spawn additional threads for blocking operations. The current-thread
+scheduler’s single thread is only used for asynchronous code.</p>
+<h2 id="related-apis-and-patterns-for-bridging-asynchronous-and-blocking-code"><a class="doc-anchor" href="#related-apis-and-patterns-for-bridging-asynchronous-and-blocking-code">§</a>Related APIs and patterns for bridging asynchronous and blocking code</h2>
+<p>In simple cases, it is sufficient to have the closure accept input
+parameters at creation time and return a single value (or struct/tuple, etc.).</p>
+<p>For more complex situations in which it is desirable to stream data to or from
+the synchronous context, the <a href="../sync/mpsc/index.html" title="mod tokio::sync::mpsc"><code>mpsc channel</code></a> has <code>blocking_send</code> and
+<code>blocking_recv</code> methods for use in non-async code such as the thread created
+by <code>spawn_blocking</code>.</p>
+<p>Another option is <a href="https://docs.rs/tokio-util/latest/tokio_util/io/struct.SyncIoBridge.html"><code>SyncIoBridge</code></a> for cases where the synchronous context
+is operating on byte streams.  For example, you might use an asynchronous
+HTTP client such as <a href="https://docs.rs/hyper">hyper</a> to fetch data, but perform complex parsing
+of the payload body using a library written for synchronous I/O.</p>
+<p>Finally, see also <a href="https://tokio.rs/tokio/topics/bridging">Bridging with sync code</a> for discussions
+around the opposite case of using Tokio as part of a larger synchronous
+codebase.</p>
+<h2 id="examples"><a class="doc-anchor" href="#examples">§</a>Examples</h2>
+<p>Pass an input value and receive result of computation:</p>
+<div class="example-wrap"><pre class="rust rust-example-rendered"><code><span class="kw">use </span>tokio::task;
+<span class="comment">// Initial input
+</span><span class="kw">let </span><span class="kw-2">mut </span>v = <span class="string">"Hello, "</span>.to_string();
+<span class="kw">let </span>res = task::spawn_blocking(<span class="kw">move </span>|| {
+    <span class="comment">// Stand-in for compute-heavy work or using synchronous APIs
+    </span>v.push_str(<span class="string">"world"</span>);
+    <span class="comment">// Pass ownership of the value back to the asynchronous context
+    </span>v
+}).<span class="kw">await</span><span class="question-mark">?</span>;
+<span class="comment">// `res` is the value returned from the thread
+</span><span class="macro">assert_eq!</span>(res.as_str(), <span class="string">"Hello, world"</span>);</code></pre></div>
+<p>Use a channel:</p>
+<div class="example-wrap"><pre class="rust rust-example-rendered"><code><span class="kw">use </span>tokio::task;
+<span class="kw">use </span>tokio::sync::mpsc;
+<span class="kw">let </span>(tx, <span class="kw-2">mut </span>rx) = mpsc::channel(<span class="number">2</span>);
+<span class="kw">let </span>start = <span class="number">5</span>;
+<span class="kw">let </span>worker = task::spawn_blocking(<span class="kw">move </span>|| {
+    <span class="kw">for </span>x <span class="kw">in </span><span class="number">0</span>..<span class="number">10 </span>{
+        <span class="comment">// Stand in for complex computation
+        </span>tx.blocking_send(start + x).unwrap();
+    }
+});
+<span class="kw">let </span><span class="kw-2">mut </span>acc = <span class="number">0</span>;
+<span class="kw">while let </span><span class="prelude-val">Some</span>(v) = rx.recv().<span class="kw">await </span>{
+    acc += v;
+}
+<span class="macro">assert_eq!</span>(acc, <span class="number">95</span>);
+worker.<span class="kw">await</span>.unwrap();</code></pre></div></div></details><script></script></section></div></main></div></body></html>

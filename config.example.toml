@@ -1,0 +1,923 @@
+AGY_COMMAND = ""
+AGY_MODEL = ""
+AGY_SUBAGENT_TIMEOUT_S = 180
+AGY_TIMEOUT_MS = 3600000
+AUTO_FOLLOWUP = false
+CLEAR_MAIN_CHANNEL_ON_START = true
+DISCORD_BOT_TOKEN = ""
+DISCORD_CHANNEL_ID = ""
+DISCORD_EDIT_HTTP_TIMEOUT_S = 30.0
+DISCORD_EDIT_QUEUE_GLOBAL_INTERVAL_S = 0.25
+DISCORD_EDIT_QUEUE_INTERVAL_S = 1.0
+DISCORD_OWNER_ID = ""
+# Default for main and sub-agent progress cards.
+LIVE_CLI_PROGRESS = true
+LIVE_CLI_PROGRESS_INTERVAL_S = 5.0
+LIVE_PROGRESS_AUTO_OFF_AFTER_S = 300.0
+LIVE_PROGRESS_OFFER_AFTER_S = 300.0
+REPLY_LANGUAGE = ""
+SHOW_TOOL_CONSOLES = false
+STREAM_NARRATION = false
+SUB_AGENT_DONE_NOTICE = false
+SUB_AGENT_ERROR_MAX_CHARS = 400
+THREAD_IDLE_DELETE_DAYS = 3
+UI_LANG = "en"
+
+[claude]
+auto_warmup = true
+auto_warmup_days = "mon-fri"
+auto_warmup_end = "18:00"
+auto_warmup_interval_min = 5
+auto_warmup_start = "06:00"
+auto_warmup_tz_offset = "7"
+autocompact = 160000
+cache_ttl_min = 0.0
+cold_verbatim_turns = 10
+command = ""
+config_dirs = []
+effort = "medium"
+flags = "--dangerously-skip-permissions"
+handoff_max_chars = 16000
+main_check_interval_s = 300
+main_guard = false
+main_session_max_pct = 100
+main_weekly_max_pct = 90
+model = "opus"
+prune_stale_days = 7
+rollover_push_tokens = 120000
+rollover_tokens = 150000
+rollover_turns = 100
+seed_max_chars = 32000
+
+[saengharness]
+api_secret = ""
+autostart = true
+backend = ""
+carryover = true
+carryover_max_chars = 4000
+# ChatGPT (Subscription), owner 2026-11-19 (docs/chatgpt.md): serve /chatgpt/v1/* on the memory-API
+# socket, spending the Codex CLI's ChatGPT login in ~/.codex/auth.json (env CODEX_HOME overrides).
+# false = off.
+chatgpt_api = true
+# The Codex CLI version the route claims (`version` + `User-Agent` headers); raise it when upstream
+# asks for a newer CLI.
+chatgpt_client_version = "0.170.0"
+claude_api = true
+claude_code_api = true
+codegraph = true
+codegraph_max_chars = 2000
+codegraph_max_files = 3000
+codegraph_timeout_s = 20
+consolidate_interval_s = 21600
+consolidate_min_age_days = 7
+consolidate_steps = "merge,prune,strengthen"
+ctx = true
+ctx_intent_bytes = 5000
+data_dir = ""
+decay_halflife_days = 30
+error_webhook_url = ""
+eval_artifact_cap = 200000
+eval_artifact_total_cap = 400000
+eval_calibration_min = 90
+eval_judge_timeout_s = 900.0
+eval_suite_dir = ""
+eval_target_timeout_s = 10800.0
+gate_remind_hours = 24
+global_rules_sync = true
+# Grok (Subscription), owner 2026-11-17 (docs/grok.md): serve /grok/v1/* on the memory-API socket,
+# spending the Grok CLI login in ~/.grok/auth.json (env GROK_HOME overrides). false = off.
+grok_api = true
+# The x-grok-client-version header the CLI proxy requires (without it: 426 "Your Grok CLI version
+# (none) is outdated"); raise it when the proxy asks for a newer CLI.
+grok_client_version = "1.0.88"
+guard_interval_s = 600
+guard_repo = ""
+idle_restart_min = 30
+inject_max_chars = 16000
+job_memory_max_chars = 4000
+lan_password = ""
+# Log file level for the app's own lines (owner 2026-11-06): "debug" = every debug detail,
+# "info" = default, "warn" = turns the INFO lines off, "error". Libraries stay at WARN.
+# Read at boot; tool subprocesses (hook, mcp, ctx) follow it. Unknown text = "info" + a WARN.
+log_level = "info"
+lounge_port = 0
+# OpenCode Go (Subscription), owner 2026-11-21 (docs/opencode-api.md): serve /opencode/v1/* (an
+# OpenAI-compatible front end for the gateway `[provider_opencode_go]`) on the memory-API socket,
+# so another app can spend the subscription through this bot. false = off.
+opencode_api = true
+# Goal loop (`!goal go`): turns it may chain on its own (0..=10000) and wall-clock hours it may
+# run (0..=168), 0 = unlimited (owner 2026-11-24); both are fixed on the goal when the loop starts (`!goal go --cap N --hours H`
+# overrides them for one run). goal_stall_turns: finished turns in a row that tick no item and
+# report no new progress before the loop stops (0..=50, 0 = never). goal_token_cap: billed
+# ledger tokens (input + output + cache writes, cache reads free) the loop's thread may spend
+# since `!goal go` before the loop stops (0..=1000000000, 0 = no cap; checked after each turn).
+goal_continuations = 0
+goal_max_hours = 0
+goal_stall_turns = 3
+goal_token_cap = 20000000
+# `!auto` chain caps (owner 2026-11-23, ROADMAP §5.1 decision 4): automatic turns one chain may
+# start (0..=10000) and wall-clock hours from its first auto turn (0..=168), 0 = unlimited
+# (owner 2026-11-24), the goal loop's defaults. The owner's next message in the thread (or `!auto on`) starts a new chain.
+auto_chip_max_hours = 0
+auto_chip_max_turns = 0
+memory_char_limit = 2200
+memory_enabled = true
+memory_nudge_interval = 10
+memory_user_char_limit = 1375
+memory_user_enabled = true
+memory_write_approval = false
+# A prompt that enumerates >= 2 items (`1.` `2.`, `A.` `B.`, `ก.` `ข.`, `ข้อ 1`) gets a per-turn
+# planning block (triage, easy and important first, parallel sub-agents per branch, main agent
+# merges; owner 2026-11-16, docs/multi-item.md). false = never.
+multi_item_plan = true
+ngram_n = 3
+# The OpenCode Go monthly allowance in USD behind the 5h/7d/1m bars (owner 2026-11-11): 5h = 20 %,
+# 7d = 50 %, 1m = 100 % of it. 0 = the ledger fallback draws no bars.
+opencode_allowance_usd = 20.0
+prune_strength_floor = 0.05
+ram_alert_action = "warn"
+ram_alert_mb = 600
+ram_restart_idle_min = 10
+reply_delete_button = false
+rule_check = true
+rule_check_trailer = ""
+session_limit_picker = true
+# Skill hint (docs/skill-hint.md): an owner turn that says use/find a skill (`use skill x`, the Thai
+# forms) gets an English [Skill hint] block naming matching local skills and the call that loads
+# one. Local library only. "off" = never.
+skill_hint = "on"
+stall_detect = "on"
+# Sync-docs guard (owner 2026-12-03, docs/sync-docs.md): the first git commit/merge/push of a
+# thread with a changed code file is refused once with the sync-docs prompt. "off" = never.
+# It re-arms after a code change AND sync_docs_min_turns turns (0..=10000) since the last sync.
+sync_docs_guard = "on"
+sync_docs_min_turns = 3
+sync_git_ssh_key = ""
+sync_interval_s = 1800
+sync_repo = ""
+thread_token_cap = 0
+usage_dashboard_channel_id = ""
+verify = false
+verify_command = ""
+verify_concurrency = 2
+verify_timeout_s = 600
+watch_long_max_hours = 336.0
+watch_max_hours = 24.0
+watch_repeat_answer_min = 5.0
+watch_repeat_think_min = 10.0
+watch_silent_min = 60.0
+watch_tool_min = 120.0
+
+[experience]
+max_bytes = 52428800
+max_entries = 20000
+
+[storage]
+eval_runs_keep_days = 14
+traces_keep_days = 14
+
+# Orchestrator on Anvil (docs/orchestrator.md). Strikes per thread before the owner is
+# asked (D6), the Notebook digest cap, and when the shell guard diffs the tree (D8:
+# "per_command" | "turn_end"). `enabled` = Anvil threads run the orchestrator role (`--agent
+# orchestrator`: plans, briefs role sub-agents, verifies; claude/agy threads stay
+# direct; docs/orchestrator.md#mode). On since O.M7d (merge_branch, add_repo, drift review at
+# handover); repair keeps an existing `enabled = false`.
+[orchestrator]
+enabled = true
+strikes_before_owner = 7
+# Clamped 7..=100 (a lower value reads as 7). A role child's guard refusals before it stops
+# (7..=100); quarantine, evasion and a repeated turn-end catch still stop it at once.
+child_strikes = 7
+# A refusal below the strike limit is soft: the model gets the refusal and goes on in the turn;
+# false = every refusal stops the turn (the rollback switch).
+soft_block = true
+# An owner message that runs the orchestrator role uses the harness unattended approval mode: no
+# in-turn approval card; an action without a grant is skipped and reported. It stops the wait
+# only and grants nothing; false = the approval cards as today (docs/designs/task-unattended-
+# approvals.md).
+bypass_approval_wait = true
+digest_chars = 2000
+# A role child's result reaches the orchestrator as a ~1.5K-char digest (full text kept in
+# agents/<name>/result-R<n>.md); false = whole text (the rollback switch).
+result_digest = true
+post_diff = "per_command"
+# Bring the task's integration branch into main after the drift review: "ask" (owner gate card),
+# "auto" (no question), "never" (the owner merges). Anything else reads "ask" (WARN once).
+merge_main = "ask"
+# Repos whose hook accepts commits only on main/master (docs/designs/main-only-repos.md): each entry
+# marks a repo by canonical root path (case-blind on Windows) or by a case-blind substring of
+# `git remote get-url origin`; the task then lands as one commit on main at merge_main, and add_repo
+# of such a checkout is refused (v1). Empty = every repo runs the branch flow as today.
+main_only_repos = []
+# Extra checkouts one task may register with add_repo (merge_main {repo} lands each; a non-solo
+# repo gets its branch pushed for a PR, never main). Below 1 or unreadable reads 3.
+extra_repos_max = 3
+# The orchestrator's own shell may commit, push work branches and merge/commit on main/master in
+# any repo; push of main/master only in a solo repo (origin on github.com/sunveloper, one
+# author). Always refused: force push of main, reset/rebase on main, branch -D main,
+# filter-branch/filter-repo, any deploy. Children are unchanged. false = today's guards.
+full_shell = true
+# Remove a merged, clean worktree and its branch on its own (a child at merge_branch, notebook
+# close and handover; the integration one at turn end when its task has no item); never forced.
+# false = keep every one and report it as `kept: cleanup off` (docs/designs/worktree-lifecycle.md).
+worktree_cleanup = true
+
+# The Anvil backend (owner 2026-11-05: was [harness]; boot renames an old [harness] table here).
+[anvil]
+default_profile = ""
+hosted_max_context_tokens = 100000
+key_link_port = 8767
+local_max_context_tokens = 100000
+local_rollover_tokens = 80000
+model = ""
+peak_confirm = true
+# 0 = 80% of the thread profile's context_tokens (owner 2026-11-03); < 0 = never.
+rollover_tokens = 0
+vision = true
+# Seconds the owner approval card waits for a click before the harness answers timeout (30..=3600).
+approval_timeout_s = 300
+# Ask-tier keys (csv): each call needs an owner card click; a key left out keeps today's behavior.
+# merge_main = "ask" (see [orchestrator]) uses the durable gate card with no timeout, never an
+# in-turn card: do not list tool:merge_main here.
+approval_tools = "bundle:browser,bundle:roblox"
+# Install Git for Windows headless with winget at boot when Git Bash is missing (Windows only;
+# never when SAENGHARNESS_GIT_BASH_PATH is set). One attempt per bot process.
+auto_install_git_bash = true
+
+[browser]
+# Hosts the browser sub-agent may visit (csv, subdomains included). "*" = every host; empty = deny all.
+allowed_domains = "*"
+# DevToolsActivePort override; blank = Chrome's default user-data dir.
+active_port = ""
+# Start Chrome ourselves when that port file is missing or nothing listens on it: a bot-owned
+# profile with `--remote-debugging-port=0` needs no remote-debugging Allow dialog.
+launch = false
+# Chrome/Chromium executable for `launch`; blank = the platform default locations.
+chrome_path = ""
+# Profile dir for the launched Chrome; blank = <data>/browser-profile.
+profile_dir = ""
+# CDP side uses the bot's own Chrome only (profile_dir, a visible window): never the owner's
+# Chrome, so no remote-debugging Allow dialog; it stays open between turns (one tab per agent
+# session), and a login made once in it stays. false = the owner's Chrome first, then `launch`.
+own_chrome = true
+# Transport: "auto" = Moli first when `headless_first`, else bsk when its daemon reports a
+# connected browser, else CDP (then `launch`); "bsk" = require bsk; "cdp" = never use bsk;
+# "moli" = always the headless Moli browser (no logins; falls back to "auto" when it cannot start;
+# `!browser --lite <task>` picks it for one task); "lightpanda" = the headless Lightpanda browser
+# (opt-in, no download/click_at, same fallback).
+transport = "auto"
+# With transport "auto": start every browser turn on headless Moli; the model calls
+# `switch {engine: "chrome"}` when a site needs the owner's login, shows a bot check or fails
+# headless (also the fallback when Moli cannot start). false = bsk/CDP first as before.
+headless_first = true
+# Moli executable; blank = moli on PATH, then %LOCALAPPDATA%/Moli/bin/moli.exe (`!browser install
+# moli` puts the pinned build there).
+moli_path = ""
+# CDP port Moli serves on (127.0.0.1; 9222 is Chrome's, 9339 Lightpanda's).
+moli_port = 9340
+# Lightpanda launcher (shell-style words; the tool appends `serve --host 127.0.0.1 --port <n>`).
+# Default runs the Linux binary in WSL2 (`~/.local/bin/lightpanda`, docs/browser.md#lightpanda).
+lightpanda_command = "wsl.exe -d Ubuntu-24.04 --cd ~ -e .local/bin/lightpanda"
+# CDP port Lightpanda serves on (127.0.0.1).
+lightpanda_port = 9339
+# bsk executable; blank = bsk on PATH, then ~/.local/bin/bsk(.exe).
+bsk_path = ""
+# Keep `bsk daemon start --foreground` running as a bot child (restarts with a backoff; an
+# approved `!browser install` restarts it on the new exe).
+bsk_daemon = false
+
+[kanban]
+enabled = true
+max_parallel = 1
+poll_s = 20
+start_delay_s = 180.0
+timeout_min = 120
+
+[llamacpp]
+base_url = ""
+
+[memory]
+llm_timeout_ms = 180000
+observer_max_output_tokens = 4096
+read_gate = false
+skip_tools = ["ListMcpResourcesTool", "SlashCommand", "Skill", "TodoWrite", "AskUserQuestion"]
+
+[craft]
+# The exe carries both tools (docs/craft.md#vendored-tools): the first boot extracts them to
+# <data>\vendor\craft-anything and rewrites this key to that copy's absolute path (a reinstall
+# keeps it); the PATH form below is what a manual setup without the installer uses, and it runs
+# from the extracted copy when craft-anything-cli is not on PATH. `--allow-run` (owner 2026-11-16):
+# tools that run code or touch a device go ahead without craft's consent card. Craft's builder
+# (rebuild_*, project_*, build_*) is hidden by the gateway: the thread's own model rebuilds.
+command = "craft-anything-cli mcp --deep --all-tools --allow-run"
+# Decrypt a game's own encrypted files with the aes_key a tool is given (owner 2026-11-17):
+# `true` appends `--decrypt` to the command above, so game_pak_list,
+# game_iostore_list and game_pak_extract really decrypt an Unreal pak's index and files. `false`
+# (default) never decrypts: the answer only says where the game keeps that key.
+decrypt = false
+provider = "craft"
+
+[roblox]
+# Roblox Studio MCP (owner 2026-11-07, docs/roblox.md): the `!tool on` bundle 🎮 Roblox Studio of an
+# Anvil thread. "" = the bundle gives no tool. `direct` = the server tools the model sees as tools
+# (`roblox__<name>`); the rest go through `roblox__find` / `roblox__schema` / `roblox__call`.
+command = 'cmd.exe /d /c "cd /d %LOCALAPPDATA%\Roblox && .\mcp.bat"'
+direct = ["list_roblox_studios", "get_studio_state", "execute_luau", "script_read", "script_search", "script_grep", "multi_edit", "inspect_instance", "search_game_tree", "screen_capture"]
+
+[rea]
+# The first boot extracts the embedded rea-agents to <data>\vendor\rea and rewrites this key to
+# "node '<rea.mjs>' mcp" (node from PATH); "" = no REA.
+command = ""
+
+[computer]
+# Computer use (owner 2026-11-10, docs/computer.md): a base tool of every Anvil thread (no
+# `!tool on`, no consent card) drives the desktop through cua-driver's stdio MCP server. The
+# first boot extracts the embedded cua-driver to <data>\vendor\cua-driver and rewrites this key
+# to the copy's path; "" = no computer tool.
+command = "cua-driver mcp"
+
+[rust_anything]
+# rust-anything (owner 2026-11-18, docs/rust-anything.md): a base tool of every Anvil thread for
+# porting code to Rust and proving the port behaves like the original (rust__find / rust__schema /
+# rust__call over its stdio MCP server). The exe carries it, the pinned upstream release zip (vendored_build::PINNED_RUST_ANYTHING); the
+# first boot extracts it to <data>\vendor\rust-anything and rewrites this key to that copy's
+# path. "" = no rust tool.
+command = "rust-anything mcp"
+
+[azdo]
+api_version = "7.1"
+# Owner 2026-11-20: before taking a card, one triage turn decides whether it says enough
+# to change code (READY / NOT_READY + what is missing). false = implement straight away.
+assess_details = true
+# Owner 2026-11-20: a turn that stops to ask a question is answered by another turn that
+# decides from the card itself and carries on (`!work` is full auto). false = park the card
+# as `waiting_answer` until the owner replies in its thread.
+auto_answer = true
+assignee = ""
+# The automatic loop takes only cards this account (e-mail) created. Empty = a card from anyone.
+auto_creator = ""
+auto_states = ["New"]
+autostart = true
+# The backend a card's turns run on (owner 2026-11-20): Anvil, provider
+# `OpenCode Go (Subscription)` ([provider_opencode_go]), model GLM-5.3-Flash
+# ([profile_opencode_glm53flash], which declares no `efforts`, so there is no effort pick).
+backend = "anvil:opencode_glm53flash"
+base_branch = "main"
+branch_date_format = "%Y%m%d"
+branch_default_type = "feature"
+branch_format = "{type}/{ticket}-{date}{seq}"
+branch_seq_scope = "type"
+branch_seq_width = 2
+branch_title_slug_max = 40
+branch_type_map = "Bug=fix;Issue=fix;Product Backlog Item=feature;User Story=feature;Feature=feature;Epic=feature;Task=feature"
+code_review_state = "Code Review"
+# ROADMAP3 M1: when the target repo's git hook rejects the bot's commit or push, one fix turn per
+# round quotes the hook's output to the model and the bot commits again (0 = fail at once, max 3).
+commit_fix_rounds = 1
+# ROADMAP3 M1: the commit subject. Tokens {cc_type} ({type} as a Conventional Commits type,
+# feature -> feat) {type} {ticket} {id} {title} (title cut at 72 chars). The pre-ROADMAP3 subject
+# was "WI #{id} {title}".
+commit_subject_format = "{cc_type}({ticket}): {title}"
+done_state = "Done"
+# Owner 2026-11-20: the project's own documents live in the wrapper repo, outside the repo the bot
+# edits. When set, every implementation turn reads them first and is told they are read-only.
+# Empty = the prompt carries no <project_docs> block.
+docs_path = ""
+http_timeout_s = 30.0
+impediment_states = ["Impediment"]
+impl_timeout_s = 3600.0
+in_progress_state = "In Progress"
+iteration_path = ""
+max_attempts = 3
+max_cards_per_poll = 2
+org_url = ""
+pat = ""
+poll_seconds = 300
+project = ""
+rank_timeout_s = 300.0
+repo_name = ""
+repo_path = ""
+# Per-card scope (docs/daily-work.md#settings): `key=path;key=path`. A card whose tags hold `key`
+# (whole tag, any case) or whose title holds `[key]` gets `path` as its "Only change files under"
+# scope; several matches list every path in map order; no match = `scope_path`. Empty = off.
+scope_map = "frontend=apps/web;backend=apps/api"
+scope_path = "apps/api"
+settle_max_seconds = 1800
+settle_seconds = 600
+# Owner 2026-11-20: post the exact prompt the bot sends into the thread before it runs a turn,
+# so the work chat reads like an owner turn with the bot in the sender's seat.
+show_prompt = true
+# `!work sync` (docs/work-board.md): whose Sprint Taskboard cards are mirrored to `/work`
+# (their direct parents come along). Empty = `assignee`; both empty = `!work sync` refuses.
+sync_assignee = ""
+# `!work sync`: "<Project>/<Team>" pairs to mirror. Empty = the one `project` + `team` below.
+sync_scopes = []
+# `/work`: the field summed per taskboard column and swimlane (read from the stored fields).
+sync_sum_field = "Microsoft.VSTS.Scheduling.RemainingWork"
+# ROADMAP3 M4: before a card's thread opens, every repo of the workspace (`docs_path` itself, its
+# depth-1 git dirs, `repo_path`) gets `git fetch --prune origin` and, when its tree is clean and the
+# branch has an upstream, `git pull --ff-only`; never reset/stash/checkout. The thread shows one
+# `🔄 sync:` line per card.
+sync_wrapper_repos = true
+team = ""
+ticket_regex = '\b(PBI-\d+(?:-\d+)+)\b'
+utc_offset_hours = 7.0
+work_days = "0,1,2,3,4"
+work_hours = "08:30-18:00"
+[efficiency]
+# Per-call and per-tool telemetry rows in bot.db (call_usage, tool_usage).
+ledger = true
+# Master switch; false = tool output reaches the model as before this subsystem.
+enabled = true
+# Strip ANSI codes, CR redraws, trailing spaces and blank runs from tool output.
+normalize = true
+# A run of 3+ identical output lines becomes the line plus `[xN identical lines]`.
+collapse_repeats = true
+# Per-command filters for exec output (git status/diff/log, cargo, pytest, npm/pnpm, docker build).
+command_filters = true
+# Tool output still above this many tokens is stashed and replaced by head/tail + error lines (0 = off).
+elide_tokens = 4000
+elide_head_lines = 40
+elide_tail_lines = 30
+elide_needle_lines = 40
+# Unchanged re-read of the same file content returns a stub (read_files fresh:true bypasses it).
+read_dedup = true
+# Identical consecutive tool calls: note at loop_warn, refuse at loop_stop (0 = off).
+loop_warn = 4
+loop_stop = 8
+
+[terminal]
+cols = 120
+default_cwd = ""
+enabled = true
+max_sessions = 3
+paste_chunk_chars = 512
+paste_chunk_delay_s = 0.03
+rows = 30
+shell = ""
+update_interval_s = 1.0
+view_lines = 28
+view_max_lines = 60
+
+[provider_deepseek]
+name = "DeepSeek"
+base_url = "https://api.deepseek.com"
+api_key = ""
+
+# tier = sub-agent ceiling rank (docs/config.md#providers-and-profiles): integer, higher = stronger,
+# compared only between profiles of one provider; absent = untiered (never offered below another).
+[profile_deepseek]
+tier = 1
+name = "DeepSeek-V4.1-Flash-1017"
+provider = "deepseek"
+model = "deepseek-flash"
+context_tokens = 1000000
+max_output_tokens = 384000
+
+[profile_deepseek_pro]
+tier = 2
+name = "DeepSeek-V4-Pro-0813"
+provider = "deepseek"
+model = "deepseek-v4-pro"
+context_tokens = 1000000
+max_output_tokens = 384000
+
+[provider_llamacpp]
+name = "llama.cpp"
+base_url = "http://127.0.0.1:8080/v1"
+api_key = ""
+
+[profile_llamacpp]
+provider = "llamacpp"
+model = "default"
+# context + output fit llama-server --ctx-size 131072 (owner 2026-11-03).
+context_tokens = 100000
+max_output_tokens = 31000
+
+[provider_zai]
+name = "Z.ai"
+base_url = "https://api.z.ai/api/paas/v4/"
+api_key = ""
+
+[profile_glm53]
+tier = 3
+name = "GLM-5.3"
+provider = "zai"
+model = "GLM-5.3"
+context_tokens = 1000000
+max_output_tokens = 128000
+
+[profile_glm53flash]
+tier = 1
+name = "GLM-5.3-Flash"
+provider = "zai"
+model = "GLM-5.3-Flash"
+context_tokens = 1000000
+max_output_tokens = 128000
+
+[profile_glm53flashx]
+tier = 2
+name = "GLM-5.3-FlashX"
+provider = "zai"
+model = "GLM-5.3-FlashX"
+context_tokens = 1000000
+max_output_tokens = 128000
+
+# OpenCode Go (Subscription), owner 2026-11-11 (docs/opencode-go.md): the OpenCode subscription's
+# Go gateway as an OpenAI-compatible provider. api_key = the OpenCode API key (dashboard 🔑 /
+# `!key opencode_go`). The gateway refuses a request without `x-opencode-session`, so an Anvil turn
+# on this host carries the OpenCode client identity headers (one canonical `ses_` id per thread,
+# minted by `bot::opencode_go`); every other provider sends none. Another model = a
+# `[profile_<name>]` with `provider = "opencode_go"`; an id the taxonomy does not name shows
+# verbatim.
+# name = the display name every renderer shows instead of the section key / the model id, so a
+# provider or model added here shows its own name with no code change; absent or blank = the
+# built-in taxonomy name, else the key / id. Every shipped pair below sets it.
+[provider_opencode_go]
+name = "OpenCode Go (Subscription)"
+base_url = "https://opencode.ai/zen/go/v1"
+api_key = ""
+
+[profile_opencode_go]
+tier = 1
+name = "DeepSeek V4.1 Flash"
+provider = "opencode_go"
+model = "deepseek-v4.1-flash"
+context_tokens = 1000000
+max_output_tokens = 384000
+
+# More Go models (owner 2026-11-14); priced by the [pricing_opencode_*] sections below.
+# Grok 4.7 / Kimi K3 / K3.1 Pro / GLM-5.3-Flash set no window: the harness default applies.
+# Claude Haiku 5.5 (owner 2026-11-21) takes context_tokens = 1000000 like the DeepSeek/GLM ones.
+[profile_opencode_grok47]
+tier = 3
+name = "Grok 4.7"
+provider = "opencode_go"
+model = "grok-4.7"
+
+[profile_opencode_dspro]
+tier = 3
+name = "DeepSeek V4 Pro"
+provider = "opencode_go"
+model = "deepseek-v4-pro"
+context_tokens = 1000000
+max_output_tokens = 384000
+
+[profile_opencode_kimik3]
+tier = 2
+name = "Kimi K3"
+provider = "opencode_go"
+model = "kimi-k3"
+
+[profile_opencode_kimik31pro]
+tier = 3
+name = "Kimi K3.1 Pro"
+provider = "opencode_go"
+model = "kimi-k3.1-pro"
+
+[profile_opencode_glm53flash]
+tier = 1
+# Direct mode on this profile (job baecadda: the model omits the agent brief); absent = true.
+orchestrator = false
+name = "GLM-5.3-Flash"
+provider = "opencode_go"
+model = "glm-5.3-flash"
+context_tokens = 1000000
+
+[profile_opencode_haiku55]
+tier = 2
+name = "Claude Haiku 5.5"
+provider = "opencode_go"
+model = "claude-haiku-5-5"
+context_tokens = 1000000
+
+# Grok (Subscription), owner 2026-11-17 (docs/grok.md): the bot's own grok-api behind /grok/v1
+# on the memory-API socket ([saengharness] grok_api); it forwards to the Grok CLI chat proxy with the
+# CLI's OAuth login (~/.grok/auth.json, refreshed and written back by the bot). api_key is ignored.
+# Same pinned-port rule as [provider_cc]. grok-4.5 has no xhigh: the route sends it as high.
+# Subscription: no [pricing_*] section (like cc).
+[provider_grok]
+name = "Grok (Subscription)"
+base_url = "http://127.0.0.1:8766/grok/v1"
+api_key = ""
+efforts = "low,medium,high,xhigh"
+
+[profile_grok]
+tier = 4
+name = "Grok 4.7"
+provider = "grok"
+model = "grok-4.7"
+effort = "medium"
+context_tokens = 256000
+
+[profile_grok47fast]
+tier = 3
+name = "Grok 4.7 Fast"
+provider = "grok"
+model = "grok-4.7-build-fast"
+effort = "medium"
+context_tokens = 256000
+
+[profile_grok46]
+tier = 2
+name = "Grok 4.6"
+provider = "grok"
+model = "grok-4.6"
+effort = "medium"
+context_tokens = 256000
+
+[profile_grok45]
+tier = 1
+name = "Grok 4.5"
+provider = "grok"
+model = "grok-4.5"
+effort = "medium"
+context_tokens = 256000
+
+# ChatGPT (Subscription), owner 2026-11-19 (docs/chatgpt.md): the bot's own chatgpt-api behind
+# /chatgpt/v1 on the memory-API socket ([saengharness] chatgpt_api); it translates to the Codex
+# Responses API with the Codex CLI's ChatGPT login (~/.codex/auth.json, refreshed and written back
+# by the bot). api_key is ignored. Same pinned-port rule as [provider_cc]. The Luna models have
+# no ultra: the route sends it as max. Subscription: no [pricing_*] section (like cc).
+# context_tokens = 256000 on every model (owner 2026-11-19 cap; upstream allows 272000/500000).
+[provider_chatgpt]
+name = "ChatGPT (Subscription)"
+base_url = "http://127.0.0.1:8766/chatgpt/v1"
+api_key = ""
+efforts = "low,medium,high,xhigh,max,ultra"
+
+[profile_chatgpt]
+tier = 10
+name = "GPT-6.2-Sol"
+provider = "chatgpt"
+model = "gpt-6.2-sol"
+effort = "medium"
+context_tokens = 256000
+
+[profile_chatgpt62astra]
+tier = 9
+name = "GPT-6.2-Astra"
+provider = "chatgpt"
+model = "gpt-6.2-astra"
+effort = "medium"
+context_tokens = 256000
+
+[profile_chatgpt61terra]
+tier = 8
+name = "GPT-6.1 Terra"
+provider = "chatgpt"
+model = "gpt-6.1-terra"
+effort = "medium"
+context_tokens = 256000
+
+[profile_chatgpt61sol]
+tier = 7
+name = "GPT-6.1-Sol"
+provider = "chatgpt"
+model = "gpt-6.1-sol"
+effort = "medium"
+context_tokens = 256000
+
+[profile_chatgpt6astra]
+tier = 6
+name = "GPT-6-Astra"
+provider = "chatgpt"
+model = "gpt-6-astra"
+effort = "medium"
+context_tokens = 256000
+
+[profile_chatgpt6sol]
+tier = 5
+name = "GPT-6-Sol"
+provider = "chatgpt"
+model = "gpt-6-sol"
+effort = "medium"
+context_tokens = 256000
+
+[profile_chatgpt6luna]
+tier = 4
+name = "GPT-6-Luna"
+provider = "chatgpt"
+model = "gpt-6-luna"
+effort = "medium"
+context_tokens = 256000
+
+[profile_chatgpt56sol]
+tier = 3
+name = "GPT-5.6-Sol"
+provider = "chatgpt"
+model = "gpt-5.6-sol"
+effort = "medium"
+context_tokens = 256000
+
+[profile_chatgpt56terra]
+tier = 2
+name = "GPT-5.6-Terra"
+provider = "chatgpt"
+model = "gpt-5.6-terra"
+effort = "medium"
+context_tokens = 256000
+
+[profile_chatgpt56luna]
+tier = 1
+name = "GPT-5.6-Luna"
+provider = "chatgpt"
+model = "gpt-5.6-luna"
+effort = "medium"
+context_tokens = 256000
+
+# The bot's own cc-api (docs/cc-api.md): [saengharness] claude_code_api = true serves it on the
+# memory-API port. api_key is ignored; the endpoint spends the main Claude account's OAuth token.
+# base_url must name a PINNED [saengharness] lounge_port (e.g. 8766): under lounge_port = 0 the OS picks a
+# free port every boot, so no profile can find the endpoint.
+[provider_cc]
+name = "Claude (Subscription)"
+base_url = "http://127.0.0.1:8766/v1"
+api_key = ""
+# Comma list of the levels the dashboard ⚡ select offers for this provider's profiles; a
+# provider without the key (deepseek, llamacpp, zai) shows no ⚡ select.
+efforts = "low,medium,high,xhigh,max"
+# last_profile = "cc"   # written by the dashboard 🧮 select; a 🤖 provider pick restores it
+
+# The bot's own claude-api (docs/claude-api.md): a plain Anthropic API key behind /claude_api/v1
+# on the memory-API socket; `[saengharness] claude_api` serves it. api_key = the Anthropic key
+# (dashboard 🔑 / `!key`); models and `efforts` mirror [provider_cc] (owner 2026-11-10, gate B).
+[provider_claude_api]
+name = "Claude (API Key)"
+base_url = "http://127.0.0.1:8766/claude_api/v1"
+api_key = ""
+efforts = "low,medium,high,xhigh,max"
+
+# The bot's own agy-api was retired 2026-12-02 (docs/agy-api.md): `/agy/v1/*` is no longer
+# served, so there is no `[provider_agy]` and no `[profile_agy*]` here. An older `config.toml`
+# that still holds `[provider_agy]` shows no Gemini in the provider select.
+
+[profile_cc]
+tier = 3
+name = "Opus 5.5"
+provider = "cc"
+model = "claude-opus-5-5"
+context_tokens = 256000
+max_output_tokens = 128000
+# effort = "high"   # one of [provider_cc] efforts; sent as reasoning_effort, cc-api maps it
+#                   # to output_config.effort; unset = API default (dashboard ⚡ select writes it;
+#                   # new threads only: a thread keeps the effort its first turn ran)
+
+[profile_cc_fable]
+tier = 4
+name = "Fable 5.2"
+provider = "cc"
+model = "claude-fable-5-1"
+context_tokens = 256000
+max_output_tokens = 128000
+
+[profile_cc_sonnet]
+tier = 2
+name = "Sonnet 5.5"
+provider = "cc"
+model = "claude-sonnet-5-5"
+context_tokens = 256000
+max_output_tokens = 128000
+
+[profile_cc_haiku]
+tier = 1
+name = "Haiku 5.5"
+provider = "cc"
+model = "claude-haiku-5-5"
+context_tokens = 256000
+max_output_tokens = 128000
+
+# The claude_api profiles mirror the cc ones (same models, same caps; the API-key endpoint).
+[profile_claude_api]
+tier = 3
+name = "Opus 5.5"
+provider = "claude_api"
+model = "claude-opus-5-5"
+context_tokens = 256000
+max_output_tokens = 128000
+# effort = "high"   # sent as reasoning_effort, claude-api maps it to output_config.effort
+
+[profile_claude_api_fable]
+tier = 4
+name = "Fable 5.2"
+provider = "claude_api"
+model = "claude-fable-5-1"
+context_tokens = 256000
+max_output_tokens = 128000
+
+[profile_claude_api_sonnet]
+tier = 2
+name = "Sonnet 5.5"
+provider = "claude_api"
+model = "claude-sonnet-5-5"
+context_tokens = 256000
+max_output_tokens = 128000
+
+[profile_claude_api_haiku]
+tier = 1
+name = "Haiku 5.5"
+provider = "claude_api"
+model = "claude-haiku-5-5"
+context_tokens = 256000
+max_output_tokens = 128000
+
+# [pricing_<name>]: model price in USD per 1M tokens, beats the embedded models.dev table
+# (docs/token-usage.md). model = id the backend reports; input/output required; cache_write
+# default input x 1.25, cache_read input x 0.1; 0 = free. provider (optional) = the price holds
+# only on that [provider_<name>] (one id, two hosts, two prices); absent = every provider.
+[pricing_llamacpp]
+model = "default"
+input = 0
+output = 0
+
+[pricing_glm53flash]
+model = "glm-5.3-flash"
+input = 0.15
+output = 0.5
+cache_write = 0
+cache_read = 0.03
+
+[pricing_glm53flashx]
+model = "glm-5.3-flashx"
+input = 0.37
+output = 1.25
+cache_write = 0
+cache_read = 0.075
+
+[pricing_deepseekflash]
+model = "deepseek-flash"
+input = 0.15
+output = 0.6
+cache_write = 0
+cache_read = 0.003
+
+[pricing_deepseekpro]
+model = "deepseek-v4-pro"
+input = 0.66
+output = 1.98
+cache_write = 0
+cache_read = 0.022
+
+[pricing_glm53]
+model = "glm-5.3"
+input = 1.4
+output = 4.4
+cache_write = 0
+cache_read = 0.26
+
+# OpenCode Go (owner 2026-11-14): Go's own rates; "no cache write" = cache_write 0.
+[pricing_opencode_dsflash]
+provider = "opencode_go"
+model = "deepseek-v4.1-flash"
+input = 0.3
+output = 1.2
+cache_write = 0
+cache_read = 0.006
+
+[pricing_opencode_dspro]
+provider = "opencode_go"
+model = "deepseek-v4-pro"
+input = 1.74
+output = 3.48
+cache_write = 0
+cache_read = 0.145
+
+[pricing_opencode_grok47]
+provider = "opencode_go"
+model = "grok-4.7"
+input = 2
+output = 6
+cache_write = 0
+cache_read = 0.5
+
+[pricing_opencode_kimik3]
+provider = "opencode_go"
+model = "kimi-k3"
+input = 3
+output = 15
+cache_write = 3
+cache_read = 0.3
+
+[pricing_opencode_kimik31pro]
+provider = "opencode_go"
+model = "kimi-k3.1-pro"
+input = 3
+output = 15
+cache_write = 3
+cache_read = 0.3
+
+[pricing_opencode_glm53flash]
+provider = "opencode_go"
+model = "glm-5.3-flash"
+input = 0.15
+output = 0.5
+cache_write = 0
+cache_read = 0.03
+
+[pricing_opencode_haiku55]
+provider = "opencode_go"
+model = "claude-haiku-5-5"
+input = 0.1
+output = 0.5
+cache_write = 0.125
+cache_read = 0.01
