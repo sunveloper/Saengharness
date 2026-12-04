@@ -429,7 +429,7 @@ pub fn review_cwd(
     if !read_only || crate::roles::Role::of(parent) != Some(crate::roles::Role::Orchestrator) {
         return Ok(None);
     }
-    let Some(owner) = super::notebook::review_brief(session_dir, brief) else {
+    let Some(owner) = super::notebook::review_brief(session_dir, parent_cwd, brief) else {
         return Ok(None);
     };
     let owner_s = owner.to_string_lossy().into_owned();

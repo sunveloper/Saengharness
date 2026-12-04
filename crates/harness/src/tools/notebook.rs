@@ -273,7 +273,11 @@ pub fn drift_brief(session_dir: &Path, brief: &mut crate::brief::Brief) {
 /// (the Notebook item's owner, else the coder with the highest-`seq` record for the item). Adds
 /// the `Run every command with cwd = ..` and `Diff to review: ..` context lines and returns that
 /// worktree. `None` = not a review brief, or no owner coder with a cwd: brief unchanged.
-pub fn review_brief(session_dir: &Path, brief: &mut crate::brief::Brief) -> Option<PathBuf> {
+pub fn review_brief(
+    session_dir: &Path,
+    parent_cwd: &Path,
+    brief: &mut crate::brief::Brief,
+) -> Option<PathBuf> {
     if brief.kind != "review" && brief.kind != "re_review" {
         return None;
     }
@@ -310,15 +314,48 @@ pub fn review_brief(session_dir: &Path, brief: &mut crate::brief::Brief) -> Opti
         );
         return None;
     };
-    brief
-        .context
-        .push(format!("Run every command with cwd = {cwd}"));
-    if !record.base.is_empty() {
-        brief
-            .context
-            .push(format!("Diff to review: `git diff {}..HEAD`", record.base));
+    // After a revision `record.base` is the previous report_head: the item's first base is the
+    // merge-base of the parent tree and the coder worktree. Main-only repos keep the seeded snapshot.
+    let merge_base = (!crate::shell_guard::main_only())
+        .then(|| merge_base(parent_cwd, Path::new(&cwd)))
+        .flatten();
+    let (base, source) = match merge_base {
+        Some(b) => (b, "merge_base"),
+        None => (record.base.clone(), "record"),
+    };
+    log(
+        Level::Info,
+        "notebook: review brief base",
+        json!({"op": "brief", "work_item": item, "base": base, "base_source": source, "cwd": cwd}),
+    );
+    let mut add = |line: String| {
+        if !brief.context.contains(&line) {
+            brief.context.push(line);
+        }
+    };
+    add(format!("Run every command with cwd = {cwd}"));
+    if !base.is_empty() {
+        add(format!("Diff to review: `git diff {base}..HEAD`"));
     }
     Some(PathBuf::from(cwd))
+}
+
+/// `git merge-base <parent HEAD> HEAD` run in the coder worktree `wt`; `None` on any failure.
+fn merge_base(parent_cwd: &Path, wt: &Path) -> Option<String> {
+    let git = |dir: &Path, args: &[&str]| match crate::shell_guard::git_out(dir, args) {
+        Ok(s) if !s.is_empty() => Some(s),
+        other => {
+            let error = other.err().unwrap_or_else(|| "empty output".into());
+            log(
+                Level::Warn,
+                "notebook: review merge-base failed",
+                json!({"op": "brief", "git": args, "dir": dir.display().to_string(), "error": error, "next": "base = the coder record's base"}),
+            );
+            None
+        }
+    };
+    let parent_head = git(parent_cwd, &["rev-parse", "HEAD"])?;
+    git(wt, &["merge-base", &parent_head, "HEAD"])
 }
 
 /// The EGM persona a drift review runs with (`assets/egm/agents/codebase_details.md`).

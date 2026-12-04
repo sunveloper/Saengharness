@@ -1529,7 +1529,9 @@ branch flow of [Merge and handover](#merge-and-handover) unchanged.
   `owner_agent`, else the coder record of that item with the highest `seq`; its `agent.json`
   `cwd`): `agents::review_cwd` -> `notebook::review_brief` sets the child's cwd when none is
   given and adds `Run every command with cwd = <wt>` and ``Diff to review: `git diff <base>..HEAD` ``
-  (`<base>` = the coder's `BriefRecord.base`) to the brief context. A `cwd` that is not that
+  (`<base>` = `git merge-base <parent HEAD> HEAD` run in the coder worktree, i.e. the item's first
+  base; fallback and main-only repos: the coder's `BriefRecord.base`; INFO `op=brief
+  base_source=merge_base|record`) to the brief context, skipping lines already present. A `cwd` that is not that
   worktree is refused naming the right path (WARN `op=brief reason=review_cwd_mismatch`). No owner
   coder with a cwd: brief unchanged, INFO `op=brief outcome=review_no_owner`. Drift briefs are separate
   (`notebook::drift_brief`).

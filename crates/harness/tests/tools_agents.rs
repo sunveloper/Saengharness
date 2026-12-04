@@ -2188,6 +2188,82 @@ fn review_brief_without_cwd_gets_the_coders_worktree_and_diff() {
 }
 
 #[test]
+fn review_brief_does_not_duplicate_context_lines() {
+    let tmp = tempfile::tempdir().unwrap();
+    let c = ctx(tmp.path());
+    let mut b = review_setup(&c, "/wt/w1");
+    for _ in 0..2 {
+        agents::review_cwd(
+            &c.session_dir,
+            &c.cwd,
+            "orchestrator",
+            true,
+            None,
+            Some(&mut b),
+        )
+        .unwrap();
+    }
+    assert_eq!(b.context.len(), 2, "{:?}", b.context);
+}
+
+#[test]
+fn review_brief_diff_base_is_the_merge_base_not_the_previous_report_head() {
+    let tmp = tempfile::tempdir().unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let o = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    let parent = tmp.path().join("repo");
+    std::fs::create_dir_all(&parent).unwrap();
+    git(&parent, &["init", "-q"]);
+    git(&parent, &["commit", "-q", "--allow-empty", "-m", "a"]);
+    let first = git(&parent, &["rev-parse", "HEAD"]);
+    let wt = tmp.path().join("wt");
+    git(
+        tmp.path(),
+        &[
+            "clone",
+            "-q",
+            parent.to_str().unwrap(),
+            wt.to_str().unwrap(),
+        ],
+    );
+    git(&wt, &["commit", "-q", "--allow-empty", "-m", "b"]);
+    let c = ctx(tmp.path());
+    // the record's base stands for a previous report_head after a revision
+    let mut b = review_setup(&c, wt.to_str().unwrap());
+    let rec_dir = agents::agents_dir(&c.session_dir).join("coder-1");
+    let mut rec = harness::brief::read_record(&rec_dir).unwrap();
+    rec.base = git(&wt, &["rev-parse", "HEAD"]);
+    harness::brief::write_record(&rec_dir, &rec);
+    agents::review_cwd(
+        &c.session_dir,
+        &parent,
+        "orchestrator",
+        true,
+        None,
+        Some(&mut b),
+    )
+    .unwrap();
+    assert!(
+        b.context
+            .contains(&format!("Diff to review: `git diff {first}..HEAD`")),
+        "{:?}",
+        b.context
+    );
+}
+
+#[test]
 fn review_brief_with_another_cwd_is_refused_naming_the_right_path() {
     let tmp = tempfile::tempdir().unwrap();
     let c = ctx(tmp.path());
