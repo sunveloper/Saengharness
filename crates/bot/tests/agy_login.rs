@@ -28,7 +28,7 @@ fn waits() -> Waits {
 }
 
 /// A fake CLI: prints the link, reads one line, exits 0 when it is `good-code`.
-fn fake(seen: Arc<Mutex<Vec<(Launch, String)>>>) -> Arc<Spawn> {
+fn fake_cli(seen: Arc<Mutex<Vec<(Launch, String)>>>) -> Arc<Spawn> {
     Arc::new(move |launch, _procs| {
         let (client_in, mut out) = std::io::pipe()?;
         let (agent_in, client_out) = std::io::pipe()?;
@@ -70,7 +70,7 @@ fn fake(seen: Arc<Mutex<Vec<(Launch, String)>>>) -> Arc<Spawn> {
 #[test]
 fn agy_login_posts_the_link_and_hands_the_code_to_the_cli() {
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let login = Login::new(launch(), fake(seen.clone()), waits());
+    let login = Login::new(launch(), fake_cli(seen.clone()), waits());
     let link = login.start().unwrap();
     assert_eq!(link, "https://accounts.example.com/o/oauth2?x=1");
     assert_eq!(
@@ -93,7 +93,7 @@ fn agy_login_posts_the_link_and_hands_the_code_to_the_cli() {
 
 #[test]
 fn agy_login_rejected_code_fails_and_a_code_without_a_flow_is_refused() {
-    let login = Login::new(launch(), fake(Arc::default()), waits());
+    let login = Login::new(launch(), fake_cli(Arc::default()), waits());
     assert!(login.submit("x").unwrap_err().contains("!agy login"));
     login.start().unwrap();
     let err = login.submit("bad").unwrap_err();
@@ -124,15 +124,92 @@ fn agy_login_spawn_failure_is_the_reply() {
 #[tokio::test]
 async fn agy_login_command_posts_the_link_then_the_verdict() {
     use bot::dispatch::commands::agy_login_command;
-    assert!(agy_login_command(None, "").await.starts_with("❌"));
-    let login = Arc::new(Login::new(launch(), fake(Arc::default()), waits()));
+    assert!(agy_login_command(None, "").await.content.starts_with("❌"));
+    let login = Arc::new(Login::new(launch(), fake_cli(Arc::default()), waits()));
     let link = agy_login_command(Some(login.clone()), "").await;
     assert!(
-        link.contains("<https://accounts.example.com/o/oauth2?x=1>"),
-        "{link}"
+        link.content
+            .contains("<https://accounts.example.com/o/oauth2?x=1>"),
+        "{}",
+        link.content
+    );
+    let buttons = serde_json::to_string(&link.components).unwrap();
+    assert!(
+        buttons.contains(&bot::agy::login::custom_id("paste")),
+        "{buttons}"
     );
     let done = agy_login_command(Some(login), " good-code ").await;
-    assert!(done.starts_with("✅"), "{done}");
+    assert!(done.content.starts_with("✅"), "{}", done.content);
+    assert!(done.components.is_empty());
+}
+
+/// The router plus the temp dir its cards store lives in (drop the router first).
+fn router(
+    fake: &Arc<crate::fake::Fake>,
+    login: Arc<Login>,
+) -> (bot::router::Router, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = common::store::open(&dir.path().join("cards.db"), &[bot::MIGRATIONS]).unwrap();
+    let (sender, _turns) = tokio::sync::mpsc::unbounded_channel();
+    let router = bot::router::Router::new(
+        crate::fake::new_queue(fake),
+        Arc::new(bot::cards::Cards::new(conn)),
+        None,
+        None,
+        sender,
+    )
+    .with_agy_login(login);
+    (router, dir)
+}
+
+fn click(custom_id: &str, values: &[&str]) -> bot::router::Click {
+    bot::router::Click {
+        custom_id: custom_id.to_owned(),
+        user: None,
+        channel: Some(crate::fake::channel()),
+        parent: None,
+        interaction: crate::fake::interaction(Some(crate::fake::msg(500))),
+        components: Vec::new(),
+        v2: false,
+        values: values.iter().map(|v| (*v).to_owned()).collect(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agy_login_button_opens_the_modal_and_its_submit_signs_in() {
+    use bot::agy::login::{checking_text, code_modal, custom_id, expired_text, signed_in_text};
+    let fake = crate::fake::Fake::new();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let login = Arc::new(Login::new(launch(), fake_cli(seen.clone()), waits()));
+    let (router, _dir) = router(&fake, login.clone());
+    router.click(click(&custom_id("paste"), &[])).await;
+    assert!(
+        fake.lock().modals.is_empty(),
+        "no sign-in running: no modal"
+    );
+    assert_eq!(fake.lock().sent_contents(), [expired_text()]);
+
+    login.start().unwrap();
+    router.click(click(&custom_id("paste"), &[])).await;
+    let modal = fake.lock().modals.last().cloned().expect("a modal");
+    assert_eq!(modal, code_modal());
+    assert_eq!(modal.custom_id, custom_id("code"));
+    assert_eq!(modal.inputs.len(), 1);
+    router
+        .click(click(&modal.custom_id, &["  good-code \n"]))
+        .await;
+    assert_eq!(seen.lock().unwrap()[0].1, "good-code", "cleaned code");
+    assert_eq!(
+        fake.lock().sent_contents()[1..],
+        [checking_text().to_owned(), signed_in_text().to_owned()]
+    );
+
+    router.click(click(&modal.custom_id, &["good-code"])).await;
+    assert_eq!(
+        fake.lock().sent_contents().last(),
+        Some(&expired_text()),
+        "a finished flow is gone"
+    );
 }
 
 #[test]

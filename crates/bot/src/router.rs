@@ -4,6 +4,7 @@
 //! of that channel's threads; else no response, so the machine that owns it answers), then the
 //! owner, then the kind. Never ephemeral.
 
+mod agy_login;
 mod clicks;
 mod login;
 
@@ -149,6 +150,8 @@ pub struct Router {
     key_entry: Option<Arc<crate::key_entry::KeyEntry>>,
     /// The account panel's running `claude auth login` flows.
     logins: Arc<login::Logins>,
+    /// The `!agy login` sign-in the 📋 button feeds; None = `agy::login::installed()`.
+    agy_login: Option<Arc<crate::agy::login::Login>>,
     /// Answers the owner approval cards (`approval_card`); None acks them.
     approvals: Option<Arc<crate::session::SessionStore>>,
 }
@@ -177,6 +180,7 @@ impl Router {
             explorer: None,
             key_entry: None,
             logins: Arc::new(login::Logins::standard()),
+            agy_login: None,
             approvals: None,
         }
     }
@@ -184,6 +188,12 @@ impl Router {
     /// The thread sessions the approval card clicks write their grant and decision under.
     pub fn with_approvals(mut self, sessions: Option<Arc<crate::session::SessionStore>>) -> Self {
         self.approvals = sessions;
+        self
+    }
+
+    /// The agy sign-in the `!agy login` 📋 button feeds (tests; boot uses the installed one).
+    pub fn with_agy_login(mut self, login: Arc<crate::agy::login::Login>) -> Self {
+        self.agy_login = Some(login);
         self
     }
 
@@ -297,6 +307,7 @@ impl Router {
                 .await
             }
             Some(crate::self_repair::KIND) => self.repair(click).await,
+            Some(crate::agy::login::KIND) => self.agy_login(click).await,
             Some(crate::bsk_setup::KIND) => {
                 let setup = self.commands.as_ref().and_then(|c| c.bsk.clone());
                 crate::bsk_setup::click(setup, &self.queue, click).await
