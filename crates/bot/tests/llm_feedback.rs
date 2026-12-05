@@ -656,7 +656,7 @@ fn the_prompt_asks_for_real_problems_only_and_allows_an_empty_block() {
         ASK_PROMPT.contains("Report ONLY genuine blockers or high-cost friction"),
         "{ASK_PROMPT}"
     );
-    assert!(ASK_PROMPT.contains("4. Empty by Default"), "{ASK_PROMPT}");
+    assert!(ASK_PROMPT.contains("- Empty by Default"), "{ASK_PROMPT}");
     assert!(
         ASK_PROMPT.contains("(max 5 items; omit `proposed_fix` if no clear fix exists)"),
         "{ASK_PROMPT}"
@@ -670,10 +670,17 @@ fn the_prompt_asks_for_real_problems_only_and_allows_an_empty_block() {
         "{ASK_PROMPT}"
     );
     assert!(
-        ASK_PROMPT.contains("\n\nStrict Filtering Criteria:\n1. "),
+        ASK_PROMPT.contains("\n\nStrict Filtering Criteria:\n- "),
         "{ASK_PROMPT}"
     );
     assert!(!ASK_PROMPT.contains("already stored"), "{ASK_PROMPT}");
+}
+
+/// The criteria are `-` bullets: a numbered list made `multi_item::detect` count 4 items and the
+/// job injected the multi-item planning block into the feedback ask.
+#[test]
+fn the_prompt_is_not_a_multi_item_request() {
+    assert_eq!(bot::multi_item::detect(ASK_PROMPT), None);
 }
 
 /// Owner 2026-11-22: the feedback is about the harness and the rules it gives, never the codebase
