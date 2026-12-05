@@ -89,6 +89,8 @@ Raw logs in `spikes/grok_tools/`, `spikes/agy_tools/` (gitignored); facts in
   `GROK_CLAUDE_SKILLS_ENABLED=0` (already set by `grok/features.rs`) drops `skills_tokens` 4010 to
   1969. Proposal: add `GROK_IMAGE_GEN` and `GROK_VIDEO_GEN` to `grok/features.rs` (set `0` unless
   the owner set them), which makes the media `--deny` entries redundant but harmless.
+  Implemented 2026-12-05 (GF1): config keys `features.image_gen` / `features.video_gen` (the
+  binary's settings table; `image_gen_enabled` / `video_gen_enabled` are internal names).
 
 ### agy 1.5.24 (`gemini-4-carbon`)
 - Built-in tools (model self-report): `ask_question, define_subagent, edit_file, invoke_subagent,

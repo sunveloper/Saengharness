@@ -6,11 +6,15 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 /// (dotted config key, env var) per switch.
-pub const SWITCHES: [(&str, &str); 4] = [
+/// Image/video (`docs/designs/cli-tool-trimming.md`): drop `image_gen`, `image_edit`,
+/// `image_to_video`, `reference_to_video` schemas (-2031 tool tokens, grok 1.0.97).
+pub const SWITCHES: [(&str, &str); 6] = [
     ("features.feedback", "GROK_FEEDBACK_ENABLED"),
     ("workflows.enabled", "GROK_WORKFLOWS"),
     ("features.turn_summary", "GROK_TURN_SUMMARY"),
     ("compat.claude.skills", "GROK_CLAUDE_SKILLS_ENABLED"),
+    ("features.image_gen", "GROK_IMAGE_GEN"),
+    ("features.video_gen", "GROK_VIDEO_GEN"),
 ];
 
 /// `GROK_HOME` when set and non-blank, else `<home>/.grok` (the CLI's own rule); `None` = no home.
