@@ -1221,7 +1221,7 @@ cargo xtask install [--dir <path>] [--config <file> | --new] [--replace-config] 
   off. `saengharness vendor extract [--data-dir <dir>] [--force]` runs the same thing by hand.
 - Output: `install: root config: created <file> from config.example.toml`, `install: root config:
   complete <file>` | `repaired <file> (renamed <n>: [harness] -> [anvil]; added <n>: <keys>)`
-  (each part only when it has entries; `install::repair_line`), `install: building release (cold build ~10 min, no output until it ends)`, `install: rustc ran out of memory; retrying the build with --jobs 2`,
+  (each part only when it has entries; `install::repair_line`), `install: building release (cold build ~10 min, no output until it ends)` (or `install: building release (incremental, usually under 3 min, no output until it ends)` when `target/release` exists; `install::build_line`), `install: rustc ran out of memory; retrying the build with --jobs 2`,
   `install: copied <exe>`,
   `install: backup <file>`, `install: seeded|kept <config> (autostart on|off)`,
   `install: set <key> = <value>`, `install: started <exe>; check: schtasks /query /tn Saengharness`,
