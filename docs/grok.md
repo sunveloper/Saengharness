@@ -1,5 +1,7 @@
 # grok — the Grok CLI subscription behind a local OpenAI-compatible API
 
+The Grok CLI as its own backend (`!grok`, `grok agent stdio` over ACP) is [grok-cli](grok-cli.md).
+
 `Grok (Subscription)` is Anvil provider `grok` (`[provider_grok]`, display name in
 [dashboard](dashboard.md#backend-taxonomy)). `bot::grok_api` serves `POST /grok/v1/chat/completions`
 (streaming and one-shot), `GET /grok/v1/models` and the [media routes](#media-routes) on the memory-API socket

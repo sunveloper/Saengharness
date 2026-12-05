@@ -28,6 +28,8 @@ pub const CLAUDE: &str = "claude";
 /// agy's backend key (was `gemini` until the agy rename, owner 2026-11-05;
 /// [`crate::agy::OLD_KEY`] still reads as this).
 pub const AGY: &str = "agy";
+/// The Grok CLI backend's key (`grok agent stdio`, `docs/grok-cli.md`).
+pub const GROK: &str = "grok";
 
 /// The model / effort / account a run uses.
 #[derive(Clone, Debug, PartialEq, Eq)]

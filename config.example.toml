@@ -13,6 +13,15 @@ DISCORD_EDIT_HTTP_TIMEOUT_S = 30.0
 DISCORD_EDIT_QUEUE_GLOBAL_INTERVAL_S = 0.25
 DISCORD_EDIT_QUEUE_INTERVAL_S = 1.0
 DISCORD_OWNER_ID = ""
+# grok backend (docs/grok-cli.md): `grok` exe path, "" = `grok` on PATH.
+GROK_COMMAND = ""
+# grok tools the bot drops: one `--deny <tool>` each before `agent`. [] = trim nothing.
+GROK_DENY_TOOLS = ["send_feedback"]
+# "" = the CLI's own default effort / model.
+GROK_EFFORT = ""
+GROK_LOGIN_TIMEOUT_S = 600
+GROK_MODEL = ""
+GROK_TIMEOUT_MS = 3600000
 # Default for main and sub-agent progress cards.
 LIVE_CLI_PROGRESS = true
 LIVE_CLI_PROGRESS_INTERVAL_S = 5.0

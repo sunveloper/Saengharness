@@ -372,5 +372,7 @@ pub const MIGRATIONS: common::store::Migrations = common::store::Migrations {
         crate::work::APPROVAL_SCHEMA,
         // Owner 2026-12-03: the feedback item's proposed fix (docs/llm-feedback.md).
         crate::llm_feedback::FIX_SCHEMA,
+        // Owner 2026-12-05: the `grok` backend's dashboard model/effort pick (docs/grok-cli.md).
+        crate::grok::profile::SCHEMA,
     ],
 };

@@ -4,22 +4,23 @@
 use bot::dispatch::BACKENDS;
 use bot::retired::{KEYS, reply, research};
 
-const LEFT: &str = "anvil (Recommend) / claude / agy";
+const LEFT: &str = "anvil (Recommend) / claude / agy / grok";
 
-/// Only the three live backends are offered (Gemini back over ACP since 2026-12-05).
+/// Only the four live backends are offered (Gemini and Grok over ACP since 2026-12-05).
 #[test]
-fn only_the_three_live_backends_remain() {
-    assert_eq!(BACKENDS, ["anvil", "claude", "agy"]);
+fn only_the_four_live_backends_remain() {
+    assert_eq!(BACKENDS, ["anvil", "claude", "agy", "grok"]);
     for key in KEYS {
         assert!(!BACKENDS.contains(&key), "{key}");
     }
     assert!(!KEYS.contains(&"agy"));
+    assert!(!KEYS.contains(&"grok"));
 }
 
 /// A retired backend answers with ❌, its name and "ถอดออก".
 #[test]
 fn generic_retired_backends_name_themselves_and_what_is_left() {
-    for key in ["copilot", "codex", "cursor", "grok", "opencode", "openai"] {
+    for key in ["copilot", "codex", "cursor", "opencode", "openai"] {
         assert_eq!(
             reply(key),
             Some(format!(

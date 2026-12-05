@@ -1350,7 +1350,8 @@ async fn selects_embed_and_summary_render_the_taxonomy_names_in_its_order() {
         own(&[
             ("anvil", "Anvil (Recommend)"),
             ("claude", "Claude"),
-            ("agy", "Gemini")
+            ("agy", "Gemini"),
+            ("grok", "Grok")
         ])
     );
     assert_eq!(
