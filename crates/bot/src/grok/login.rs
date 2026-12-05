@@ -396,7 +396,7 @@ fn run_flow(
 
 /// After the CLI exited, give the `grok-login-out` thread (up to 500 ms) time to push the last
 /// bytes before the output tail is read; the kill already closed the pipe, so it ends at once.
-fn drain_reader(reader: Option<std::thread::JoinHandle<()>>) {
+pub(crate) fn drain_reader(reader: Option<std::thread::JoinHandle<()>>) {
     let Some(reader) = reader else { return };
     let start = Instant::now();
     while !reader.is_finished() && start.elapsed() < Duration::from_millis(500) {
