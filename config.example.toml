@@ -33,7 +33,8 @@ DISCORD_OWNER_ID = ""
 # grok backend (docs/grok-cli.md): `grok` exe path, "" = `grok` on PATH.
 GROK_COMMAND = ""
 # grok tools the bot drops: one `--deny <tool>` each before `agent`. [] = trim nothing.
-GROK_DENY_TOOLS = ["send_feedback"]
+# Permission rule only: the tool schema stays (grok 1.0.97, docs/designs/cli-tool-trimming.md).
+GROK_DENY_TOOLS = ["send_feedback", "scheduler_create", "scheduler_delete", "scheduler_list", "workflow", "image_gen", "image_edit", "image_to_video", "reference_to_video"]
 # "" = the CLI's own default effort / model.
 GROK_EFFORT = ""
 GROK_LOGIN_TIMEOUT_S = 600

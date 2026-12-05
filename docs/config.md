@@ -227,7 +227,7 @@
 - `GROK_COMMAND` "": exe path, trimmed; blank = `grok` on PATH (`Program::Grok`).
 - `GROK_TIMEOUT_MS` 3 600 000, clamped 1000..: one ACP `session/prompt` (past it `session/cancel`, then tree kill).
 - `GROK_MODEL` "", `GROK_EFFORT` "": env default model / effort of the `grok` model store; blank = the CLI decides.
-- `GROK_DENY_TOOLS` (list) `["send_feedback"]`: one `--deny <tool>` each before `agent`; `[]` = none.
+- `GROK_DENY_TOOLS` (list) `["send_feedback", "scheduler_create", "scheduler_delete", "scheduler_list", "workflow", "image_gen", "image_edit", "image_to_video", "reference_to_video"]`: one `--deny <tool>` each before `agent`; `[]` = none. Permission rule only, the tool schema stays (grok 1.0.97).
 - `GROK_LOGIN_TIMEOUT_S` 600, clamped 10..=86400: how long `!grok login` waits for the device sign-in.
 
 ## codex settings (`bot::codex::CodexSettings::from_settings`, [codex-cli](codex-cli.md#config-keys))

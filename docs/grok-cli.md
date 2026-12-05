@@ -69,7 +69,10 @@ Anvil provider `grok` ([grok](grok.md), `crates/bot/src/grok_api/`): that one is
 - `GROK_TIMEOUT_MS` 3600000 (floor 1000): one `session/prompt`.
 - `GROK_MODEL` `""`: env default model; blank = CLI default.
 - `GROK_EFFORT` `""`: default effort; blank = CLI default.
-- `GROK_DENY_TOOLS` `["send_feedback"]`: `--deny` per tool.
+- `GROK_DENY_TOOLS` `["send_feedback", "scheduler_create", "scheduler_delete", "scheduler_list",
+  "workflow", "image_gen", "image_edit", "image_to_video", "reference_to_video"]`: `--deny` per tool.
+  Permission rule only: does not shrink the tool schema on 1.0.97
+  ([cli-tool-trimming](designs/cli-tool-trimming.md) round 2).
 - `GROK_LOGIN_TIMEOUT_S` 600 (10..86400): wait for the device sign-in.
 
 ## Log lines
@@ -86,7 +89,7 @@ prompt text, device code (only `has_code`, URL host).
   test channel set, then one `!grok` turn + `!grok login` on a signed-out machine.
 - Recordings: `tests/fixtures/grok_acp/*.jsonl` (moved out of `tests/grok_acp.rs` 2026-12-05).
 - Tool trimming: `--tools` / `--disallowed-tools` do not shrink the tool schema on `agent stdio`
-  (1.0.97); only `--disable-web-search` does. Tool names and the `GROK_DENY_TOOLS` proposal:
+  (1.0.97); only `--disable-web-search` does. Tool names and the `GROK_DENY_TOOLS` default:
   [cli-tool-trimming](designs/cli-tool-trimming.md) round 2.
 
 ## Terms guard

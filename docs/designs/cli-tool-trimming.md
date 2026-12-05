@@ -75,7 +75,7 @@ Raw logs in `spikes/grok_tools/`, `spikes/agy_tools/` (gitignored); facts in
   "workflow", "image_gen", "image_edit", "image_to_video", "reference_to_video"]` (same group
   claude denies: scheduling, workflows, media). Behaviour guard only: saves no schema tokens. Keep
   web search on (Anvil has `web_search`/`read_url`). Managed `tasks__*` MCP: no switch found;
-  check `grok mcp` / `grok inspect` next round.
+  check `grok mcp` / `grok inspect` next round. Implemented 2026-12-05 (GD1).
 
 ### agy 1.5.24 (`gemini-4-carbon`)
 - Built-in tools (model self-report): `ask_question, define_subagent, edit_file, invoke_subagent,
