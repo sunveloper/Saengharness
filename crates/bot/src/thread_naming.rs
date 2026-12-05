@@ -25,8 +25,8 @@ pub use crate::backend_taxonomy::BACKENDS;
 const ALIASES: [(&str, &str); 2] = [("harness", "anvil"), ("gemini", "agy")];
 /// Backends whose third box is the model the job ran on, never a session id.
 const MODEL_BOX: [&str; 1] = ["anvil"];
-/// The backend that never gets a session box.
-const NO_SESSION: &str = "agy";
+/// The backends that never get a session box (their ACP session id lives in the session dir).
+const NO_SESSION: [&str; 2] = ["agy", "grok"];
 
 /// The display label of a backend key; an unknown key shows as itself.
 pub fn label(backend: &str) -> &str {
@@ -78,7 +78,7 @@ pub fn format_thread_name(
         if let Some(model) = model.filter(|model| !model.is_empty()) {
             suffix.push_str(&format!("[{}]", swap_brackets(model)));
         }
-    } else if backend != NO_SESSION && !session.is_empty() && session != PLACEHOLDER {
+    } else if !NO_SESSION.contains(&backend) && !session.is_empty() && session != PLACEHOLDER {
         suffix.push_str(&format!("[{session}]"));
     }
     let room = MAX_LEN.saturating_sub(utf16_len(&suffix) + 2).max(1);

@@ -359,6 +359,7 @@ impl Probe {
             cli: Box::new(move |backend| match backend {
                 "claude" => Program::Claude.resolve(&inputs).is_ok(),
                 crate::model_resolve::AGY => Program::Agy.resolve(&inputs).is_ok(),
+                crate::model_resolve::GROK => Program::Grok.resolve(&inputs).is_ok(),
                 _ => true,
             }),
             free: common::paths::free_bytes,

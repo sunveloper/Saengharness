@@ -203,6 +203,11 @@ pub fn build(env: Env) -> Result<Wiring, super::BootError> {
         .with_line(crate::craft::rule_line(&settings)),
     );
     let agy_store = Arc::new(DbStore::new(open()?));
+    let grok_store = Arc::new(crate::grok::profile::DbStore::new(
+        open()?,
+        &settings.str(keys::GROK_EFFORT),
+    ));
+    let grok_env_default = settings.str(keys::GROK_MODEL).trim().to_owned();
     // A bad `[pricing_*]` section never costs the boot: turns are priced from the embedded table.
     let prices = or_off!(
         common::config::pricing::read(settings.config_file()),
@@ -563,11 +568,18 @@ pub fn build(env: Env) -> Result<Wiring, super::BootError> {
             let models = Arc::new(Models {
                 threads: s.sessions.clone(),
                 claude: profile,
-                backends: vec![Backend {
-                    key: AGY.to_owned(),
-                    env_default,
-                    store: agy_store,
-                }],
+                backends: vec![
+                    Backend {
+                        key: AGY.to_owned(),
+                        env_default,
+                        store: agy_store,
+                    },
+                    Backend {
+                        key: crate::model_resolve::GROK.to_owned(),
+                        env_default: grok_env_default,
+                        store: grok_store,
+                    },
+                ],
                 profiles: Some(profiles),
             });
             // silent-ok: OnceLock::set only fails when already set; boot wires each slot once
@@ -625,6 +637,9 @@ pub fn build(env: Env) -> Result<Wiring, super::BootError> {
                 backends.agy_login(crate::agy::login::Waits::default()),
             )) {
                 tracing::warn!("agy: login already installed, kept the first");
+            }
+            if !crate::grok::login::install(Arc::new(backends.grok_login())) {
+                tracing::warn!("grok: login already installed, kept the first");
             }
             let backends = Arc::new(backends);
             if let Some(teacher) = teacher {

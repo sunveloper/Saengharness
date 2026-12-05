@@ -222,6 +222,13 @@
 - `AGY_TIMEOUT_MS` 3 600 000, clamped 1000..: the limit on one ACP `session/prompt` (past it: `session/cancel`, then the process tree is killed) ([agy](agy.md)).
 - `SAENGHARNESS_GLOBAL_RULES_SYNC` (`[saengharness] global_rules_sync`), default on: on = a new agy conversation rewrites `~/.gemini/GEMINI.md` from the rules payload (`agy::sync_global_rules`); off = global files untouched.
 
+## grok settings (`bot::grok::GrokSettings::from_settings`, [grok-cli](grok-cli.md#config-keys))
+- `GROK_COMMAND` "": exe path, trimmed; blank = `grok` on PATH (`Program::Grok`).
+- `GROK_TIMEOUT_MS` 3 600 000, clamped 1000..: one ACP `session/prompt` (past it `session/cancel`, then tree kill).
+- `GROK_MODEL` "", `GROK_EFFORT` "": env default model / effort of the `grok` model store; blank = the CLI decides.
+- `GROK_DENY_TOOLS` (list) `["send_feedback"]`: one `--deny <tool>` each before `agent`; `[]` = none.
+- `GROK_LOGIN_TIMEOUT_S` 600, clamped 10..=86400: how long `!grok login` waits for the device sign-in.
+
 ## Progress settings (`bot::live_progress::Settings::from_settings`, `bot::bg_check::BgCheck::concurrency`)
 - Detail: [progress](progress.md). Each one is in `config.example.toml`.
 - `LIVE_CLI_PROGRESS`, default on: a thread with no stored `!progress` choice shows the ⏳ live card. example `true`.

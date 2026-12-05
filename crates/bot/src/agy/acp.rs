@@ -6,6 +6,10 @@
 //! nightly-labs/openbot's Antigravity flavor, re-implemented here. Terms guard: talk to the
 //! unmodified CLI over ACP only; this module never reads the CLI's sign-in files and never calls
 //! Google endpoints. Doc: `docs/agy.md#acp-client-agyacprs`.
+//!
+//! [`Flavor::Grok`] drives `grok agent stdio` (design `docs/designs/grok-cli-backend.md`) with the
+//! same client: `authenticate` after `initialize`, usage from `result._meta.usage`, an empty answer
+//! as [`Failure::EmptyAnswer`], log prefix `grok: acp`. The bot never reads `~/.grok/auth.json`.
 
 use regex::Regex;
 use serde_json::{Value, json};
@@ -28,10 +32,51 @@ pub const AUTH_REQUIRED: i64 = -32000;
 pub const METHOD_NOT_FOUND: i64 = -32601;
 /// Per-thread file (session dir) holding the ACP session id.
 pub const SESSION_FILE: &str = "agy_acp_session.txt";
+/// [`SESSION_FILE`] of the Grok flavor (`grok agent stdio`).
+pub const GROK_SESSION_FILE: &str = "grok_acp_session.txt";
 /// Wait for the prompt answer after `session/cancel` before giving up.
 pub const CANCEL_GRACE: Duration = Duration::from_secs(5);
 /// argv after the exe for a turn: the CLI's ACP server, its own sign-in shared with the terminal.
 pub const ARGS: [&str; 1] = ["acp"];
+/// Grok `authenticate` method for an API key in env `XAI_API_KEY`.
+pub const GROK_AUTH_API_KEY: &str = "xai.api_key";
+/// Grok `authenticate` method for the CLI's own cached sign-in.
+pub const GROK_AUTH_CACHED: &str = "cached_token";
+
+/// Which CLI the client talks to: the few points where `agy acp` and `grok agent stdio` differ.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Flavor {
+    #[default]
+    Agy,
+    Grok,
+}
+
+/// One `AcpClient` log line under the flavor's prefix: `agy: acp <event>` / `grok: acp <event>`.
+macro_rules! acp_log {
+    ($flavor:expr, $level:ident, $event:literal, $($field:tt)*) => {
+        match $flavor {
+            Flavor::Agy => tracing::$level!($($field)* concat!("agy: acp ", $event)),
+            Flavor::Grok => tracing::$level!($($field)* concat!("grok: acp ", $event)),
+        }
+    };
+}
+
+/// Grok `authenticate` method: `xai.api_key` when env `XAI_API_KEY` is set and advertised, else
+/// `cached_token` when advertised, else none (skip `authenticate`). No sign-in file is checked.
+pub fn grok_auth_method(
+    advertised: &[String],
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Option<&'static str> {
+    let offered = |id: &str| advertised.iter().any(|m| m == id);
+    let key_set = env("XAI_API_KEY").is_some_and(|v| !v.trim().is_empty());
+    if key_set && offered(GROK_AUTH_API_KEY) {
+        Some(GROK_AUTH_API_KEY)
+    } else if offered(GROK_AUTH_CACHED) {
+        Some(GROK_AUTH_CACHED)
+    } else {
+        None
+    }
+}
 
 /// What one `agy acp` process needs.
 #[derive(Debug, Clone)]
@@ -63,14 +108,27 @@ pub struct Conn {
 
 /// The saved ACP session id of a thread (BOM-tolerant, blank = `None`); unreadable = `None` (WARN).
 pub fn read_session(dir: &std::path::Path) -> Option<String> {
-    let path = dir.join(SESSION_FILE);
+    read_flavor_session(dir, Flavor::Agy)
+}
+
+/// The per-thread session file of `flavor`.
+pub fn session_file(flavor: Flavor) -> &'static str {
+    match flavor {
+        Flavor::Agy => SESSION_FILE,
+        Flavor::Grok => GROK_SESSION_FILE,
+    }
+}
+
+/// [`read_session`] from `flavor`'s own file ([`session_file`]).
+pub fn read_flavor_session(dir: &std::path::Path, flavor: Flavor) -> Option<String> {
+    let path = dir.join(session_file(flavor));
     match std::fs::read_to_string(&path) {
         Ok(raw) => {
             Some(raw.trim_start_matches('\u{feff}').trim().to_string()).filter(|s| !s.is_empty())
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => {
-            tracing::warn!(path = %path.display(), error = %e, next = "new session", "agy: acp session read failed");
+            acp_log!(flavor, warn, "session read failed", path = %path.display(), error = %e, next = "new session",);
             None
         }
     }
@@ -78,7 +136,12 @@ pub fn read_session(dir: &std::path::Path) -> Option<String> {
 
 /// Save the thread's ACP session id (no BOM, no newline).
 pub fn save_session(dir: &std::path::Path, id: &str) -> std::io::Result<()> {
-    std::fs::write(dir.join(SESSION_FILE), id)
+    save_flavor_session(dir, Flavor::Agy, id)
+}
+
+/// [`save_session`] to `flavor`'s own file.
+pub fn save_flavor_session(dir: &std::path::Path, flavor: Flavor, id: &str) -> std::io::Result<()> {
+    std::fs::write(dir.join(session_file(flavor)), id)
 }
 
 /// Tree-kills `pid` at `deadline` unless the returned guard drops first: bounds a handshake that
@@ -135,22 +198,35 @@ pub fn real_spawn() -> Arc<Spawn> {
     spawn_program(common::process::Program::Agy)
 }
 
+/// Which backend's prefix a spawn logs under.
+#[derive(Clone, Copy)]
+enum SpawnPrefix {
+    Agy,
+    Claude,
+    Grok,
+}
+
 /// One log line under the spawning backend's prefix: `agy: acp <event>` for `Program::Agy`,
-/// `claude: sdk <event>` for `Program::Claude` (the SDK transport, `claude::sdk::real_spawn`).
+/// `claude: sdk <event>` for `Program::Claude` (the SDK transport, `claude::sdk::real_spawn`),
+/// `grok: acp <event>` for `Program::Grok` (`grok agent stdio`).
 macro_rules! spawn_log {
-    ($claude:expr, $level:ident, $event:literal, $($field:tt)*) => {
-        if $claude {
-            tracing::$level!($($field)* concat!("claude: sdk ", $event))
-        } else {
-            tracing::$level!($($field)* concat!("agy: acp ", $event))
+    ($who:expr, $level:ident, $event:literal, $($field:tt)*) => {
+        match $who {
+            SpawnPrefix::Claude => tracing::$level!($($field)* concat!("claude: sdk ", $event)),
+            SpawnPrefix::Grok => tracing::$level!($($field)* concat!("grok: acp ", $event)),
+            SpawnPrefix::Agy => tracing::$level!($($field)* concat!("agy: acp ", $event)),
         }
     };
 }
 
-/// [`real_spawn`] for any stdio agent `program` (`Program::Agy`, or `Program::Claude` for the
-/// claude SDK transport); log lines carry that backend's prefix.
+/// [`real_spawn`] for any stdio agent `program` (`Program::Agy`, `Program::Grok`, or
+/// `Program::Claude` for the claude SDK transport); log lines carry that backend's prefix.
 pub fn spawn_program(program: common::process::Program) -> Arc<Spawn> {
-    let claude = matches!(program, common::process::Program::Claude);
+    let who = match program {
+        common::process::Program::Claude => SpawnPrefix::Claude,
+        common::process::Program::Grok => SpawnPrefix::Grok,
+        _ => SpawnPrefix::Agy,
+    };
     Arc::new(move |launch, procs| {
         use common::process::{ConsoleMode, JobObject, SpawnSpec, kill_process_tree, std_command};
         use std::process::Stdio;
@@ -178,7 +254,7 @@ pub fn spawn_program(program: common::process::Program) -> Arc<Spawn> {
             procs.clear_turn_finished(id);
         }
         let job_label = launch.job_id.as_deref().unwrap_or("-");
-        spawn_log!(claude, info, "spawned", pid, job = job_label, cwd = %launch.cwd.display(),);
+        spawn_log!(who, info, "spawned", pid, job = job_label, cwd = %launch.cwd.display(),);
         let (Some(stdin), Some(stdout), Some(mut err)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
@@ -200,7 +276,7 @@ pub fn spawn_program(program: common::process::Program) -> Arc<Spawn> {
                         .push_str(&String::from_utf8_lossy(&buf[..n]));
                 }
             })
-            .inspect_err(|e| spawn_log!(claude, warn, "stderr drain not started", error = %e,))
+            .inspect_err(|e| spawn_log!(who, warn, "stderr drain not started", error = %e,))
             // silent-ok: logged by `spawn_log!` (WARN `<prefix> stderr drain not started`) just above
             .ok();
         let mut drain = drain;
@@ -221,7 +297,7 @@ pub fn spawn_program(program: common::process::Program) -> Arc<Spawn> {
                     }
                     Ok(None) => return None,
                     Err(e) => {
-                        spawn_log!(claude, warn, "exit poll failed", pid, error = %e,);
+                        spawn_log!(who, warn, "exit poll failed", pid, error = %e,);
                         return None;
                     }
                 }
@@ -242,7 +318,7 @@ pub fn spawn_program(program: common::process::Program) -> Arc<Spawn> {
                 // silent-ok: the drain thread only appends to a buffer
                 let _ = h.join();
             }
-            spawn_log!(claude, info, "process ended", pid,);
+            spawn_log!(who, info, "process ended", pid,);
         };
         Ok(Conn {
             reader: Box::new(std::io::BufReader::new(stdout)),
@@ -376,6 +452,8 @@ pub enum Failure {
     ToolFormatRefused,
     Network,
     McpLoadFailed(String),
+    /// Grok: `empty response from model`, or `end_turn` with no text and no tool/plan update.
+    EmptyAnswer,
 }
 
 fn re(p: &str) -> Regex {
@@ -465,6 +543,8 @@ static REQUEST_FAILURES: LazyLock<Vec<(Failure, Regex)>> = LazyLock::new(|| {
         (Network, NETWORK.clone()),
     ]
 });
+/// Grok's JSON-RPC error text for a model turn that produced nothing.
+static EMPTY_RESPONSE: LazyLock<Regex> = LazyLock::new(|| re(r"\bempty response from model\b"));
 static NETWORK: LazyLock<Regex> = LazyLock::new(|| {
     re(r"\bconnection reset by peer\b|\bunexpected EOF\b|\bforcibly closed by the remote host\b")
 });
@@ -626,8 +706,12 @@ pub struct AcpClient<W: Write> {
     /// Wait after `session/cancel`; [`CANCEL_GRACE`] by default.
     pub cancel_grace: Duration,
     /// `AGY_DISABLED_TOOLS`: sent as `_meta.antigravity.disabledTools` when opening a session;
-    /// empty = no `_meta`.
+    /// empty = no `_meta`. Agy only: the Grok flavor sends no `_meta`.
     pub disabled_tools: Vec<String>,
+    /// Set by [`AcpClient::with_flavor`]; [`Flavor::Agy`] for [`AcpClient::new`].
+    pub flavor: Flavor,
+    /// Env lookup for the Grok `authenticate` choice (`XAI_API_KEY`); the process env by default.
+    pub env: Box<dyn Fn(&str) -> Option<String> + Send>,
 }
 
 /// Collects the turn while `session/prompt` waits.
@@ -635,12 +719,19 @@ struct Turn<'a> {
     session: &'a str,
     text: String,
     usage: TurnUsage,
+    /// A tool, plan or compaction update arrived: an empty reply is not an empty answer.
+    worked: bool,
     on_progress: &'a mut dyn FnMut(&Progress),
 }
 
 impl<W: Write> AcpClient<W> {
     /// `reader` = the agent's stdout, read line by line on its own thread so a turn can time out.
     pub fn new<R: BufRead + Send + 'static>(reader: R, writer: W) -> Self {
+        Self::with_flavor(reader, writer, Flavor::Agy)
+    }
+
+    /// [`AcpClient::new`] for the CLI `flavor`.
+    pub fn with_flavor<R: BufRead + Send + 'static>(reader: R, writer: W, flavor: Flavor) -> Self {
         let (tx, rx) = channel();
         let spawned = std::thread::Builder::new()
             .name("agy-acp-reader".into())
@@ -653,7 +744,7 @@ impl<W: Write> AcpClient<W> {
                             }
                         }
                         Err(e) => {
-                            tracing::warn!(error = %e, "agy: acp read failed");
+                            acp_log!(flavor, warn, "read failed", error = %e,);
                             return;
                         }
                     }
@@ -661,7 +752,7 @@ impl<W: Write> AcpClient<W> {
             });
         if let Err(e) = spawned {
             // The receiver sees a closed channel: every request ends with AcpError::Closed.
-            tracing::error!(error = %e, "agy: acp reader spawn failed");
+            acp_log!(flavor, error, "reader spawn failed", error = %e,);
         }
         Self {
             writer,
@@ -670,6 +761,9 @@ impl<W: Write> AcpClient<W> {
             init: InitInfo::default(),
             cancel_grace: CANCEL_GRACE,
             disabled_tools: Vec::new(),
+            flavor,
+            // silent-ok: unset or non-unicode env var = no API key
+            env: Box::new(|k| std::env::var(k).ok()),
         }
     }
 
@@ -680,7 +774,7 @@ impl<W: Write> AcpClient<W> {
             .write_all(line.as_bytes())
             .and_then(|()| self.writer.flush())
             .map_err(|e| {
-                tracing::error!(error = %e, "agy: acp write failed");
+                acp_log!(self.flavor, error, "write failed", error = %e,);
                 AcpError::Io(e.to_string())
             })
     }
@@ -694,20 +788,15 @@ impl<W: Write> AcpClient<W> {
                 .and_then(Value::as_str)
                 // silent-ok: Option optionId: a cancelled outcome logs an empty option
                 .unwrap_or_default();
-            // silent-ok: Option toolCallId: logged empty when the request omits it
             let tool = params
                 .pointer("/toolCall/toolCallId")
                 .and_then(Value::as_str)
+                // silent-ok: Option toolCallId: logged empty when the request omits it
                 .unwrap_or_default();
-            tracing::info!(
-                id = %id,
-                option,
-                tool,
-                "agy: acp permission answered"
-            );
+            acp_log!(self.flavor, info, "permission answered", id = %id, option, tool,);
             return self.send(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
         }
-        tracing::warn!(id = %id, method, code = METHOD_NOT_FOUND, "agy: acp agent request refused");
+        acp_log!(self.flavor, warn, "agent request refused", id = %id, method, code = METHOD_NOT_FOUND,);
         self.send(&json!({"jsonrpc": "2.0", "id": id,
             "error": {"code": METHOD_NOT_FOUND, "message": format!("Method not found: {method}")}}))
     }
@@ -735,11 +824,15 @@ impl<W: Write> AcpClient<W> {
                     turn.text.push_str(t);
                 }
             }
-            Some("tool_call" | "tool_call_update") => (turn.on_progress)(&Progress::Tool {
-                id: s("toolCallId"),
-                title: s("title"),
-                status: s("status"),
-            }),
+            Some("tool_call" | "tool_call_update") => {
+                turn.worked = true;
+                (turn.on_progress)(&Progress::Tool {
+                    id: s("toolCallId"),
+                    title: s("title"),
+                    status: s("status"),
+                })
+            }
+            Some(kind) if kind == "plan" || kind.contains("compact") => turn.worked = true,
             Some("usage_update") => {
                 let n = |k: &str| update.get(k).and_then(Value::as_u64).unwrap_or(0);
                 if update.pointer("/cost/currency").and_then(Value::as_str) == Some("USD")
@@ -778,7 +871,12 @@ impl<W: Write> AcpClient<W> {
                 None => self.lines.recv().map_err(|_| Some(AcpError::Closed))?,
             };
             let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-                tracing::debug!(len = line.len(), "agy: acp non-json line skipped");
+                acp_log!(
+                    self.flavor,
+                    debug,
+                    "non-json line skipped",
+                    len = line.len(),
+                );
                 continue;
             };
             match (msg.get("method").and_then(Value::as_str), msg.get("id")) {
@@ -791,6 +889,9 @@ impl<W: Write> AcpClient<W> {
                     if let (Some(t), Some(p)) = (turn.as_deref_mut(), msg.get("params")) {
                         Self::on_update(t, p);
                     }
+                }
+                (Some("_x.ai/session_notification"), None) => {
+                    self.on_x_notification(msg.get("params").unwrap_or(&Value::Null))
                 }
                 (Some(_), None) => {}
                 (None, Some(got)) if got.as_u64() == Some(id) => {
@@ -833,23 +934,55 @@ impl<W: Write> AcpClient<W> {
             .map_err(Some)?;
         let out = self.wait(id, deadline, turn);
         let ms = started.elapsed().as_millis() as u64;
+        let f = self.flavor;
         match &out {
-            Ok(_) => tracing::info!(method, id, ms, outcome = "ok", "agy: acp request done"),
+            Ok(_) => acp_log!(f, info, "request done", method, id, ms, outcome = "ok",),
             Err(Some(AcpError::Rpc { code, message, .. })) => {
-                tracing::warn!(method, id, ms, code, error = %message, "agy: acp request failed")
+                acp_log!(f, warn, "request failed", method, id, ms, code, error = %message,)
             }
-            Err(Some(e)) => {
-                tracing::warn!(method, id, ms, error = %e, "agy: acp request failed")
-            }
-            Err(None) => tracing::warn!(
+            Err(Some(e)) => acp_log!(f, warn, "request failed", method, id, ms, error = %e,),
+            Err(None) => acp_log!(
+                f,
+                warn,
+                "request failed",
                 method,
                 id,
                 ms,
                 outcome = "timeout",
-                "agy: acp request failed"
             ),
         }
         out
+    }
+
+    /// Grok `_x.ai/session_notification`: a `retry_state` notice is logged (INFO); the rest of the
+    /// extension's notices are ignored (DEBUG).
+    fn on_x_notification(&self, params: &Value) {
+        let update = params.get("update").unwrap_or(&Value::Null);
+        let kind = update.get("sessionUpdate").and_then(Value::as_str);
+        if kind != Some("retry_state") {
+            acp_log!(self.flavor, debug, "notification ignored", kind = ?kind,);
+            return;
+        }
+        let field = |a: &str, b: &str| {
+            update
+                .get(a)
+                .or_else(|| update.get(b))
+                .map_or_else(String::new, Value::to_string)
+        };
+        let (state, attempt) = (field("type", "type"), field("attempt", "retry_attempt"));
+        let (max, error_type) = (
+            field("max_attempts", "maxAttempts"),
+            field("error_type", "errorType"),
+        );
+        acp_log!(
+            self.flavor,
+            info,
+            "retrying",
+            state,
+            attempt,
+            max,
+            error_type,
+        );
     }
 
     /// Send a request and wait for its answer with no limit.
@@ -879,18 +1012,37 @@ impl<W: Write> AcpClient<W> {
                 .flatten()
                 .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_string))
                 .collect(),
+            // Grok sends no agentInfo: its version is `_meta.agentVersion`.
             agent_version: r
                 .pointer("/agentInfo/version")
+                .or_else(|| r.pointer("/_meta/agentVersion"))
                 .and_then(Value::as_str)
                 .map(str::to_string),
         };
-        tracing::info!(
+        acp_log!(
+            self.flavor,
+            info,
+            "initialized",
             load = self.init.load_session,
             resume = self.init.resume,
             // silent-ok: Option version: logged empty when agentInfo omits it
             version = self.init.agent_version.as_deref().unwrap_or_default(),
-            "agy: acp initialized"
         );
+        if self.flavor == Flavor::Grok {
+            match grok_auth_method(&self.init.auth_methods, &*self.env) {
+                Some(method) => {
+                    self.request("authenticate", json!({"methodId": method}))?;
+                    acp_log!(self.flavor, info, "authenticated", method,);
+                }
+                None => acp_log!(
+                    self.flavor,
+                    info,
+                    "authenticate skipped",
+                    offered = %self.init.auth_methods.join(","),
+                    next = "session/new",
+                ),
+            }
+        }
         Ok(&self.init)
     }
 
@@ -909,12 +1061,15 @@ impl<W: Write> AcpClient<W> {
             let params = self.with_meta(json!({"sessionId": id, "cwd": cwd, "mcpServers": []}));
             match self.request(method, params) {
                 Ok(r) => {
-                    tracing::info!(session = id, method, "agy: acp session reopened");
+                    acp_log!(self.flavor, info, "session reopened", session = id, method,);
                     return Ok(session_from(id.to_string(), true, &r));
                 }
                 Err(e @ AcpError::AuthRequired { .. }) => return Err(e),
                 Err(e) => {
-                    tracing::warn!(session = id, method, error = %e, next = "session/new", "agy: acp reopen failed")
+                    // Grok answers -32603 `data.code = FS_NOT_FOUND` for a session it no longer has.
+                    let gone = matches!(&e, AcpError::Rpc { data: Some(d), .. }
+                        if d.get("code").and_then(Value::as_str) == Some("FS_NOT_FOUND"));
+                    acp_log!(self.flavor, warn, "reopen failed", session = id, method, gone, error = %e, next = "session/new",)
                 }
             }
         }
@@ -926,14 +1081,14 @@ impl<W: Write> AcpClient<W> {
             .ok_or_else(|| AcpError::Protocol("session/new without sessionId".into()))?
             .to_string();
         let session = session_from(id, false, &r);
-        tracing::info!(session = %session.id, models = session.models.len(), "agy: acp session opened");
+        acp_log!(self.flavor, info, "session opened", session = %session.id, models = session.models.len(),);
         Ok(session)
     }
 
     /// `params` plus `_meta.antigravity.disabledTools` (the CLI's own session field) when
     /// [`AcpClient::disabled_tools`] is set.
     fn with_meta(&self, mut params: Value) -> Value {
-        if !self.disabled_tools.is_empty() {
+        if self.flavor == Flavor::Agy && !self.disabled_tools.is_empty() {
             tracing::info!(tools = %self.disabled_tools.join(","), "agy: acp tools disabled");
             params["_meta"] = json!({"antigravity": {"disabledTools": self.disabled_tools}});
         }
@@ -951,16 +1106,19 @@ impl<W: Write> AcpClient<W> {
         effort: Option<&str>,
     ) -> Result<(), AcpError> {
         let sid = session.id.as_str();
+        let f = self.flavor;
         if let Some(m) = model.filter(|m| !m.is_empty()) {
             if session.current_model.as_deref() == Some(m) {
-                tracing::debug!(session = sid, model = m, "agy: acp model already current");
+                acp_log!(f, debug, "model already current", session = sid, model = m,);
             } else if !session.models.is_empty() && !session.models.iter().any(|x| x.id == m) {
-                tracing::warn!(
+                acp_log!(
+                    f,
+                    warn,
+                    "model not offered",
                     session = sid,
                     model = m,
                     offered = session.models.len(),
                     next = "CLI default model",
-                    "agy: acp model not offered"
                 );
             } else {
                 let method = match &session.model_config_id {
@@ -976,7 +1134,7 @@ impl<W: Write> AcpClient<W> {
                         "session/set_model"
                     }
                 };
-                tracing::info!(session = sid, model = m, method, "agy: acp model set");
+                acp_log!(f, info, "model set", session = sid, model = m, method,);
             }
         }
         if let (Some(e), Some(cfg)) = (effort.filter(|e| !e.is_empty()), &session.effort_config_id)
@@ -986,7 +1144,7 @@ impl<W: Write> AcpClient<W> {
                 "session/set_config_option",
                 json!({"sessionId": sid, "configId": cfg, "value": e}),
             )?;
-            tracing::info!(session = sid, effort = e, "agy: acp effort set");
+            acp_log!(f, info, "effort set", session = sid, effort = e,);
         }
         Ok(())
     }
@@ -1008,8 +1166,10 @@ impl<W: Write> AcpClient<W> {
                 calls: 1,
                 ..TurnUsage::default()
             },
+            worked: false,
             on_progress,
         };
+        let f = self.flavor;
         let id = self.next_id;
         let params = json!({"sessionId": session, "prompt": [{"type": "text", "text": text}]});
         let result = match self.call(
@@ -1019,18 +1179,31 @@ impl<W: Write> AcpClient<W> {
             Some(&mut turn),
         ) {
             Ok(r) => r,
+            Err(Some(AcpError::Rpc { code, message, .. }))
+                if f == Flavor::Grok && EMPTY_RESPONSE.is_match(&message) =>
+            {
+                acp_log!(f, warn, "empty answer", session, id, code, error = %message,);
+                return Ok(TurnOutcome {
+                    text: turn.text,
+                    stop_reason: "error".into(),
+                    usage: turn.usage,
+                    failure: Some(Failure::EmptyAnswer),
+                });
+            }
             Err(Some(e)) => return Err(e),
             Err(None) => {
                 let ms = started.elapsed().as_millis() as u64;
-                tracing::warn!(session, id, ms, "agy: acp turn timed out, cancel sent");
+                acp_log!(f, warn, "turn timed out, cancel sent", session, id, ms,);
                 self.send(&json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}}))?;
                 let grace = Some(Instant::now() + self.cancel_grace);
                 let after = self.wait(id, grace, Some(&mut turn));
-                tracing::info!(
+                acp_log!(
+                    f,
+                    info,
+                    "cancel done",
                     session,
                     id,
                     answered = after.is_ok(),
-                    "agy: acp cancel done"
                 );
                 return Err(AcpError::Timeout {
                     method: "session/prompt".into(),
@@ -1043,22 +1216,57 @@ impl<W: Write> AcpClient<W> {
             .and_then(Value::as_str)
             .ok_or_else(|| AcpError::Protocol("session/prompt without stopReason".into()))?
             .to_string();
-        if let Some(u) = result.get("usage") {
+        let usage = match f {
+            Flavor::Agy => result.get("usage"),
+            Flavor::Grok => result
+                .pointer("/_meta/usage")
+                .or_else(|| result.get("usage")),
+        };
+        if let Some(u) = usage {
             let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
-            turn.usage.tokens.input = n("inputTokens");
-            turn.usage.tokens.output = n("outputTokens");
-            turn.usage.tokens.cache_read = n("cachedReadTokens");
-            turn.usage.tokens.cache_write_5m = n("cachedWriteTokens");
-            turn.usage.reasoning = n("thoughtTokens");
+            match f {
+                Flavor::Agy => {
+                    turn.usage.tokens.input = n("inputTokens");
+                    turn.usage.tokens.output = n("outputTokens");
+                    turn.usage.tokens.cache_read = n("cachedReadTokens");
+                    turn.usage.tokens.cache_write_5m = n("cachedWriteTokens");
+                    turn.usage.reasoning = n("thoughtTokens");
+                }
+                Flavor::Grok => {
+                    // `inputTokens` includes the cached reads (spike 2026-12-05: 16877 uncached +
+                    // 1664 cached = 18541); `TurnUsage` input is the uncached part.
+                    turn.usage.tokens.input =
+                        n("inputTokens").saturating_sub(n("cachedReadTokens"));
+                    turn.usage.tokens.output = n("outputTokens");
+                    turn.usage.tokens.cache_read = n("cachedReadTokens");
+                    turn.usage.tokens.cache_write_5m = n("cacheCreationTokens");
+                    turn.usage.reasoning = n("reasoningTokens");
+                    turn.usage.calls = n("modelCalls").max(1);
+                    // 1 tick = 1e-10 USD (spike 2026-12-05: tokens x published price matched).
+                    if let Some(ticks) = u.get("costUsdTicks").and_then(Value::as_u64) {
+                        turn.usage.reported_cost = Some(ticks as f64 / 1e10);
+                    }
+                }
+            }
         }
-        let failure = classify_answer(&turn.text);
-        tracing::info!(
+        let mut failure = classify_answer(&turn.text);
+        if f == Flavor::Grok
+            && failure.is_none()
+            && stop_reason == "end_turn"
+            && turn.text.trim().is_empty()
+            && !turn.worked
+        {
+            failure = Some(Failure::EmptyAnswer);
+        }
+        acp_log!(
+            f,
+            info,
+            "turn done",
             session,
             ms = started.elapsed().as_millis() as u64,
             stop = %stop_reason,
             len = turn.text.len(),
             failure = ?failure,
-            "agy: acp turn done"
         );
         Ok(TurnOutcome {
             text: turn.text,

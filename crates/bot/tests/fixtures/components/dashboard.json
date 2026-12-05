@@ -72,6 +72,14 @@
               },
               "label": "Gemini",
               "value": "agy"
+            },
+            {
+              "default": false,
+              "emoji": {
+                "name": "🅧"
+              },
+              "label": "Grok",
+              "value": "grok"
             }
           ],
           "custom_id": "saengharness:main_dashboard:backend",
