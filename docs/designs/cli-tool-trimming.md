@@ -70,9 +70,18 @@ for a live recording of their tool names (next round).
 ## Verification
 - `cargo test -p bot --test all claude_sdk`, `... claude_run`, `... codex_`, `cargo xtask check-config`.
 
+## Deviations
+- T1 (TT1 live check 2026-12-05, CLI 2.1.334, `tests/fixtures/claude_sdk/init_tools_trimmed.jsonl`):
+  `TodoWrite` and `WebFetch` named in `--tools` are absent from the init `tools`, so they stay out of
+  the `CLAUDE_TOOLS` default (14 entries, not 16). Web fetch stays reachable through the `web-fetch`
+  agent via `Task`. Re-add them in `config.toml` if a later CLI lists them.
+- `--tools` with an unknown name: the CLI skips it silently (no error, exit 0).
+- T4: no deviation; the five names come from `codex features list` (CLI 0.173.0).
+
 ## Risks
 - A dropped claude built-in the owner misses: restore by editing `CLAUDE_TOOLS` in `config.toml`, no
   code change.
-- `--tools` naming an unknown tool: CLI behaviour unknown (error or silent skip); step 2 checks it.
+- `--tools` naming an unknown tool: silently skipped by CLI 2.1.334 (see Deviations), so a typo in
+  `CLAUDE_TOOLS` drops that tool without a warning.
 - codex `apps` off: ChatGPT connectors (Drive, GitHub app, ...) are unreachable from bot turns;
   restore through `CODEX_DISABLED_FEATURES`.
