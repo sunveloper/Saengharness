@@ -9,6 +9,7 @@
 /// Gemini (`agy`) turn over ACP (`agy acp`, one process per turn).
 pub mod agy_turn;
 mod claude_env;
+mod claude_sdk;
 mod harness_turn;
 pub use claude_env::SESSION_ID_FILE;
 pub use harness_turn::ANVIL;
@@ -185,6 +186,9 @@ pub struct Backends {
         std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<crate::approval_card::Posting>>,
     /// Starts `agy acp` for a Gemini turn (production: [`crate::agy::acp::real_spawn`]).
     acp_spawn: Arc<crate::agy::acp::Spawn>,
+    /// Starts `claude` in SDK mode (`CLAUDE_TRANSPORT = "sdk"`; production:
+    /// [`crate::claude::sdk::real_spawn`]).
+    claude_sdk_spawn: Arc<crate::agy::acp::Spawn>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -225,7 +229,14 @@ impl Backends {
             chatgpt_limits: Mutex::default(),
             approvals: std::sync::OnceLock::new(),
             acp_spawn: crate::agy::acp::real_spawn(),
+            claude_sdk_spawn: crate::claude::sdk::real_spawn(),
         }
+    }
+
+    /// Replaces the `claude` SDK-mode spawn (tests drive a scripted CLI).
+    pub fn with_claude_sdk_spawn(mut self, spawn: Arc<crate::agy::acp::Spawn>) -> Self {
+        self.claude_sdk_spawn = spawn;
+        self
     }
 
     /// Replaces the `agy acp` spawn (tests drive a scripted agent).
@@ -1471,14 +1482,34 @@ impl Backends {
         job_id: &str,
         extra: Option<&mut dyn RunHooks>,
     ) -> Result<RunOutput, RunError> {
+        // A harness turn (the self exe, cwd = session dir) has sub agents writing
+        // `agents/<name>/events.jsonl`: their growth is progress for the quietly waiting parent.
+        let heartbeat = matches!(spec.program, common::process::Program::SelfExe)
+            .then(|| spec.cwd.join(crate::live_progress::sub_agents::AGENTS_DIR));
+        let tag = spec.log_tag.clone();
+        let (spawn, procs) = (&self.d.spawn, &self.d.procs);
+        self.watched(name, job_id, &tag, heartbeat, extra, |hooks| {
+            spawn(spec, procs, hooks)
+        })
+    }
+
+    /// One CLI run through `run` with the watchdog, pid marker and trace capture hooks (plus
+    /// `extra`); logs `backend: cli exit`, keeps a trip for [`Backends::take_trip`] and an eval
+    /// job's logs. `heartbeat` = harness sub-agent events dir.
+    fn watched(
+        &self,
+        name: &str,
+        job_id: &str,
+        tag: &str,
+        heartbeat: Option<PathBuf>,
+        extra: Option<&mut dyn RunHooks>,
+        run: impl FnOnce(&mut dyn RunHooks) -> Result<RunOutput, RunError>,
+    ) -> Result<RunOutput, RunError> {
         let job = (!job_id.is_empty()).then_some(job_id);
         let limits = self.watch_limits(job_id, epoch_now());
         let mut watch = WatchHooks::new(limits, name, job, self.d.snapshots.clone(), epoch_now());
-        // A harness turn (the self exe, cwd = session dir) has sub agents writing
-        // `agents/<name>/events.jsonl`: their growth is progress for the quietly waiting parent.
-        if matches!(spec.program, common::process::Program::SelfExe) {
-            watch = watch
-                .with_heartbeat_dir(spec.cwd.join(crate::live_progress::sub_agents::AGENTS_DIR));
+        if let Some(dir) = heartbeat {
+            watch = watch.with_heartbeat_dir(dir);
         }
         let mut pid = PidMarker {
             pending: &self.d.pending,
@@ -1490,11 +1521,10 @@ impl Backends {
         };
         let mut watched = Both(&mut pid, &mut watch);
         let mut base = Both(&mut trace, &mut watched);
-        let tag = spec.log_tag.clone();
         let started = std::time::Instant::now();
         let out = match extra {
-            Some(h) => (self.d.spawn)(spec, &self.d.procs, &mut Both(h, &mut base)),
-            None => (self.d.spawn)(spec, &self.d.procs, &mut base),
+            Some(h) => run(&mut Both(h, &mut base)),
+            None => run(&mut base),
         };
         let ms = started.elapsed().as_millis() as u64;
         match &out {

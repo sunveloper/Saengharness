@@ -37,8 +37,9 @@ M3.9; MCP config + hooks M3.8; spawn = [runner](runner.md). Settings: [config](c
 
 ## Turn flow (`run::turn`)
 1. `session_dir()` (Err = reply), `resolve("claude", cid, pin=true, account)`, `use_account`.
-2. argv: `-p --output-format stream-json --verbose [--model m] [--effort e] [--autocompact N]
-   <CLAUDE_FLAGS> <mcp_args> --strict-mcp-config`.
+2. argv: `<transport flags> [--model m] [--effort e] [--autocompact N] <CLAUDE_FLAGS> <mcp_args>
+   --strict-mcp-config`; transport flags = `sdk::SDK_ARGS` (`CLAUDE_TRANSPORT = "sdk"`, default) or
+   `-p --output-format stream-json --verbose` (`print`). See [transport](#transport).
 3. Prompt `ping` (trimmed): run once, parse, return. No `--resume`, no session save, no add-dir,
    hooks, memory, state, inject (a saved probe id would cold-start the
    pinned account's next turn).
@@ -71,12 +72,22 @@ M3.9; MCP config + hooks M3.8; spawn = [runner](runner.md). Settings: [config](c
    carried it, whole or stubbed, and no compaction), `pushed`. Notices (resume / size / push, compaction) before the reply, after it
    on an error reply. `with_plan_hint` adds one 🔒 line on an error the account plan explains.
 
+## Transport
+`CLAUDE_TRANSPORT` ([config](config.md#claude-turn-settings-botclauderunclaudesettingsfrom_settings)), design CS.3. Only the process changes; `run::turn` (resume, rollover, handoff, stale-resume retry, usage, compaction, notices) is the same for both: `TurnEnv::run(args, stdin, tag)` returns `CliOutput{stdout, stderr}` either way.
+- `print`: `ClaudeEnv::run` -> `spawn_watched` -> `runner::run_cli` (stdin file, stdout file, one-shot `-p`).
+- `sdk` (default): `ClaudeEnv::run` -> `Backends::run_claude_sdk` (`backends/claude_sdk.rs`) -> `Backends::watched` (same watchdog / pid marker / trace hooks and `backend: cli exit` line as `spawn_watched`). Spawn = `Backends::claude_sdk_spawn` (production `claude::sdk::real_spawn` = `agy::acp::spawn_program(Program::Claude)`: `CLAUDE_COMMAND`, piped stdio, kill-on-close job, pid on the job map; tests: `Backends::with_claude_sdk_spawn`). Then `initialize` (`HANDSHAKE_LIMIT` 120 s), the stdin text as one `user` message (`SdkClient::prompt_with`, tick `TICK` 500 ms), read to the `result`, close stdin, wait 3 s, tree kill.
+- Every message is appended to `.job_<id><tag>.stdout` in the cwd (the progress card's file, `session::job_io_paths`) and fed to the hooks' `on_poll`; the `result` marks the turn finished (`JobProcs::mark_turn_finished`). `RunOutput.stdout` = the non-control lines, so `stream.rs` parsers (`parse_claude_result`, `compacted`, `turn_pushed`, `last_call_prefix_tokens`, `claude_resume_rejected`) read it unchanged; stderr = the CLI's stderr (a rejected `--resume` shows there).
+- Stop: a watchdog trip (`SAENGHARNESS_WATCH_*`), `!kill` (`is_owner_killed`), or the prompt limit (watch cap + 2 ticks; no cap = none) sends `interrupt`, waits `INTERRUPT_GRACE` 5 s for the `result`, then kills the tree; the run ends `RunEnd::Killed(reason)` with the lines so far (the turn's reply comes from the error `result`, or the no-reply text).
+- CLI ended before a `result` (`SdkError::Closed`): `RunEnd::Exited` with what it printed; spawn `NotFound` = `RunError::NotFound` ("Claude CLI not found"); any other `SdkError` = `RunError::Other`.
+- Permission: `Policy::allow_all()` (as `print`'s `--dangerously-skip-permissions` in `CLAUDE_FLAGS`); CS.4 adds the deny list.
+
 ## SDK protocol client (claude/sdk.rs)
-Design [claude-sdk-protocol](designs/claude-sdk-protocol.md) CS.2; not wired into `run.rs` yet (CS.3). Wire facts: [spikes](spikes.md#claude-agent-sdk-protocol-2026-12-05).
+Design [claude-sdk-protocol](designs/claude-sdk-protocol.md) CS.2; wired by CS.3 ([transport](#transport)). Wire facts: [spikes](spikes.md#claude-agent-sdk-protocol-2026-12-05).
 - `sdk::SDK_ARGS` = `-p --input-format stream-json --output-format stream-json --verbose --permission-prompt-tool stdio`.
 - `SdkClient::new(reader, writer, Policy)`: generic over BufRead/Write like `agy/acp.rs`; stdout read on thread `claude-sdk-reader`. Own request ids `req_<n>`.
 - `initialize(extra, timeout)` -> `InitInfo{models[{value,resolved_model,display_name}], commands, version, permission_mode}` (request `{subtype:"initialize",hooks:null}` + `extra` fields).
 - `request(subtype, body, timeout)`: any control request (`set_model`, `set_permission_mode`, ...); CLI `subtype:"error"` = `SdkError::Control{subtype,message}`.
+- `prompt_with(text, timeout, tick, on_event)`: `on_event(None)` once per `tick` without a message; `on_event` answering `true` ends the turn like the timeout (`interrupt`, grace, `SdkError::Timeout`). `prompt` = `prompt_with` without ticks.
 - `prompt(text, timeout, on_event)` -> `TurnOutcome{result: ClaudeResult (stream::parse_claude_result), subtype, system: SystemInit{session_id,model,tools,permission_mode}, stdout}`; `stdout` = the turn's non-control lines for the other `stream.rs` parsers. Past `timeout`: `interrupt` control request, wait `interrupt_grace` (`INTERRUPT_GRACE` 5 s) for the `result`, then `SdkError::Timeout{answered}`; the caller kills the process.
 - CLI control requests: `can_use_tool` answered by `permission::Policy` (allow = `{behavior:"allow",updatedInput:<input>}`, deny = `{behavior:"deny",message}`); any other subtype (`hook_callback`, `mcp_message`, unknown) = `control_response` `subtype:"error"`.
 - `claude/permission.rs`: `Policy::allow_all()` (today's behaviour) | `Policy::deny_list([...])`; entry `Tool` or `Tool(arg)`, arg matched against the input's first of `subagent_type, command, file_path, notebook_path, url, pattern, skill, query`; trailing `*`/`:*` = prefix (`Bash(git push:*)`). `Agent` and `Task` are the same tool. Malformed entry skipped (WARN). The default deny list (`CLAUDE_DISALLOWED_TOOLS`) is CS.4.
@@ -135,8 +146,14 @@ Design [claude-sdk-protocol](designs/claude-sdk-protocol.md) CS.2; not wired int
 
 ## Tests
 - `crates/bot/tests/`: `claude_stream.rs` 34, `rollover.rs` 27, `claude_profile.rs` 14,
-  `model_resolve.rs` 12, `model_pick.rs` 11, `claude_run.rs` 50 (fake `TurnEnv`), `claude_sdk.rs` 14
-  (scripted CLI over `std::io::pipe` + replays of `tests/fixtures/claude_sdk/*.jsonl`).
+  `model_resolve.rs` 12, `model_pick.rs` 11, `claude_run.rs` 50 (fake `TurnEnv`; argv on both transports), `claude_sdk.rs` 14
+  (scripted CLI over `std::io::pipe` + replays of `tests/fixtures/claude_sdk/*.jsonl`); `backends.rs`
+  `claude_sdk_*` 7 + `claude_transport_print_keeps_the_one_shot_run` (scripted SDK CLI `fake_claude_sdk`:
+  reply + resume id saved, usage on the ledger, watch cap sends `interrupt`, thread account env,
+  size rollover handoff `--resume <id> --max-turns 1` then fresh, session-limit result, argv
+  autocompact/`CLAUDE_FLAGS`/`--add-dir`/`--mcp-config`); `claude_sdk.rs`
+  `sdk_spawn_runs_the_claude_command_and_logs_under_the_claude_prefix` (real spawn of the test exe). The `backends.rs` rig pins
+  `CLAUDE_TRANSPORT = "print"` (its fake `Spawn` is the print run).
   Shared fakes: `tests/models_fake/mod.rs`.
 - Run: `cargo test -p bot --test all claude_run::` (each file separately).
 
@@ -161,7 +178,8 @@ Convention: [logging](logging.md#agent-log-convention-owner-2026-10-22). Helpers
 - `rollover.rs`: WARN `claude: rollover state unreadable`. `profile.rs`: INFO `claude: model set` / `claude: effort set`, WARN `... set rejected` (`reason`), WARN `claude: profile file unreadable`, INFO `claude: profile file missing; boot defaults used`, WARN `claude: profile save failed`.
 - `model_resolve.rs`: INFO `backend: model resolved` (`backend`, `channel`, `pin`, `model`, `effort`, `account`, `source` = `SOURCE_*`) on every resolve; WARN `backend: model store missing`; INFO `backend: profile set`, WARN `backend: profile set rejected`. `model_pick.rs`: INFO `backend: thread model override` (`effort_saved`), WARN `backend: thread effort not saved`, WARN `dashboard: model choice not offered`.
 - `agy_turn.rs`: INFO `agy: global rules sync` (`synced`), `agy: turn start` (`model`, `effort`, `source`, `session`, `resume`, `reason`), `agy: turn done`; WARN `agy: turn failed`, `agy: ping dir failed`, `agy: session dir failed`, `agy: ping dir not removed`.
-- `sdk.rs`: INFO `claude: sdk initialized` (`models`, `commands`, `version`), `claude: sdk request done` (`subtype`, `request_id`, `ms`, `outcome`), `claude: sdk permission answered` (`subtype`, `request_id`, `tool`, `decision`), `claude: sdk turn done` (`ms`, `subtype`, `session`, `len`); WARN `claude: sdk request failed` (`error`), `claude: sdk cli request refused` (`subtype`, `request_id`), `claude: sdk turn timed out, interrupt sent` (`request_id`, `ms`), `claude: sdk interrupt done` (`answered`), `claude: sdk read failed`; ERROR `claude: sdk write failed`, `claude: sdk reader spawn failed`. Never prompt text. `permission.rs`: WARN `claude: sdk permission rule malformed` (`entry`).
+- `claude_sdk.rs` (`backends/`): INFO `claude: sdk run done` (`job`, `tag`, `ms`, `code`, `count` = lines, `stderr_len`); WARN `claude: sdk run stopped` (`answered`, `reason` = watchdog reason / `owner kill` / `timeout`), `claude: sdk cli ended early` (`code`, `error`, `stderr_len`), `claude: sdk run failed`, `claude: sdk stdout file not created`, `claude: sdk stdout write failed`; ERROR `claude: sdk spawn failed` (`cwd`, `error`, `kind`). The spawn (`acp::spawn_program(Program::Claude)`) logs INFO `claude: sdk spawned` (`pid`, `job`, `cwd`) / `claude: sdk process ended` (`pid`), WARN `claude: sdk stderr drain not started`, `claude: sdk exit poll failed`. `run.rs`: `claude: argv` carries `sdk`; WARN `claude: transport unknown` (`value`).
+- `sdk.rs`: INFO `claude: sdk initialized` (`models`, `commands`, `version`), `claude: sdk request done` (`subtype`, `request_id`, `ms`, `outcome`), `claude: sdk permission answered` (`subtype`, `request_id`, `tool`, `decision`), `claude: sdk turn done` (`ms`, `subtype`, `session`, `len`); WARN `claude: sdk request failed` (`error`), `claude: sdk cli request refused` (`subtype`, `request_id`), `claude: sdk turn timed out, interrupt sent` (`request_id`, `ms`, `reason` = `caller stop` on a caller stop), `claude: sdk interrupt done` (`answered`), `claude: sdk read failed`; ERROR `claude: sdk write failed`, `claude: sdk reader spawn failed`. Never prompt text. `permission.rs`: WARN `claude: sdk permission rule malformed` (`entry`).
 - `stream.rs` (parser) and `claude.rs` (module list) stay silent.
 - WARN `claude: watched job not started`: `reason`; `limit_live.rs` job manager gone, empty job id returned.
 - WARN `session-limit: deadline not scheduled`: `channel`, `reason`; `session_limit.rs` no tokio runtime, deadline timer not spawned.

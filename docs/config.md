@@ -208,7 +208,8 @@
 - `CLAUDE_FLAGS` "": extra CLI args, whitespace-split, after `--autocompact`.
 - `CLAUDE_HANDOFF_MAX_CHARS` 16 000, `CLAUDE_SEED_MAX_CHARS` 32 000 (floor 1 000; both backends): char cap the handoff prompt asks for (`rollover::handoff_prompt`), rollover/cold seed cap (`seed_from` max_chars, `fit_seed`). Raised from fixed 4 000 / 8 000 (owner 2026-10-26: long jobs forgot context).
 - `CLAUDE_ROLLOVER_TURNS` 100, `CLAUDE_ROLLOVER_TOKENS` 150 000, `CLAUDE_ROLLOVER_PUSH_TOKENS` 120 000 (200k window) (all floor 0, 0 = that trigger off): size / push rollover limits (`rollover::should_rollover`).
-- Tests: `crates/bot/tests/claude_run.rs` `settings_clamp_autocompact_and_default`.
+- `CLAUDE_TRANSPORT` "sdk" (`ClaudeSettings::sdk`): `sdk` (or blank, or an unknown value: WARN `claude: transport unknown`) = each claude run is one SDK-mode process (`backends/claude_sdk.rs`, [claude](claude.md#transport)); `print` = the old one-shot `-p` run through `runner::run_cli`.
+- Tests: `crates/bot/tests/claude_run.rs` `settings_clamp_autocompact_and_use_defaults`.
 
 ## agy settings (`bot::agy::AgySettings::from_settings`)
 - The `[saengharness] agy_code_api` key is gone (2026-12-02, [agy-api](agy-api.md#agy-api--retired-record)): the

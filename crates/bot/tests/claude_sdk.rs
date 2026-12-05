@@ -453,6 +453,41 @@ fn recorded_interrupt_ends_the_turn() {
     cli.join().unwrap();
 }
 
+/// The SDK spawn runs `Program::Claude` (`CLAUDE_COMMAND`) and logs under the claude prefix, so
+/// `diag log --grep "claude: "` finds it; the agy spawn keeps `agy: acp`. Driven with this test
+/// binary as the "claude" exe (`--list` prints and exits).
+#[test]
+fn sdk_spawn_runs_the_claude_command_and_logs_under_the_claude_prefix() {
+    let log = crate::fake::captured();
+    let exe = std::env::current_exe().unwrap();
+    let launch = bot::agy::acp::Launch {
+        inputs: common::process::ProgramInputs {
+            claude_command: Some(exe.to_string_lossy().into_owned()),
+            ..Default::default()
+        },
+        args: vec!["--list".into()],
+        cwd: std::env::temp_dir(),
+        env: std::env::vars().collect(),
+        show_tool_consoles: false,
+        job_id: None,
+    };
+    let procs = bot::kill_job::JobProcs::default();
+    let mut conn = (bot::claude::sdk::real_spawn())(&launch, &procs).unwrap();
+    assert!(conn.pid.is_some());
+    let mut first = String::new();
+    conn.reader.read_line(&mut first).unwrap();
+    assert!(
+        !first.is_empty(),
+        "the spawned exe wrote to the piped stdout"
+    );
+    (conn.kill)();
+    let lines = log.borrow().clone();
+    for want in ["claude: sdk spawned", "claude: sdk process ended"] {
+        assert!(lines.iter().any(|l| l.contains(want)), "{want}: {lines:?}");
+    }
+    assert!(!lines.iter().any(|l| l.contains("agy: acp")), "{lines:?}");
+}
+
 #[test]
 fn recorded_resume_keeps_the_session_id() {
     let (mut c, cli) = replay("resume.jsonl", Policy::allow_all());

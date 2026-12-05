@@ -132,13 +132,30 @@ pub type Spawn = dyn Fn(&Launch, &crate::kill_job::JobProcs) -> std::io::Result<
 /// `agy acp` through `Program::Agy` with piped stdio, in a kill-on-close job, registered on the
 /// job's pid map so `!kill` reaches it. stderr is drained on its own thread.
 pub fn real_spawn() -> Arc<Spawn> {
-    Arc::new(|launch, procs| {
-        use common::process::{
-            ConsoleMode, JobObject, Program, SpawnSpec, kill_process_tree, std_command,
-        };
+    spawn_program(common::process::Program::Agy)
+}
+
+/// One log line under the spawning backend's prefix: `agy: acp <event>` for `Program::Agy`,
+/// `claude: sdk <event>` for `Program::Claude` (the SDK transport, `claude::sdk::real_spawn`).
+macro_rules! spawn_log {
+    ($claude:expr, $level:ident, $event:literal, $($field:tt)*) => {
+        if $claude {
+            tracing::$level!($($field)* concat!("claude: sdk ", $event))
+        } else {
+            tracing::$level!($($field)* concat!("agy: acp ", $event))
+        }
+    };
+}
+
+/// [`real_spawn`] for any stdio agent `program` (`Program::Agy`, or `Program::Claude` for the
+/// claude SDK transport); log lines carry that backend's prefix.
+pub fn spawn_program(program: common::process::Program) -> Arc<Spawn> {
+    let claude = matches!(program, common::process::Program::Claude);
+    Arc::new(move |launch, procs| {
+        use common::process::{ConsoleMode, JobObject, SpawnSpec, kill_process_tree, std_command};
         use std::process::Stdio;
         let mut cmd = std_command(&SpawnSpec {
-            program: &Program::Agy,
+            program: &program,
             inputs: &launch.inputs,
             args: launch.args.iter().map(Into::into).collect(),
             cwd: Some(launch.cwd.clone()),
@@ -160,7 +177,8 @@ pub fn real_spawn() -> Arc<Spawn> {
             procs.children.set_job(id, pid);
             procs.clear_turn_finished(id);
         }
-        tracing::info!(pid, job = launch.job_id.as_deref().unwrap_or("-"), cwd = %launch.cwd.display(), "agy: acp spawned");
+        let job_label = launch.job_id.as_deref().unwrap_or("-");
+        spawn_log!(claude, info, "spawned", pid, job = job_label, cwd = %launch.cwd.display(),);
         let (Some(stdin), Some(stdout), Some(mut err)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
@@ -182,7 +200,8 @@ pub fn real_spawn() -> Arc<Spawn> {
                         .push_str(&String::from_utf8_lossy(&buf[..n]));
                 }
             })
-            .inspect_err(|e| tracing::warn!(error = %e, "agy: acp stderr drain not started"))
+            .inspect_err(|e| spawn_log!(claude, warn, "stderr drain not started", error = %e,))
+            // silent-ok: logged by `spawn_log!` (WARN `<prefix> stderr drain not started`) just above
             .ok();
         let mut drain = drain;
         let mut done = false;
@@ -202,7 +221,7 @@ pub fn real_spawn() -> Arc<Spawn> {
                     }
                     Ok(None) => return None,
                     Err(e) => {
-                        tracing::warn!(pid, error = %e, "agy: acp exit poll failed");
+                        spawn_log!(claude, warn, "exit poll failed", pid, error = %e,);
                         return None;
                     }
                 }
@@ -223,7 +242,7 @@ pub fn real_spawn() -> Arc<Spawn> {
                 // silent-ok: the drain thread only appends to a buffer
                 let _ = h.join();
             }
-            tracing::info!(pid, "agy: acp process ended");
+            spawn_log!(claude, info, "process ended", pid,);
         };
         Ok(Conn {
             reader: Box::new(std::io::BufReader::new(stdout)),
