@@ -113,6 +113,7 @@ Design: [agy-acp-backend](designs/agy-acp-backend.md). Wired by `backends/agy_tu
 ## Tool trimming
 Design CS.4 ([claude-sdk-protocol](designs/claude-sdk-protocol.md#design-tool-trimming-all-backends)): the CLI's own ACP field only.
 - `AGY_DISABLED_TOOLS` (list, default `["schedule", "run_workflow"]` = OpenBot `acp-flavor-antigravity.ts` `sessionMeta`): `agy_turn.rs` sets `AcpClient::disabled_tools`; `open_session` adds `_meta: {antigravity: {disabledTools: [...]}}` to `session/new` and to the `session/resume`/`session/load` reopen (as OpenBot). Empty list = no `_meta`.
+  - Live check 2026-12-05 (agy 1.5.24): the field is accepted but not honored (a disabled `read_file` still ran); the default is kept as harmless ([spikes](spikes.md#cli-tool-trimming-live-checks-2026-12-05)).
 - Log: INFO `agy: acp tools disabled` (`tools`, comma-joined) per session open that carries it.
 
 ## Models (`agy/profile.rs` `DbStore`)

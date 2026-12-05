@@ -85,8 +85,9 @@ prompt text, device code (only `has_code`, URL host).
   `cargo xtask test-bot` cannot start. Unblock: the owner copies `config.toml` to `.dev/` with the
   test channel set, then one `!grok` turn + `!grok login` on a signed-out machine.
 - Recordings: `tests/fixtures/grok_acp/*.jsonl` (moved out of `tests/grok_acp.rs` 2026-12-05).
-- Tool trimming beyond `--deny send_feedback`: deferred; `--tools` on `agent stdio` unverified and
-  built-in tool names not recorded ([cli-tool-trimming](designs/cli-tool-trimming.md) Non-goals).
+- Tool trimming: `--tools` / `--disallowed-tools` do not shrink the tool schema on `agent stdio`
+  (1.0.97); only `--disable-web-search` does. Tool names and the `GROK_DENY_TOOLS` proposal:
+  [cli-tool-trimming](designs/cli-tool-trimming.md) round 2.
 
 ## Terms guard
 The CLI runs as itself (own login `~/.grok/auth.json`, own updater off via `--no-auto-update`);
