@@ -229,6 +229,16 @@
 - `GROK_DENY_TOOLS` (list) `["send_feedback"]`: one `--deny <tool>` each before `agent`; `[]` = none.
 - `GROK_LOGIN_TIMEOUT_S` 600, clamped 10..=86400: how long `!grok login` waits for the device sign-in.
 
+## codex settings (`bot::codex::CodexSettings::from_settings`, [codex-cli](codex-cli.md#config-keys))
+- `CODEX_COMMAND` "": exe path, trimmed; blank = `codex` on PATH (`Program::Codex`).
+- `CODEX_TIMEOUT_MS` 3 600 000, clamped 1000..: one turn (past it `turn/interrupt`, 10 s grace, then tree kill).
+- `CODEX_MODEL` "", `CODEX_EFFORT` "": env default model / effort of the `codex` model store; blank = the CLI decides; an effort the model does not list is dropped (WARN).
+- `CODEX_SANDBOX` "workspace-write" (`read-only|workspace-write|danger-full-access`), `CODEX_APPROVAL_POLICY` "never": `thread/start` / `thread/resume`; blank = these defaults.
+- `CODEX_WEB_SEARCH` "live" (`disabled`): thread `config.web_search`.
+- `CODEX_DISABLED_FEATURES` (list) `[]`: `features.<name> = false` each in the thread `config`.
+- `CODEX_CONFIG_OVERRIDES` (list) `[]`: one `-c <key=value>` each before the subcommand (turn, login, logout).
+- `CODEX_LOGIN_TIMEOUT_S` 600, clamped 10..=86400: how long `!codex login` waits for the device sign-in.
+
 ## Progress settings (`bot::live_progress::Settings::from_settings`, `bot::bg_check::BgCheck::concurrency`)
 - Detail: [progress](progress.md). Each one is in `config.example.toml`.
 - `LIVE_CLI_PROGRESS`, default on: a thread with no stored `!progress` choice shows the ⏳ live card. example `true`.

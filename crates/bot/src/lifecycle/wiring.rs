@@ -208,6 +208,11 @@ pub fn build(env: Env) -> Result<Wiring, super::BootError> {
         &settings.str(keys::GROK_EFFORT),
     ));
     let grok_env_default = settings.str(keys::GROK_MODEL).trim().to_owned();
+    let codex_store = Arc::new(crate::codex::profile::DbStore::new(
+        open()?,
+        &settings.str(keys::CODEX_EFFORT),
+    ));
+    let codex_env_default = settings.str(keys::CODEX_MODEL).trim().to_owned();
     // A bad `[pricing_*]` section never costs the boot: turns are priced from the embedded table.
     let prices = or_off!(
         common::config::pricing::read(settings.config_file()),
@@ -579,6 +584,11 @@ pub fn build(env: Env) -> Result<Wiring, super::BootError> {
                         env_default: grok_env_default,
                         store: grok_store,
                     },
+                    Backend {
+                        key: crate::model_resolve::CODEX.to_owned(),
+                        env_default: codex_env_default,
+                        store: codex_store,
+                    },
                 ],
                 profiles: Some(profiles),
             });
@@ -640,6 +650,9 @@ pub fn build(env: Env) -> Result<Wiring, super::BootError> {
             }
             if !crate::grok::login::install(Arc::new(backends.grok_login())) {
                 tracing::warn!("grok: login already installed, kept the first");
+            }
+            if !crate::codex::login::install(Arc::new(backends.codex_login())) {
+                tracing::warn!("codex: login already installed, kept the first");
             }
             let backends = Arc::new(backends);
             if let Some(teacher) = teacher {

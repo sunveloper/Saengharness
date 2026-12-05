@@ -1009,3 +1009,10 @@ this page is only for what bites every task. Append; correct a fact only with "(
 - Root cause (confirmed): the shell guard counts every source/test file a command changes in any checkout as an orchestrator write; a merge into `main` rewrites those files in the main checkout. The first `xtask merge` of the same session passed only because the guard judged the orchestrator's own worktree.
 - Fix: nothing to undo (main == origin/main, tree clean). Route the owner's merge order through `merge_main`, or have the owner run `cargo xtask merge` by hand.
 - Lesson: the orchestrator never runs a command that rewrites tracked code in another checkout, merges included.
+
+## Coder brief: a directory entry in `files.write` does not cover the files under it (2026-12-05)
+
+- Symptom: GK1 coder (grok ACP) got `tests/fixtures/grok_acp/` in `files.write`, yet both a shell write and the Write tool on `tests/fixtures/grok_acp/*.jsonl` were refused (two strikes); recordings ended up inline in `crates/bot/tests/grok_acp.rs`.
+- Root cause (suspected): the write-scope guard matches globs, so a bare directory path with a trailing `/` matches no file inside it.
+- Fix: none yet; the recordings stay inline (deviation in `docs/designs/grok-cli-backend.md`).
+- Lesson: give a coder a glob (`tests/fixtures/<dir>/**`), never a bare directory, in `files.write`.

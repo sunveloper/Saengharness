@@ -38,8 +38,17 @@ fn eval_and_its_alias_match() {
 /// A retired backend is matched, so it gets its reply, not a job.
 #[test]
 fn a_retired_backend_matches_itself_not_a_live_one() {
-    assert_eq!(match_shorthand("codex"), Some("codex"));
+    assert_eq!(match_shorthand("copilot"), Some("copilot"));
     assert_eq!(match_shorthand("openai"), Some("openai"));
+}
+
+/// `codex` is a live backend again; `!chatgpt` (its label) is an alias of it.
+#[test]
+fn codex_and_its_chatgpt_alias_match_the_codex_backend() {
+    assert_eq!(match_shorthand("codex"), Some("codex"));
+    assert_eq!(match_shorthand("chatgpt"), Some("codex"));
+    assert_eq!(match_shorthand("ChatGPT"), Some("codex"));
+    assert_eq!(match_shorthand("chatgtp"), Some("codex"), "typo");
 }
 
 #[test]

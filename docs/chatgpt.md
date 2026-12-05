@@ -1,5 +1,7 @@
 # chatgpt — the Codex CLI's ChatGPT subscription behind a local OpenAI-compatible API
 
+The Codex CLI as its own backend (`!codex` / `!chatgpt`, `codex app-server`) is [codex-cli](codex-cli.md).
+
 `ChatGPT (Subscription)` is Anvil provider `chatgpt` (`[provider_chatgpt]`, display name in
 [dashboard](dashboard.md#backend-taxonomy)). `bot::chatgpt_api` serves
 `POST /chatgpt/v1/chat/completions` (streaming and one-shot), `GET /chatgpt/v1/models` and

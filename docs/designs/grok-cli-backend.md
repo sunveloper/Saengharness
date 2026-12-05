@@ -167,9 +167,9 @@ Noncommercial, so no code is copied. The Anvil provider `grok` (`[provider_grok]
    section.
 
 ## Deviations (drift review 2026-12-05)
-- Recordings (grok 1.0.97, redacted) live inline in `crates/bot/tests/grok_acp.rs`
-  (`rec_new_prompt`, `rec_resume_tool`, `rec_resume_gone`, `REC_AUTH_REQUIRED`), not in
-  `tests/fixtures/grok_acp/`: the child write guard refused that directory. Move them when the guard allows.
+- Recordings (grok 1.0.97, redacted) moved from inline consts in `crates/bot/tests/grok_acp.rs` to
+  `tests/fixtures/grok_acp/{signed_in_new_prompt,signed_in_resume_tool,signed_in_resume_gone,auth_required}.jsonl`
+  on 2026-12-05 (`{dir, msg}` lines as in `tests/fixtures/agy_acp/`).
 - `costUsdTicks` unit confirmed: 1 tick = 1e-10 USD (two turns matched Grok 4.7 Fast pricing exactly).
 - Grok `inputTokens` includes cached reads: `TurnUsage.tokens.input = inputTokens - cachedReadTokens`;
   `modelCalls` maps to `calls`.

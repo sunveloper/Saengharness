@@ -30,6 +30,8 @@ pub const CLAUDE: &str = "claude";
 pub const AGY: &str = "agy";
 /// The Grok CLI backend's key (`grok agent stdio`, `docs/grok-cli.md`).
 pub const GROK: &str = "grok";
+/// The Codex CLI backend's key (`codex app-server`, label `ChatGPT`, `docs/codex-cli.md`).
+pub const CODEX: &str = "codex";
 
 /// The model / effort / account a run uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,6 +81,11 @@ pub trait ModelStore: Send + Sync {
     fn discovered(&self, offered: &[(String, String)]) {
         // silent-ok: a fixed-table store has nothing to learn
         let _ = offered;
+    }
+    /// Whether a turn should re-read the CLI's model list (codex: none cached, or older than an
+    /// hour). Default: never.
+    fn refresh_due(&self) -> bool {
+        false
     }
 }
 

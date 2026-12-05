@@ -1,0 +1,5 @@
+{"dir":"out","msg":{"id":1,"method":"initialize","params":{"clientInfo":{"name":"saengharness","title":"Saengharness","version":"0.1.0"},"capabilities":{"experimentalApi":true}}}}
+{"dir":"in","msg":{"id":1,"result":{"userAgent":"saengharness/0.173.0 (Windows 10.0.26100; x86_64) xterm-256color (saengharness; 0.1.0)","codexHome":"C:/example/.codex","platformFamily":"windows","platformOs":"windows"}}}
+{"dir":"out","msg":{"method":"initialized","params":{}}}
+{"dir":"out","msg":{"id":2,"method":"thread/resume","params":{"threadId":"00000000-0000-4000-8000-0000000000ff","cwd":"C:/example/work","approvalPolicy":"never","sandbox":"read-only","config":{"web_search":"disabled","features":{"goals":false}}}}}
+{"dir":"in","msg":{"error":{"code":-32600,"message":"no rollout found for thread id 00000000-0000-4000-8000-0000000000ff"},"id":2}}

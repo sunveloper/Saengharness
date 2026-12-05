@@ -8,11 +8,13 @@ memory, and a control panel you drive with buttons.
 
 - **Threads are workspaces.** Bind a Discord thread to a folder; each message is a turn the agent
   takes with its tools. Jobs, progress cards, artefacts and follow-ups stay in that thread.
-- **Four backends.** The Claude CLI, **Anvil** (the built-in harness, backend key `anvil`, was
+- **Five backends.** The Claude CLI, **Anvil** (the built-in harness, backend key `anvil`, was
   `harness`), which drives any OpenAI-compatible API (DeepSeek, GLM, OpenCode Go, Grok, llama.cpp
   and other local servers), **Gemini** (`agy`): the locally installed Antigravity CLI over ACP
-  (`agy acp`, sign-in with `!agy login`, [agy](docs/agy.md)), or **Grok** (`grok`): the Grok Build
-  CLI over ACP (`grok agent stdio`, sign-in with `!grok login`, [grok-cli](docs/grok-cli.md)). Model, reasoning effort and Anvil
+  (`agy acp`, sign-in with `!agy login`, [agy](docs/agy.md)), **Grok** (`grok`): the Grok Build
+  CLI over ACP (`grok agent stdio`, sign-in with `!grok login`, [grok-cli](docs/grok-cli.md)), or
+  **ChatGPT** (`codex`, alias `!chatgpt`): the OpenAI Codex CLI through `codex app-server` (sign-in
+  with `!codex login`, [codex-cli](docs/codex-cli.md)). Model, reasoning effort and Anvil
   profile are picked per thread. The bot's `/agy/v1` proxy stays retired ([agy-api](docs/agy-api.md#agy-api--retired-record)).
 - **Agent tools.** Read and write files (images are OCR'd), run a terminal with background tasks,
   search code through a tree-sitter symbol index, search the web and read pages, and drive a
@@ -82,7 +84,7 @@ Each page is written for the agent or developer who has to change that feature n
   [orchestrator](docs/orchestrator.md) ([extra checkouts](docs/orchestrator.md#extra-checkouts), [EGM personas](docs/orchestrator.md#egm-personas), roles, role skills, rule-guard pairing, guards, merge and handover, [design record](docs/orchestrator.md#design-record), [unattended approvals](docs/designs/task-unattended-approvals.md)),
   [prompt-eval](docs/prompt-eval.md).
 - **Backends** — [claude](docs/claude.md), [claude-accounts](docs/claude-accounts.md),
-  [agy](docs/agy.md), [grok-cli](docs/grok-cli.md), [cc-api](docs/cc-api.md), [claude-api](docs/claude-api.md), [agy-api](docs/agy-api.md), [opencode-go](docs/opencode-go.md), [opencode-api](docs/opencode-api.md), [grok](docs/grok.md), [chatgpt](docs/chatgpt.md), [api-proxy](docs/api-proxy.md), [llm](docs/llm.md).
+  [agy](docs/agy.md), [grok-cli](docs/grok-cli.md), [codex-cli](docs/codex-cli.md), [cc-api](docs/cc-api.md), [claude-api](docs/claude-api.md), [agy-api](docs/agy-api.md), [opencode-go](docs/opencode-go.md), [opencode-api](docs/opencode-api.md), [grok](docs/grok.md), [chatgpt](docs/chatgpt.md), [api-proxy](docs/api-proxy.md), [llm](docs/llm.md).
 - **Memory** — [memory-store](docs/memory-store.md), [memory-inject](docs/memory-inject.md),
   [memory-feed](docs/memory-feed.md), [curated-memory](docs/curated-memory.md),
   [preferences](docs/preferences.md), [continuity](docs/continuity.md),
