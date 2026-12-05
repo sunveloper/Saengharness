@@ -12,8 +12,9 @@ result with measured numbers; a fully ticked section moves verbatim to `docs/don
 
 ## Open work — claude backend over the Agent SDK protocol (owner 2026-12-05, design docs/designs/claude-sdk-protocol.md)
 Scope: the `claude` CLI backend only, plus tool trimming for claude and agy. Anvil providers (`grok`, `chatgpt`, `cc`, ...) are never touched (owner 2026-12-05).
-- [ ] CS.1 spike: real `claude` SDK-mode exchange (init, prompt with a tool use + `can_use_tool`, `interrupt`, `--resume`) to `tests/fixtures/claude_sdk/` (redacted), `docs/spikes.md` row — verify: fixtures exist, flag/subtype names recorded.
-- [ ] CS.2 `claude/sdk.rs` + `claude/permission.rs` — verify: `cargo test -p bot --test all claude_sdk`.
+- [x] CS.1 spike: real `claude` SDK-mode exchange (init, prompt with a tool use + `can_use_tool`, `interrupt`, `--resume`) to `tests/fixtures/claude_sdk/` (redacted), `docs/spikes.md` row — verify: fixtures exist, flag/subtype names recorded. Done 2026-12-05: CLI 2.1.334, 5 fixtures (`init_tool_allow`, `tool_deny`, `interrupt`, `unknown_subtype`, `resume`), [spikes](docs/spikes.md#claude-agent-sdk-protocol-2026-12-05).
+- [x] CS.2 `claude/sdk.rs` + `claude/permission.rs` — verify: `cargo test -p bot --test all claude_sdk`. Done 2026-12-05: 14 tests pass (9 scripted, 5 fixture replays).
+  - Open for CS.3: `sdk.rs` has no `real_spawn`/`Conn` yet (reuse `agy::acp::Conn` shape); `TurnOutcome.stdout` feeds the existing `stream.rs` parsers.
 - [ ] CS.3 wire into `claude/run.rs` behind `CLAUDE_TRANSPORT` (default `sdk`, `print` = old path) — verify: `cargo test -p bot --test all claude`.
 - [ ] CS.4 tool trimming: `CLAUDE_DISALLOWED_TOOLS`, `AGY_DISABLED_TOOLS` (ACP `_meta.antigravity.disabledTools`) — verify: `cargo test -p bot --test all claude_sdk agy_acp`.
 - [ ] CS.5 later: delete the print transport after the owner confirms the SDK path; designs for the grok (`grok agent stdio`, ACP) and ChatGPT (`codex app-server`) CLI backends.
