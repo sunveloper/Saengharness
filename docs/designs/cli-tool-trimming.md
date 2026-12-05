@@ -41,6 +41,12 @@ for a live recording of their tool names (next round).
   - Dropped: `image_generation`, `browser_use` (Anvil has `browser` only on a separate agent),
     `computer_use`, `apps` (ChatGPT connectors), `sleep_tool`.
   - A name the CLI lacks is dropped from the default with a note in Deviations.
+  - Measured 2026-12-05 (codex 0.173.0, `gpt-6-luna`, effort low, sandbox read-only, fresh thread,
+    one-word turn, `thread/tokenUsage/updated` `last.inputTokens`, cache 0): all five off 12752;
+    all five on 13829 (+1077, +8.4%). One on at a time: `image_generation` +537, `apps` +453,
+    `sleep_tool` +87, `browser_use` 0, `computer_use` 0 (no schema sent in this setup; they may add
+    tokens on another OS/sandbox or once a browser/plugin is present). The cost repeats every model
+    call of a turn, mostly as cached input after the first.
 
 ## Non-goals
 - grok (`--tools` on `agent stdio` unverified) and agy (`disabledTools` names unknown).
