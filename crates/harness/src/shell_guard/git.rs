@@ -108,6 +108,8 @@ pub(super) struct Snap {
     /// The branch the child works on: `branch`, or while a stopped rebase detached HEAD the
     /// branch it rewrites (`rebase-merge|rebase-apply/head-name`); "" = none.
     pub own_ref: String,
+    /// `MERGE_HEAD` commit; "" = no merge in progress.
+    pub merge_head: String,
     entries: BTreeMap<String, Entry>,
     /// Roots (`dir/`) of linked worktrees nested in this tree: another checkout, never judged.
     nested: Vec<String>,
@@ -202,6 +204,7 @@ pub(super) fn snapshot(root: &Path) -> Result<Snap, String> {
         branch.clone()
     };
     Ok(Snap {
+        merge_head: commit_of(root, "MERGE_HEAD").unwrap_or_default(), // silent-ok: no merge in progress
         head: git(root, &["rev-parse", "-q", "--verify", "HEAD"]).unwrap_or_default(), // silent-ok: unborn HEAD = no commit yet
         branch,
         own_ref,
@@ -674,6 +677,48 @@ pub(super) fn is_trusted(root: &Path, target: &str, tips: &[String]) -> bool {
         )
         .is_ok() // silent-ok: exit 1 = not an ancestor
     })
+}
+
+/// A refused merge leaves `MERGE_HEAD` and a staged index behind: `git merge --abort` returns
+/// index and worktree to the pre-merge HEAD. No-op when `pre` already had a merge going or none
+/// is in progress now. `true` = a merge was aborted.
+pub(super) fn abort_new_merge(root: &Path, pre: &Snap) -> Result<bool, String> {
+    if !pre.merge_head.is_empty() || commit_of(root, "MERGE_HEAD").is_none() {
+        return Ok(false);
+    }
+    git(root, &["merge", "--abort"]).map(|_| true)
+}
+
+/// True when `command` is one plain `git [-c user.*=..] rebase <ref>` (no other flag, no shell
+/// syntax), HEAD is on a non-main branch and `<ref>` is a commit trusted by `tips` (the
+/// orchestrator's own-branch rebase onto origin/main or another reviewed tip).
+pub(super) fn own_rebase_trusted(root: &Path, command: &str, tips: &[String]) -> bool {
+    if command.contains([';', '&', '|', '\n', '$', '`', '<', '>', '(', ')', '"', '\'']) {
+        return false;
+    }
+    let mut words = command.split_whitespace();
+    if words.next() != Some("git") {
+        return false;
+    }
+    let mut word = words.next();
+    while word == Some("-c") {
+        match words.next() {
+            Some(kv) if kv.starts_with("user.name=") || kv.starts_with("user.email=") => {}
+            _ => return false,
+        }
+        word = words.next();
+    }
+    let (Some("rebase"), Some(target), None) = (word, words.next(), words.next()) else {
+        return false;
+    };
+    if target.starts_with('-') {
+        return false;
+    }
+    let on_branch = git(root, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default(); // silent-ok: detached = not an own branch
+    if on_branch.is_empty() || is_main(&on_branch) {
+        return false;
+    }
+    commit_of(root, target).is_some_and(|c| is_trusted(root, &c, tips))
 }
 
 /// MM.7: the remote-tracking ref `refs/remotes/<r>/<main|master>` that proves local `name`

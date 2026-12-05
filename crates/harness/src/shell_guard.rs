@@ -735,6 +735,28 @@ fn undo(
     };
     // The restore's own third snapshot compares content; the on-disk presence is re-checked too
     // so "restored" is never said while a path is still (or no longer) there.
+    // A refused merge that stopped before its commit leaves MERGE_HEAD and a staged index: abort
+    // it so the restore ends in the clean pre-merge state, not a half merge.
+    let head = head.and_then(|()| match git::abort_new_merge(root, pre) {
+        Ok(aborted) => {
+            if aborted {
+                log(
+                    Level::Info,
+                    "policy: merge aborted",
+                    json!({"op": "shell_guard.merge_abort", "role": role.id(), "layer": layer, "paths": paths}),
+                );
+            }
+            Ok(())
+        }
+        Err(error) => {
+            log(
+                Level::Error,
+                "policy: merge abort failed",
+                json!({"op": "shell_guard.merge_abort", "role": role.id(), "layer": layer, "error": error, "next": "path restore only"}),
+            );
+            Ok(()) // the path restore below still runs and is verified
+        }
+    });
     let outcome = split.and_then(|(keep, _)| {
         head.and_then(|()| git::restore(root, pre, &keep))
             .and_then(|()| git::presence_mismatch(root, pre, &keep))

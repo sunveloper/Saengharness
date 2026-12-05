@@ -878,6 +878,23 @@ async fn a_conflict_resolution_the_child_authored_is_refused_and_undone() {
 }
 
 #[tokio::test]
+async fn a_refused_orchestrator_merge_leaves_no_merge_head_and_a_clean_index() {
+    let r = repo();
+    with_other(&r);
+    let pre = git(&r.root, &["rev-parse", "HEAD"]);
+    // `$g` hides the merge from layer 3, so layers 4-5 judge what it left (HEAD unmoved).
+    let command = format!(
+        "g=git; $g -c user.name=t -c user.email=t@example.invalid merge --no-ff --no-commit other"
+    );
+    let out = orchestrator_run(&r, &command).await;
+    assert_restored(&out.expect("merge judged"), 4, &["src/lib.rs"]);
+    assert!(!r.root.join(".git/MERGE_HEAD").exists(), "MERGE_HEAD left");
+    assert_eq!(git(&r.root, &["status", "--porcelain"]), "");
+    assert_eq!(git(&r.root, &["rev-parse", "HEAD"]), pre);
+    assert_eq!(r.read("src/lib.rs").unwrap(), LIB);
+}
+
+#[tokio::test]
 async fn a_rebase_onto_the_target_keeps_what_it_brought_in() {
     let r = repo();
     with_other(&r);

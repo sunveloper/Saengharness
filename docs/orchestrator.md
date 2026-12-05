@@ -692,6 +692,11 @@ role can still write any file through `run_terminal_command` (documented ceiling
   `policy: brought-in paths excused`; target not trusted: INFO `policy: brought-in target
   untrusted`. Guard git calls run with `GIT_NO_REPLACE_OBJECTS=1`. Authored paths stay judged;
   a mixed commit (brought-in + authored out-of-scope) is moved back whole (ponytail ceiling).
+- Refused merge restore (feedback #18/#19): `shell_guard.rs::undo` runs `git::abort_new_merge`
+  (`git merge --abort`) when `MERGE_HEAD` exists after the call and `Snap.merge_head` was empty at
+  the pre-call snapshot, so a refused merge ends with no `MERGE_HEAD` and no staged leftovers. INFO
+  `op=shell_guard.merge_abort`; failure ERROR `policy: merge abort failed` (the path restore still
+  runs and is verified). A merge already in progress before the call is left alone.
 - Own ref (cpp item 28, W1): `Snap.own_ref` = `symbolic-ref -q HEAD`, else `rebase-merge/head-name` /
   `rebase-apply/head-name`; every `own` site (`after_call`, `adopt_outside`, `turn_end`,
   `trusted_tips`) reads it, so a child's `rebase --continue` on its own branch (detached HEAD
