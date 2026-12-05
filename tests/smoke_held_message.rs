@@ -1,4 +1,4 @@
-//! Live smoke (held message cards, [held-message](../docs/held-message.md), S11.290): one held
+//! Live smoke (held message cards, [held-message](../docs/held-message.md), S11.292): one held
 //! card per state is posted into the Discord test channel through the real REST client, read
 //! back, and its 3 buttons checked against the design's state table: label, enabled/disabled,
 //! the custom id the click parser reads back, and no ✖ (`DeleteButton::Never`). Every card is
