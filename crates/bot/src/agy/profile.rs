@@ -26,18 +26,26 @@ pub struct ModelSpec {
     pub efforts: &'static [&'static str],
 }
 
+/// Offline fallback: the Gemini base models agy 1.5.24 offers over ACP (CLI order, ladders from
+/// its `{model}-{effort}` ids). Orchestrator and Claude ids stay reachable via the discovered list.
 pub const MODELS: &[ModelSpec] = &[
     ModelSpec {
-        id: "gemini-3.8-flash",
-        label: "Gemini 3.8 Flash",
-        emoji: "⚡",
+        id: "gemini-4-neon",
+        label: "Gemini 4 Neon",
+        emoji: "💡",
+        efforts: &["low", "medium", "high", "xhigh"],
+    },
+    ModelSpec {
+        id: "gemini-4-carbon",
+        label: "Gemini 4 Carbon",
+        emoji: "⚫",
         efforts: &["low", "medium", "high"],
     },
     ModelSpec {
-        id: "Gemini 4 Argon",
-        label: "Gemini 4 Argon (Ultra)",
-        emoji: "💎",
-        efforts: &[],
+        id: "gemini-4-hydrogen",
+        label: "Gemini 4 Hydrogen",
+        emoji: "💧",
+        efforts: &["low", "medium", "high", "xhigh"],
     },
 ];
 
@@ -47,16 +55,8 @@ impl ModelSpec {
     pub fn description(&self) -> &'static str {
         if !MODELS.iter().any(|m| m.id == self.id) {
             ""
-        } else if self.efforts.is_empty() {
-            t!(
-                th: "ต้องใช้แผน Ultra — ไม่มี effort",
-                en: "Needs the Ultra plan — no effort"
-            )
         } else {
-            t!(
-                th: "`gemini-3.8-flash` — เร็ว เลือก effort ได้",
-                en: "`gemini-3.8-flash` — fast, effort is selectable"
-            )
+            t!(th: "เลือก effort ได้", en: "Effort is selectable")
         }
     }
 }
@@ -167,6 +167,14 @@ impl Profile {
             .trim();
         if spec(Some(model)).is_some() {
             p.model = Some(model.to_string());
+        } else if !model.is_empty() {
+            // A model the CLI no longer offers (e.g. a dropped `gemini-3.8-flash`): no override.
+            tracing::warn!(
+                model,
+                outcome = "default",
+                reason = "model not offered",
+                "agy: profile model dropped"
+            );
         }
         if let Some(stored) = raw.get("efforts").and_then(|v| v.as_object()) {
             // Every stored model on a ladder, so a discovered model keeps its effort too.

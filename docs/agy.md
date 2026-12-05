@@ -22,7 +22,7 @@ Retired 2026-12-02, back 2026-12-05 as an ACP backend: a turn spawns the unmodif
 - `extra_env(lounge_url)` = `[("SAENGHARNESS_LOUNGE_URL", url)]`.
 
 ## Profile (`agy/profile.rs`)
-- `MODELS`: `gemini-3.8-flash` (efforts low/medium/high), `Gemini 4 Argon` (no efforts). `DEFAULT_EFFORT` = `medium`; `DEFAULT_OPTION` = `__default__` (select value for "no model").
+- `MODELS` (offline fallback when no CLI list was discovered; agy 1.5.24 ACP offer, CLI order, fixture `tests/fixtures/agy_acp/signed_in_new_prompt.jsonl`): `gemini-4-neon` Gemini 4 Neon (low/medium/high/xhigh), `gemini-4-carbon` Gemini 4 Carbon (low/medium/high), `gemini-4-hydrogen` Gemini 4 Hydrogen (low/medium/high/xhigh). `gemini-pro-orchestrator*` and `claude-*` are left out: reachable via the discovered list only. Dropped 2026-12-05: `gemini-3.8-flash`, `Gemini 4 Argon` (not offered any more); a stored profile naming one loads as no override (WARN `agy: profile model dropped`, `model`, `reason=model not offered`); a thread pin on one is passed through as `--model`/ACP pick with no effort. `DEFAULT_EFFORT` = `medium`; `DEFAULT_OPTION` = `__default__` (select value for "no model").
 - `Profile`: `model()`, `effort(model)`, `set_model(..) -> Result<String, ProfileError>`, `set_effort(effort, model)`, `cli_flags(thread_model, fallback, thread_effort) -> (flags, badge)` (model: thread, else profile, else fallback; badge `{label}` or `{label}·{effort}`), `summary()`, `from_json`/`to_json`.
 - Storage: SQLite row, `profile::SCHEMA` (`agy_profile`, single row `id = 1`, `body` JSON); `load(&Connection)` (missing/bad row = default), `save(&Connection, &Profile)` upsert.
 - `ProfileError` messages: `unknown Gemini model: 'x'`, `effort 'e' is not valid for 'm'` / `None`.
