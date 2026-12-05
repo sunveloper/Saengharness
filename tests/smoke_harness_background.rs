@@ -159,7 +159,7 @@ fn background_tasks_run_report_and_die_with_the_turn() {
     let first = tool_result(&bodies, "c1");
     assert_eq!(first["taskId"], "bg-1", "{first}");
     // Feedback theme 20's S line (docs/llm-feedback-triage.md, 2026-11-24): the start message the
-    // model received names the `schtasks` escape for a run longer than the turn.
+    // model received names the keeper escape for a run longer than the turn.
     assert_eq!(
         first["message"],
         harness::tools::terminal::BACKGROUND_STARTED,
@@ -169,7 +169,7 @@ fn background_tasks_run_report_and_die_with_the_turn() {
         first["message"]
             .as_str()
             .unwrap()
-            .contains("schtasks /create"),
+            .contains("keep start <name>"),
         "{first}"
     );
     assert_eq!(tool_result(&bodies, "c2")["taskId"], "bg-2");

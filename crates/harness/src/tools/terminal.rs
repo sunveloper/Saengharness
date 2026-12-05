@@ -710,7 +710,12 @@ pub fn echoed_command(command: &str) -> String {
 const SCRUBBED_ENV_PREFIXES: [&str; 3] = ["SAENGHARNESS_", "ANVIL_", "HARNESS_"];
 const SCRUBBED_ENV_VARS: [&str; 3] = ["DISCORD_BOT_TOKEN", "AZDO_PAT", "CLAUDE_CONFIG_DIR"];
 /// Bot-namespace vars the harness tools read from their own children, kept.
-const KEPT_ENV_VARS: [&str; 1] = [CTX_EXE_ENV];
+const KEPT_ENV_VARS: [&str; 4] = [
+    CTX_EXE_ENV,
+    "SAENGHARNESS_KEEP_URL",
+    "SAENGHARNESS_KEEP_TOKEN",
+    "SAENGHARNESS_KEEP_EXE",
+];
 
 /// `base` minus the scrubbed names, secret-named vars (`common::redact` naming: a `_` segment
 /// ending in TOKEN/KEY/SECRET/PAT/PASSWORD/WEBHOOK) and the bot namespace; returns the kept
@@ -1071,8 +1076,8 @@ pub(super) fn append_evidence_id(out: &str, empty: bool, id: &str) -> String {
 
 /// The `message` of a BACKGROUND start. The last sentence is feedback theme 20's S line
 /// (docs/llm-feedback-triage.md): every child of the turn dies with it (the bot's job object), so
-/// a run longer than the turn needs the one documented escape, a Task Scheduler launch.
-pub const BACKGROUND_STARTED: &str = "Started in the background; the command itself is the task, so do not add `&` (a detached part exits at once and its work goes untracked). Read its output with task_output (a short wait_seconds, post progress between polls; stop: true to kill it; the running report carries elapsed_s). Background tasks end when this turn ends, detached children included (`&`, nohup, start /b). A run that must outlive the turn (a long measurement, a dev server): `schtasks /create /tn <name> /tr \"<cmd> > <log> 2>&1\" /sc once /st 00:00` then `schtasks /run /tn <name>`, and read the log file next turn.";
+/// a run longer than the turn needs the one documented escape, the bot's keeper (docs/keeper.md).
+pub const BACKGROUND_STARTED: &str = "Started in the background; the command itself is the task, so do not add `&` (a detached part exits at once and its work goes untracked). Read its output with task_output (a short wait_seconds, post progress between polls; stop: true to kill it; the running report carries elapsed_s). Background tasks end when this turn ends, detached children included (`&`, nohup, start /b). A run that must outlive the turn (a long measurement, a dev server): when `SAENGHARNESS_KEEP_EXE` is set, run `\"$SAENGHARNESS_KEEP_EXE\" keep start <name> -- <cmd>`, read its output with `keep log <name>` and stop it with `keep stop <name>`.";
 
 /// `command` (cut past 200 chars), `stdout` and a non-empty `stderr`, in the result order.
 pub(super) fn output_pairs(

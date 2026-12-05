@@ -251,9 +251,9 @@ fn terminal_input_validation() {
 }
 
 /// Feedback theme 20's S line (docs/llm-feedback-triage.md): the BACKGROUND start message names
-/// the one escape for a run longer than the turn (`schtasks`), since detached children die too.
+/// the one escape for a run longer than the turn (the keeper), since detached children die too.
 #[test]
-fn the_background_start_message_names_the_schtasks_escape() {
+fn the_background_start_message_names_the_keep_escape() {
     let m = terminal::BACKGROUND_STARTED;
     assert!(
         m.contains("Background tasks end when this turn ends"),
@@ -261,10 +261,10 @@ fn the_background_start_message_names_the_schtasks_escape() {
     );
     assert!(m.contains("detached children included"), "{m}");
     assert!(
-        m.contains("schtasks /create") && m.contains("schtasks /run"),
+        m.contains("keep start <name> -- <cmd>") && m.contains("keep log <name>"),
         "{m}"
     );
-    assert!(m.contains("read the log file next turn"), "{m}");
+    assert!(!m.contains("schtasks"), "{m}");
 }
 
 /// Feedback L#17 (docs/llm-feedback-triage.md theme 18): `timeout` and `cmd` are read as

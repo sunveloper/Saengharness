@@ -1045,6 +1045,7 @@ impl Bot {
 
     /// A thread that is gone (deleted, archived, locked) closes its open gates.
     fn close_gates(&self, channel: u64, reason: &str) {
+        crate::keeper::ui::stop_on_close(channel, reason);
         if let Some(jobs) = &self.jobs {
             let closed = jobs.close_gates_for_thread(channel);
             tracing::info!(channel, closed, reason, "gate: thread gone");

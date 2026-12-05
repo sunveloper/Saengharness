@@ -807,6 +807,23 @@ impl Dispatcher {
                     }
                 }
             }
+            "!kept" => {
+                tracing::info!(channel = cid, "cmd: kept");
+                match crate::keeper::ui::list_card(cid) {
+                    Some(card) => {
+                        if let Err(error) = self.out.send(channel, &card).await {
+                            tracing::error!(channel = cid, %error, "cmd: kept card not sent");
+                        }
+                    }
+                    None => {
+                        self.say(
+                            channel,
+                            t!(th: "ℹ️ keeper ปิดอยู่", en: "ℹ️ The keeper is off"),
+                        )
+                        .await
+                    }
+                }
+            }
             "!skill" | "!skills" if cmds.skills.is_some() => self.skill(cmds, message).await,
             "!learn" if cmds.skills.as_ref().is_some_and(|s| s.learning().is_some()) => {
                 self.learn(cmds, message).await
