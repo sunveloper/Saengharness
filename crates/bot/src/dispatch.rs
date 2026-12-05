@@ -87,7 +87,7 @@ enum Rule {
 }
 
 /// The `!command` chain in the order they are tried.
-const COMMANDS: [(&str, Rule); 41] = [
+const COMMANDS: [(&str, Rule); 42] = [
     // Ahead of the shorthands: bare `!agy` / `!grok` / `!codex` stay the backend switch.
     ("!agy login", Rule::Args),
     ("!grok login", Rule::Args),
@@ -121,6 +121,7 @@ const COMMANDS: [(&str, Rule); 41] = [
     ("!evaluate", Rule::Word),
     ("!browser", Rule::Args),
     ("!goal", Rule::Word),
+    ("!emails", Rule::Word),
     ("!tool", Rule::Word),
     ("!wakeup", Rule::Word),
     ("!feedback", Rule::Word),

@@ -29,7 +29,7 @@ Post-turn audit of the owner's rules. `crates/bot/src/rule_check.rs`; wired in
   `ผู้เขียน N คน (เกิน 25)`. `rule_hook::Context.owner_emails` (serde default empty) carries the set to the
   hook exe and the harness; the harness (`shell_guard::solo`, `tools::merge`) reads it from the file named
   by env `SAENGHARNESS_RULE_HOOK` (`rule_hook::env_owner_emails`; missing = empty set, WARN
-  `op=owner_emails.context_missing`). Addresses are never logged. Card, `!emails` and prompt line: step 2.
+  `op=owner_emails.context_missing`). Addresses are never logged. Card: `owner_emails::card`/`ask` (select, custom_id `saengharness:emails:pick:<repo_slug>`, KIND `emails`, routed in `router.rs` -> `Router::owner_emails`, owner-only) posts at repo bind in `jobs.rs` (after `save_pending_repo`) only when `needs_ask`; more than 25 authors = no card. A pick saves (`click`, picks filtered to the git-log authors) and the card becomes the confirmation reading `load`. `!emails` (dispatch) posts it again whatever `needs_ask` says. Turn prompt gets `[Owner emails for this repo: a, b. Commits by these count as one contributor.]` (`prompt_line`, only with a non-empty set; next to the suite gate line). Payload Commits rules (`assets/prompts/backend_rules.md`, `sub_agent_rules.md`) say listed emails count as one contributor.
 - R5/R6 from `rule_hook::command_hits` over the trace's Bash commands: destructive git (push is
   exempt in a solo repo), full suite/build without the owner asking.
   R6 narrowing (`rule_hook::is_full_suite_or_build`): `npx tsc` with an arg equal (ASCII

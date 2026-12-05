@@ -61,6 +61,8 @@ name, absolute path or one-codebase command. -->
   personal GitHub (`github.com/sunveloper`). Verify per repo before its first commit —
   `git remote -v` and `git log --format=%ae | sort -u` — not once per session. Anything else:
   **never commit** — leave the work in the tree and say so. In doubt, do not commit.
+- Author emails the bot lists as the owner's (a per-turn `[Owner emails for this repo: ...]` line)
+  count as one contributor.
 - No attribution trailer in commit messages unless the repo's own rules give one.
 - A git hook that rejects a commit (any repo): read its message, fix what it names, re-run the
   commit, repeat until it passes. Never bypass a hook in any case: no `--no-verify`, no

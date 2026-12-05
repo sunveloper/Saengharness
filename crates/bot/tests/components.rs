@@ -140,6 +140,17 @@ fn pin_goal_card() {
 }
 
 #[test]
+fn pin_owner_emails_card() {
+    let _th = i18n::scoped(Lang::Th);
+    let m = bot::owner_emails::card(
+        "r1",
+        &["a@example.com".to_owned(), "b@example.com".to_owned()],
+        &["b@example.com".to_owned()],
+    );
+    pin("owner_emails", &m.components, &[]);
+}
+
+#[test]
 fn pin_account_cards() {
     use bot::claude::account::{AccountHooks, AccountSettings, Accounts};
     use bot::claude::account_ui;

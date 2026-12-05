@@ -1466,6 +1466,8 @@ impl Jobs {
         if let Some(repo) = &job.repo {
             tracing::info!(job = %id, channel = cid, path = %repo.display(), "job: repo bound");
             sessions.save_pending_repo(cid, &repo.to_string_lossy());
+            // Owner-emails card (design owner-emails D2): once per new author set.
+            crate::owner_emails::ask(&sessions, out, ch, &repo.to_string_lossy(), false).await;
         }
         let session = match sessions.prepare(cid) {
             Ok(dir) => Some(dir),
@@ -1829,7 +1831,15 @@ impl Jobs {
                     job.kind.allows_suite(),
                 );
                 tracing::info!(job = %id, channel = cid, allowed, "rule hook: suite gate line");
-                format!("{prompt}\n\n{}", rule_check::suite_gate_line(allowed))
+                let owner = sessions
+                    .load_pending_repo(cid)
+                    .map(|r| sessions.with_db(|c| crate::owner_emails::load(c, &r)));
+                let line = owner.as_deref().and_then(crate::owner_emails::prompt_line);
+                let prompt = format!("{prompt}\n\n{}", rule_check::suite_gate_line(allowed));
+                match line {
+                    Some(line) => format!("{prompt}\n\n{line}"),
+                    None => prompt,
+                }
             }
             None => prompt,
         };
