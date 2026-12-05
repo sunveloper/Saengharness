@@ -48,8 +48,50 @@ for a live recording of their tool names (next round).
     tokens on another OS/sandbox or once a browser/plugin is present). The cost repeats every model
     call of a turn, mostly as cached input after the first.
 
+## Round 2: grok and agy (live check 2026-12-05, proposal, not implemented)
+Raw logs in `spikes/grok_tools/`, `spikes/agy_tools/` (gitignored); facts in
+[spikes](../spikes.md#cli-tool-trimming-live-checks-2026-12-05).
+
+### grok 1.0.97 (`grok-4.7` / `grok-4.7-build-fast`)
+- Built-in tools (model self-report, `tool_count=27` in `--debug-file` plus deferred ones):
+  `web_search, open_page, open_page_with_find, x_user_search, x_semantic_search, x_keyword_search,
+  x_thread_fetch, run_terminal_command, read_file, search_replace, list_files|list_dir, grep,
+  kill_command_or_subagent, todo_write, get_command_or_subagent_output, spawn_subagent,
+  scheduler_create, scheduler_delete, scheduler_list, monitor, search_tool, use_tool, workflow,
+  enter_plan_mode, exit_plan_mode, ask_user_question, send_feedback, web_fetch, image_gen,
+  image_edit, image_to_video, reference_to_video, write`. Plus 10 managed-MCP `tasks__*` tools
+  (`Fetched managed MCP gateway tool catalog count=10`). ACP `tool_call` `_meta."x.ai/tool".name`
+  observed: `read_file`, `search_tool` (namespace `grok_build`).
+- Cost (debug `session_context_snapshot`): `tool_definitions_tokens=9662`, `skills_tokens=4010`,
+  `system_prompt_tokens=1209`; one-word turn `inputTokens=18514`.
+- Switch results (tool_definitions_tokens / turn inputTokens):
+  - `grok agent stdio --tools ...` and `grok agent --tools ...`: rejected, `error: unexpected argument '--tools' found`.
+  - Global `grok --tools read_file,write ... agent stdio`: accepted, ignored (9662 / 18514; model still lists every tool).
+  - `--disallowed-tools image_gen,image_edit,image_to_video,reference_to_video`: ignored (9661 / 18514).
+  - `--deny image_gen`: permission rule only, schema stays (9661).
+  - `--disable-web-search`: honored (9534 / 17898, -616 input tokens); also removes `web_fetch`.
+- Proposal: no allow-list possible on `agent stdio`. Extend `GROK_DENY_TOOLS` default from
+  `["send_feedback"]` to `["send_feedback", "scheduler_create", "scheduler_delete", "scheduler_list",
+  "workflow", "image_gen", "image_edit", "image_to_video", "reference_to_video"]` (same group
+  claude denies: scheduling, workflows, media). Behaviour guard only: saves no schema tokens. Keep
+  web search on (Anvil has `web_search`/`read_url`). Managed `tasks__*` MCP: no switch found;
+  check `grok mcp` / `grok inspect` next round.
+
+### agy 1.5.24 (`gemini-4-carbon`)
+- Built-in tools (model self-report): `ask_question, define_subagent, edit_file, invoke_subagent,
+  manage_subagents, manage_task, read_file, run_command, run_workflow, schedule, search_web,
+  send_message, swarm, update_steps, write_file`. ACP `tool_call` carries a top-level `name`
+  (observed `read_file`, `kind: read`).
+- `_meta.antigravity.disabledTools` on `session/new` with `["read_file","search_web","schedule","swarm"]`:
+  not honored. The model still reported all four and called `read_file` successfully. The binary does
+  contain a `disabledTools,omitempty` JSON field, so the field exists but this path ignores it.
+- Proposal: no additions to `AGY_DISABLED_TOOLS` now. The current default
+  `["schedule","run_workflow"]` (OpenBot) is likely a no-op on 1.5.24: keep it (harmless) and note it in
+  `docs/agy.md`. Candidates once a working switch exists: `schedule, run_workflow, swarm,
+  define_subagent, manage_subagents, update_steps`.
+
 ## Non-goals
-- grok (`--tools` on `agent stdio` unverified) and agy (`disabledTools` names unknown).
+- grok and agy implementation (round 2 above is a proposal only).
 - Anvil providers, Anvil role tool lists.
 - Bot-side tools with no CLI twin (`write_todos`, `read_url`).
 
