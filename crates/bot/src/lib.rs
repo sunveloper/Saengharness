@@ -87,6 +87,7 @@ pub mod opencode_usage;
 pub mod orchestrator;
 pub mod out;
 pub mod output_schema;
+pub mod owner_emails;
 pub mod path_rules;
 pub mod peak;
 pub mod post_turn;
@@ -378,5 +379,7 @@ pub const MIGRATIONS: common::store::Migrations = common::store::Migrations {
         crate::grok::profile::SCHEMA,
         // Owner 2026-12-05: the `codex` backend's dashboard model/effort pick (docs/codex-cli.md).
         crate::codex::profile::SCHEMA,
+        // Owner 2026-12-05: per-repo owner author emails, one author for the solo check.
+        crate::owner_emails::SCHEMA,
     ],
 };

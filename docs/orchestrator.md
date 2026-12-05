@@ -563,7 +563,8 @@ role can still write any file through `run_terminal_command` (documented ceiling
   `git`/`push` argument; git after `cd` or with `GIT_DIR`-style env unless read-only. Inner
   strings of `bash|sh|zsh|pwsh|powershell -c`, `cmd /c` and `eval` are always judged. All git
   probes (branch, upstream, alias, solo) run in the `-C`/`--work-tree`/`--git-dir` target.
-  Solo = `rule_hook::push_not_solo_reasons(dir)` empty (the
+  Solo = `rule_hook::push_not_solo_reasons(dir, owner_emails)` empty (owner set from the context file of env
+  `SAENGHARNESS_RULE_HOOK`, missing = empty; the
   `not_solo_reasons` predicate minus the missing-origin reason in a repo with no remote, same as
   `merge_main`), asked once per command per `git -C <dir>` and only for a main push. Hard list,
   every repo: the destructive pushes above, `reset --hard|--merge|--keep|<commit>` on main,
@@ -1392,7 +1393,7 @@ relayed through the orchestrator (a role child refuses a free `send_message`).
   `already registered: <root>.` (same repo, another work tree included) and `at most <n> extra checkouts per task`.
 - `merge_main {repo}` (`repo` = a registered root, optional) lands that checkout's current non-protected branch,
   which must equal the `branch` `add_repo` recorded, else refused `merge:target`; no `repo` = the task's own branch.
-  Solo repo (`common::rule_hook::not_solo_reasons` empty; a repo with no remote ignores the missing origin): merge + push main;
+  Solo repo (`common::rule_hook::push_not_solo_reasons(work, owner_emails)` empty, owner emails count as one author; a repo with no remote ignores the missing origin): merge + push main;
   an extra checkout is never removed. Non-solo: main is never merged or pushed; `git push -u origin <branch>`, outcome
   `branch_pushed`, result `{branch_pushed: true, ...}`; the handover shows `main = branch_pushed` + `pr = "open a PR: <branch>"`
   for the task's repo, and `repos` lists each extra root `landed (<b>)`, `branch_pushed: open a PR: <b>`, `failed (<b>)` or `left`.

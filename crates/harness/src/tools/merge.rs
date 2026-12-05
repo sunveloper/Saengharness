@@ -1184,7 +1184,8 @@ fn prepare(
     // D4: a non-solo repo never gets main merged or pushed; land pushes the branch instead.
     // A repo with no remote at all cannot push anything: its missing origin does not make it
     // shared, so main merges locally as before (two authors still count).
-    let not_solo = common::rule_hook::push_not_solo_reasons(work);
+    let not_solo =
+        common::rule_hook::push_not_solo_reasons(work, &common::rule_hook::env_owner_emails());
     // A main-only repo lands its patch locally either way (D7 step 5): only the push differs, so
     // the main checkout is resolved below and `land_patch` decides.
     if !not_solo.is_empty() && !main_only {

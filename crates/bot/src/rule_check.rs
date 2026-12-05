@@ -217,7 +217,13 @@ fn new_commits(repo: &Path, base_head: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn check_commits(repo: &Path, base_head: &str, owner_prompt: &str, trailer: &str) -> Vec<Finding> {
+fn check_commits(
+    repo: &Path,
+    base_head: &str,
+    owner_prompt: &str,
+    trailer: &str,
+    owner: &[String],
+) -> Vec<Finding> {
     let commits = new_commits(repo, base_head);
     if commits.is_empty() {
         return Vec::new();
@@ -247,7 +253,7 @@ fn check_commits(repo: &Path, base_head: &str, owner_prompt: &str, trailer: &str
         }
     }
     if !common::rule_hook::asked_commit(owner_prompt) {
-        let why = common::rule_hook::not_solo_reasons(repo);
+        let why = common::rule_hook::not_solo_reasons(repo, owner);
         if !why.is_empty() {
             findings.extend(finding(
                 "R4",
@@ -312,6 +318,7 @@ fn check_commands(
     owner_prompt: &str,
     allow_suite: bool,
     repo: Option<&Path>,
+    owner: &[String],
 ) -> Vec<Finding> {
     let commands: Vec<&str> = commands.iter().map(String::as_str).collect();
     let repo = repo.map(|p| p.to_string_lossy().into_owned());
@@ -322,6 +329,7 @@ fn check_commands(
         owner_prompt,
         repo.as_deref().unwrap_or(""),
         allow_suite,
+        owner,
     );
     // R4 is the in-turn hook's alone: after the turn, check_commits judges real commits.
     let mut findings = Vec::new();
@@ -792,6 +800,8 @@ fn check_false_done(reply: &str, calls: &[Call]) -> Vec<Finding> {
 pub struct Baseline {
     tracked: diff::Baseline,
     untracked: HashMap<String, HashMap<String, usize>>,
+    /// The repo's owner-marked author emails ([`crate::owner_emails::load`]); one author in R4/R5.
+    pub owner_emails: Vec<String>,
 }
 
 impl Baseline {
@@ -803,6 +813,7 @@ impl Baseline {
                 .into_iter()
                 .map(|(path, lines)| (path, counts(lines)))
                 .collect(),
+            owner_emails: Vec::new(),
         }
     }
 
@@ -973,6 +984,7 @@ pub fn check_turn(turn: &Turn) -> Vec<Finding> {
         turn.owner_prompt,
         turn.allow_suite,
         turn.repo,
+        turn.baseline.map_or(&[][..], |b| &b.owner_emails),
     ));
     findings.extend(check_fake_skill(turn.reply, &calls));
     findings.extend(check_false_done(turn.reply, &calls));
@@ -980,7 +992,13 @@ pub fn check_turn(turn: &Turn) -> Vec<Finding> {
         && repo.is_dir()
     {
         if let Some(head) = &baseline.tracked.head {
-            findings.extend(check_commits(repo, head, turn.owner_prompt, turn.trailer));
+            findings.extend(check_commits(
+                repo,
+                head,
+                turn.owner_prompt,
+                turn.trailer,
+                &baseline.owner_emails,
+            ));
         }
         let added = baseline.added_since(repo);
         findings.extend(check_docs(repo, &added, baseline));

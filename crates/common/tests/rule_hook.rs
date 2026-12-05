@@ -337,9 +337,69 @@ fn two_authors_make_a_repo_not_solo() {
             "b",
         ],
     );
-    let why = rule_hook::not_solo_reasons(p);
+    let why = rule_hook::not_solo_reasons(p, &[]);
     assert_eq!(why, vec!["ผู้เขียน 2 คน".to_string()]);
     assert!(rule_hook::decide(&bash("git push"), &ctx("แก้ bug", p)).is_some());
+}
+
+fn commit_as(p: &Path, email: &str) {
+    git(
+        p,
+        &[
+            "-c",
+            &format!("user.email={email}"),
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "x",
+        ],
+    );
+}
+
+fn emails(list: &[&str]) -> Vec<String> {
+    list.iter().map(|e| e.to_string()).collect()
+}
+
+#[test]
+fn owner_emails_count_as_one_author() {
+    let repo = solo();
+    let p = repo.path();
+    commit_as(p, "work@example.com");
+    // both marked = one author
+    let both = emails(&["owner@example.com", "work@example.com"]);
+    assert!(rule_hook::not_solo_reasons(p, &both).is_empty());
+    assert!(rule_hook::push_not_solo_reasons(p, &both).is_empty());
+    // one marked + one unmarked = two authors
+    let one = emails(&["owner@example.com"]);
+    assert_eq!(
+        rule_hook::not_solo_reasons(p, &one),
+        vec!["ผู้เขียน 2 คน".to_string()]
+    );
+    // empty set = old behaviour
+    assert_eq!(rule_hook::not_solo_reasons(p, &[]).len(), 1);
+    // command_hits reads the set
+    assert!(
+        rule_hook::command_hits(&["git push"], "fix", &p.to_string_lossy(), false, &both)
+            .is_empty()
+    );
+    assert!(
+        !rule_hook::command_hits(&["git push"], "fix", &p.to_string_lossy(), false, &[]).is_empty()
+    );
+}
+
+#[test]
+fn more_than_25_authors_ignore_the_owner_set() {
+    let repo = solo();
+    let p = repo.path();
+    let mut all = emails(&["owner@example.com"]);
+    for i in 0..25 {
+        let e = format!("a{i}@example.com");
+        commit_as(p, &e);
+        all.push(e);
+    }
+    let why = rule_hook::not_solo_reasons(p, &all);
+    assert_eq!(why, vec!["ผู้เขียน 26 คน (เกิน 25)".to_string()]);
 }
 
 #[test]
@@ -580,9 +640,15 @@ impl SyncRig {
         let repo = solo();
         let session = tempfile::tempdir().unwrap();
         let repo_arg = repo.path().to_string_lossy().into_owned();
-        let ctx =
-            rule_hook::write_context_full(session.path(), "fix", Some(&repo_arg), false, Some(3))
-                .unwrap();
+        let ctx = rule_hook::write_context_full(
+            session.path(),
+            "fix",
+            Some(&repo_arg),
+            false,
+            Some(3),
+            &[],
+        )
+        .unwrap();
         let rig = Self { repo, session, ctx };
         rig.turn();
         rig
@@ -713,9 +779,15 @@ fn sync_docs_corrupt_state_or_no_repo_fails_open() {
     std::fs::write(repo.path().join("m.go"), "package m\n").unwrap();
     let session = tempfile::tempdir().unwrap();
     let repo_arg = repo.path().to_string_lossy().into_owned();
-    let ctx =
-        rule_hook::write_context_full(session.path(), "commit", Some(&repo_arg), false, Some(3))
-            .unwrap();
+    let ctx = rule_hook::write_context_full(
+        session.path(),
+        "commit",
+        Some(&repo_arg),
+        false,
+        Some(3),
+        &[],
+    )
+    .unwrap();
     sync_docs::begin_turn(&session.path().join(sync_docs::STATE_NAME), Some(&repo_arg));
     assert!(rule_hook::denial("git commit -m init", &ctx).is_some());
     // Guard off in the context (older file or setting off): never fires.
