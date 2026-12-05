@@ -12,8 +12,9 @@ CODEX_APPROVAL_POLICY = "never"
 CODEX_COMMAND = ""
 # `-c key=value` overrides passed verbatim before `app-server`, one `-c` each.
 CODEX_CONFIG_OVERRIDES = []
-# Feature names sent as `features.<name> = false` in the thread config.
-CODEX_DISABLED_FEATURES = []
+# Feature names sent as `features.<name> = false` in the thread config
+# (docs/codex-cli.md#config-keys, design docs/designs/cli-tool-trimming.md). [] = disable none.
+CODEX_DISABLED_FEATURES = ["image_generation", "browser_use", "computer_use", "apps", "sleep_tool"]
 # "" = the CLI's own default effort / model.
 CODEX_EFFORT = ""
 CODEX_LOGIN_TIMEOUT_S = 600
@@ -79,6 +80,10 @@ rollover_push_tokens = 120000
 rollover_tokens = 150000
 rollover_turns = 100
 seed_max_chars = 32000
+# claude built-in tools the model gets (docs/claude.md#tool-trimming): passed as `--tools <comma
+# list>` on both transports; MCP tools the bot injects are not affected. [] = no flag (CLI default
+# set). An unknown name is skipped by the CLI.
+tools = ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "WebSearch", "Skill", "Task", "AskUserQuestion", "TaskStop", "Monitor", "ToolSearch", "SendMessage"]
 # How a claude turn talks to the CLI (docs/claude.md#transport): "sdk" = one stream-json SDK
 # process per run (control protocol, interrupt on timeout); "print" = the old one-shot `-p` run.
 # "" = "sdk".

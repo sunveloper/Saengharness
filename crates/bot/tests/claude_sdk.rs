@@ -396,6 +396,62 @@ fn default_disallowed_tools_exist_reach_the_argv_and_are_denied() {
     assert!(deny("Bash", json!({"command": "ls"})).is_none());
 }
 
+/// TT1 (design cli-tool-trimming T1/T3): the default `CLAUDE_TOOLS` reaches both transports' argv
+/// as one `--tools` before `CLAUDE_FLAGS`, `[]` gives no flag, and the live init recorded with that
+/// list plus a stdio MCP server (CLI 2.1.334) lists exactly the allow-list plus `mcp__*` tools.
+#[test]
+fn default_tools_reach_the_argv_and_match_the_recorded_init() {
+    use bot::claude::run::{ClaudeSettings, claude_args};
+    let s = ClaudeSettings::default();
+    assert!(s.tools.iter().any(|t| t == "Bash") && s.tools.iter().any(|t| t == "ToolSearch"));
+    for sdk in [true, false] {
+        let args = claude_args(&ClaudeSettings { sdk, ..s.clone() }, None, None);
+        let i = args.iter().position(|a| a == "--tools").unwrap();
+        assert_eq!(args[i + 1], s.tools.join(","));
+        let flags = args
+            .iter()
+            .position(|a| a == "--dangerously-skip-permissions");
+        assert!(flags.is_none_or(|f| f > i), "--tools after CLAUDE_FLAGS");
+    }
+    let none = ClaudeSettings {
+        tools: Vec::new(),
+        ..s.clone()
+    };
+    assert!(
+        !claude_args(&none, None, None)
+            .iter()
+            .any(|a| a == "--tools")
+    );
+    let path = format!(
+        "{}/../../tests/fixtures/claude_sdk/init_tools_trimmed.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let init: Value = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap()["msg"].clone())
+        .find(|m| m["type"] == "system" && m["subtype"] == "init")
+        .unwrap();
+    let mut built_in: Vec<&str> = Vec::new();
+    let mut mcp = 0;
+    for t in init["tools"].as_array().unwrap() {
+        let t = t.as_str().unwrap();
+        if t.starts_with("mcp__") {
+            mcp += 1;
+        } else {
+            built_in.push(t);
+        }
+    }
+    assert!(
+        mcp > 0,
+        "recorded MCP tools missing: --tools must not hide them"
+    );
+    let mut want: Vec<&str> = s.tools.iter().map(String::as_str).collect();
+    want.sort_unstable();
+    built_in.sort_unstable();
+    assert_eq!(built_in, want);
+}
+
 /// Replay a recorded exchange (CLI 2.1.334, 2026-12-05): each client line must match the recorded
 /// one's type and subtype (and `behavior` for a permission answer); the recorded CLI lines up to
 /// the next client line are sent back, with the client's own request ids swapped in.

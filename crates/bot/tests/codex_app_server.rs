@@ -498,6 +498,38 @@ fn thread_config_nests_defaults_web_search_and_disabled_features() {
     assert_eq!(thread_config("", &[])["web_search"], "live");
 }
 
+/// TT1 (design cli-tool-trimming T4): the default `CODEX_DISABLED_FEATURES` turns off exactly the
+/// five dropped features and leaves the Anvil-twin and non-tool features alone.
+#[test]
+fn thread_config_from_default_disabled_features_drops_the_five() {
+    let default: Vec<String> = common::config::keys::CODEX_DISABLED_FEATURES
+        .default
+        .iter()
+        .map(|f| f.to_string())
+        .collect();
+    let features = thread_config("live", &default)["features"].clone();
+    for name in [
+        "image_generation",
+        "browser_use",
+        "computer_use",
+        "apps",
+        "sleep_tool",
+    ] {
+        assert_eq!(features[name], false, "{name} not disabled");
+    }
+    for kept in [
+        "shell_tool",
+        "unified_exec",
+        "view_image",
+        "skill_search",
+        "multi_agent",
+        "hooks",
+        "plugins",
+    ] {
+        assert!(features.get(kept).is_none(), "{kept} must stay on");
+    }
+}
+
 #[test]
 fn command_args_put_one_c_per_override_before_app_server() {
     assert_eq!(
