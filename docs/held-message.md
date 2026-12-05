@@ -92,7 +92,7 @@ flush prompt single/multi/gate note, reset_on_boot.
   agents never read or write secrets (AGENTS.md). A plain copy of the root `config.toml` works,
   but its `DISCORD_CHANNEL_ID` is the live bot's own channel: set a separate test channel in
   `.dev/config.toml` before any smoke ([agent-lessons](agent-lessons.md), [lifecycle](lifecycle.md) gate B).
-- `tests/smoke_held_message.rs` (S11.292, `--ignored`, green 2026-12-05 in the test channel, 6.4 s; its doc comment still says S11.290):
+- `tests/smoke_held_message.rs` (S11.292, `--ignored`, green 2026-12-05 in the test channel, 6.4 s):
   posts 5 cards (Waiting+TurnRunning, Queued rank 2+TurnRunning, TurnEnded, Restarted, Sent),
   reads each back, asserts each button's label, enabled state and `held_message::parse` round
   trip, asserts no `bot::out::DELETE_CUSTOM_ID`, deletes the cards. Run:
