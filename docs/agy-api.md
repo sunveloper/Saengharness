@@ -34,3 +34,29 @@ sending this identity from another client could get the account suspended.
 - The retained, unreachable code is `crates/bot/src/agy/`, `crates/bot/src/agy.rs`,
   `crates/bot/src/backends/agy_turn.rs` and `crates/bot/src/mcp_subagent.rs`; their own unit
   tests still cover it ([agy](agy.md)).
+
+## Terms-compliant path (study of nightly-labs/openbot, 2026-12-04)
+
+Antigravity terms (https://antigravity.google/terms, clause "Do not abuse"): forbidden = (a) Antigravity
+OAuth tokens/entitlements used directly by third-party software (this page's `agy_api`), (b) modified or
+bypassed runtime, or the harness used as a raw model proxy for an external agent loop (an Anvil
+`[provider_agy]` profile), (c) sharing/pooling/reselling entitlements. Allowed = the unmodified CLI through
+its supported interfaces: ACP UI wrapper, tool/sub-agent of another harness, headless CLI, MCP/skills/rules.
+
+OpenBot (TypeScript, local clone `F:/1/_TypeScript/openbot`) provider id `antigravity`, label "Gemini";
+it does not use Google's `gemini-cli`:
+- Spawns `antigravity acp --gemini-dir=<abs GEMINI_HOME> --app-data-dir=antigravity-acp` over ACP
+  (`@agentclientprotocol/sdk`); `src/backend/provider-drivers.ts` (`antigravityArgv`, `ANTIGRAVITY_ENV`),
+  flavor `src/backend/acp-flavor-antigravity.ts`. Never resolves the CLI from `PATH` (the IDE ships another
+  `antigravity`); downloads the official archive on the user's machine (no redistribution).
+- Sign-in only through the CLI: ACP `authenticate` `oauth-personal`, or `agy acp --login` (code paste,
+  `SSH_CONNECTION` set so it prints the link only). Optional `GEMINI_API_KEY` via the `gemini-api-key` method.
+- Token file read only for `id_token_email`; never sent anywhere. No Cloud Code (`cloudcode-pa`,
+  `v1internal`) call; quota via the CLI's headless `agy -p /usage --output-format json` with
+  `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, `AGY_CLI_DISABLE_AUTO_UPDATE=true`, stops if the answer has
+  `num_turns > 0` or a `conversation_id` (billed prompt) (`src/backend/antigravity-usage.ts`).
+- Multi-account = one `GEMINI_HOME` per account; never an automatic account pool/rotation (Google may suspend).
+
+Saengharness against it: the retained `agy` CLI backend ([agy](agy.md): `agy --input-format stream-json
+--output-format stream-json ...`, headless, own sign-in, no token use) sits in the allowed set; only the
+deleted `agy_api` broke clause (a)/(b). Owner chose 2026-12-04 a new ACP backend instead: [design](designs/agy-acp-backend.md).
