@@ -12,12 +12,14 @@ use common::config::profiles::{Profile, Provider as ConfigProvider};
 /// (backend key, display label), in display order: Anvil, Claude, Gemini, Grok. Gemini (`agy`) was
 /// retired 2026-12-02 and is back since 2026-12-05 as an ACP backend (`backends::agy_turn`); Grok
 /// (`grok`, the Grok Build CLI over ACP, `backends::grok_turn`) since 2026-12-05. Not the Anvil
-/// provider `grok` below.
-pub const BACKENDS: [(&str, &str); 4] = [
+/// provider `grok` below. ChatGPT (`codex`, the Codex CLI over `codex app-server`,
+/// `backends::codex_turn`) since 2026-12-05; not the Anvil provider `chatgpt` below.
+pub const BACKENDS: [(&str, &str); 5] = [
     ("anvil", "Anvil"),
     ("claude", "Claude"),
     ("agy", "Gemini"),
     ("grok", "Grok"),
+    ("codex", "ChatGPT"),
 ];
 
 /// One Anvil provider: its `[provider_<key>]` name, display name and known models.

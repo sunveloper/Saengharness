@@ -762,6 +762,41 @@ impl<W: Write> AppServerClient<W> {
         Ok(out)
     }
 
+    /// Wait until `deadline` for the notification `method`: `Some(params)` when it came, `None`
+    /// at the deadline. Server requests on the way are answered; other notifications skipped.
+    /// (`!codex login` waits for `account/login/completed` this way.)
+    pub fn wait_notification(
+        &mut self,
+        method: &str,
+        deadline: Instant,
+    ) -> Result<Option<Value>, CodexError> {
+        loop {
+            let line = match self
+                .lines
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                Ok(l) => l,
+                Err(RecvTimeoutError::Timeout) => return Ok(None),
+                Err(RecvTimeoutError::Disconnected) => return Err(self.exited()),
+            };
+            if line.trim().is_empty() {
+                continue;
+            }
+            let msg = serde_json::from_str::<Value>(&line).map_err(|e| {
+                tracing::error!(len = line.len(), error = %e, want = method, "codex: app-server malformed line");
+                CodexError::Protocol(format!("malformed line: {e}"))
+            })?;
+            let params = msg.get("params").cloned().unwrap_or(Value::Null);
+            match (msg.get("method").and_then(Value::as_str), msg.get("id")) {
+                (Some(m), Some(id)) => self.answer_server(id.clone(), m, &params)?,
+                (Some(m), None) if m == method => return Ok(Some(params)),
+                (m, _) => {
+                    tracing::debug!(method = ?m, want = method, "codex: app-server line skipped")
+                }
+            }
+        }
+    }
+
     /// `model/list`, every page (`nextCursor`).
     pub fn model_list(&mut self) -> Result<Vec<CodexModel>, CodexError> {
         let mut models = Vec::new();

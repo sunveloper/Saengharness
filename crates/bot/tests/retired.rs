@@ -4,23 +4,26 @@
 use bot::dispatch::BACKENDS;
 use bot::retired::{KEYS, reply, research};
 
-const LEFT: &str = "anvil (Recommend) / claude / agy / grok";
+const LEFT: &str = "anvil (Recommend) / claude / agy / grok / codex";
 
-/// Only the four live backends are offered (Gemini and Grok over ACP since 2026-12-05).
+/// Only the five live backends are offered (Gemini and Grok over ACP, ChatGPT over
+/// `codex app-server`, all since 2026-12-05).
 #[test]
-fn only_the_four_live_backends_remain() {
-    assert_eq!(BACKENDS, ["anvil", "claude", "agy", "grok"]);
+fn only_the_five_live_backends_remain() {
+    assert_eq!(BACKENDS, ["anvil", "claude", "agy", "grok", "codex"]);
     for key in KEYS {
         assert!(!BACKENDS.contains(&key), "{key}");
     }
     assert!(!KEYS.contains(&"agy"));
     assert!(!KEYS.contains(&"grok"));
+    assert!(!KEYS.contains(&"codex"));
+    assert_eq!(reply("codex"), None, "codex is live again");
 }
 
 /// A retired backend answers with ❌, its name and "ถอดออก".
 #[test]
 fn generic_retired_backends_name_themselves_and_what_is_left() {
-    for key in ["copilot", "codex", "cursor", "opencode", "openai"] {
+    for key in ["copilot", "cursor", "opencode", "openai"] {
         assert_eq!(
             reply(key),
             Some(format!(
@@ -33,7 +36,7 @@ fn generic_retired_backends_name_themselves_and_what_is_left() {
 /// The retired note lists every live backend.
 #[test]
 fn every_live_backend_is_in_the_retired_note() {
-    let text = reply("codex").expect("codex");
+    let text = reply("copilot").expect("copilot");
     for backend in BACKENDS {
         assert!(text.contains(backend), "{backend}");
     }

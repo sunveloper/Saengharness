@@ -18,7 +18,10 @@ fn select_label_recommends_anvil_only() {
         assert_eq!(option_label(key), *label);
     }
     assert_eq!(option_label("nope"), "nope");
-    assert_eq!(keys_line(), "anvil (Recommend) / claude / agy / grok");
+    assert_eq!(
+        keys_line(),
+        "anvil (Recommend) / claude / agy / grok / codex"
+    );
 }
 
 #[test]
@@ -46,6 +49,23 @@ fn both_backend_lists_offer_grok() {
     assert!(!bot::retired::KEYS.contains(&"grok"));
 }
 
+/// The Codex CLI backend (2026-12-05) is backend key `codex`, label `ChatGPT`; the Anvil provider
+/// `chatgpt` keeps its own label.
+#[test]
+fn both_backend_lists_offer_codex_as_chatgpt() {
+    assert!(bot::dispatch::BACKENDS.contains(&"codex"));
+    assert!(BACKENDS.contains(&("codex", "ChatGPT")));
+    assert_eq!(backend_label("codex"), "ChatGPT");
+    assert_eq!(provider_label("chatgpt"), "ChatGPT (Subscription)");
+    assert_eq!(bot::dispatch::match_shorthand("codex"), Some("codex"));
+    assert_eq!(bot::dispatch::match_shorthand("chatgpt"), Some("codex"));
+    assert_eq!(
+        bot::thread_naming::backend_from_label("ChatGPT"),
+        Some("codex")
+    );
+    assert!(!bot::retired::KEYS.contains(&"codex"));
+}
+
 #[test]
 fn backends_and_providers_follow_the_owner_order() {
     assert_eq!(
@@ -54,7 +74,8 @@ fn backends_and_providers_follow_the_owner_order() {
             ("anvil", "Anvil"),
             ("claude", "Claude"),
             ("agy", "Gemini"),
-            ("grok", "Grok")
+            ("grok", "Grok"),
+            ("codex", "ChatGPT")
         ]
     );
     assert_eq!(bot::dispatch::BACKENDS, BACKENDS.map(|(key, _)| key));

@@ -157,8 +157,11 @@ fn run_forwards_the_prompt_to_a_real_backend_turn_and_wraps_the_reply_in_ok() {
 #[test]
 fn run_of_a_retired_backend_is_still_ok_with_the_refusal_text() {
     let r = rig("");
-    let reply = r.host.run("codex", "hi", CID, JOB).unwrap();
-    assert!(reply.starts_with("❌ backend `codex` ถูกถอดออก"), "{reply}");
+    let reply = r.host.run("copilot", "hi", CID, JOB).unwrap();
+    assert!(
+        reply.starts_with("❌ backend `copilot` ถูกถอดออก"),
+        "{reply}"
+    );
 }
 
 #[test]

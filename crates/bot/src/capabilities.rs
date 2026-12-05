@@ -360,6 +360,7 @@ impl Probe {
                 "claude" => Program::Claude.resolve(&inputs).is_ok(),
                 crate::model_resolve::AGY => Program::Agy.resolve(&inputs).is_ok(),
                 crate::model_resolve::GROK => Program::Grok.resolve(&inputs).is_ok(),
+                crate::model_resolve::CODEX => Program::Codex.resolve(&inputs).is_ok(),
                 _ => true,
             }),
             free: common::paths::free_bytes,

@@ -27,8 +27,9 @@ use crate::t;
 /// 2026-11-05; the keys of [`crate::backend_taxonomy::BACKENDS`]); `agy` was `gemini` and
 /// `anvil` was `harness` until steps 1-2; the old keys still match ([`match_shorthand`]). Gemini
 /// (`agy`) runs over ACP since 2026-12-05 (`docs/agy.md`); Grok (`grok`, `grok agent stdio`) too
-/// (`docs/grok-cli.md`).
-pub const BACKENDS: [&str; 4] = ["anvil", "claude", "agy", "grok"];
+/// (`docs/grok-cli.md`); ChatGPT (`codex`, `codex app-server`, alias `!chatgpt`) too
+/// (`docs/codex-cli.md`).
+pub const BACKENDS: [&str; 5] = ["anvil", "claude", "agy", "grok", "codex"];
 
 /// Without a main channel, a message must start with this to start a job.
 pub const TRIGGER: &str = "/agy";
@@ -86,11 +87,13 @@ enum Rule {
 }
 
 /// The `!command` chain in the order they are tried.
-const COMMANDS: [(&str, Rule); 39] = [
-    // Ahead of the shorthands: bare `!agy` / `!grok` stay the backend switch.
+const COMMANDS: [(&str, Rule); 41] = [
+    // Ahead of the shorthands: bare `!agy` / `!grok` / `!codex` stay the backend switch.
     ("!agy login", Rule::Args),
     ("!grok login", Rule::Args),
     ("!grok logout", Rule::Args),
+    ("!codex login", Rule::Args),
+    ("!codex logout", Rule::Args),
     ("!backend", Rule::Prefix),
     ("!model", Rule::Prefix),
     ("!account", Rule::Prefix),
@@ -168,9 +171,11 @@ pub fn match_shorthand(candidate: &str) -> Option<&'static str> {
     }
     // The old backend keys stay in the table so `!harness` (and its typos) still switches to
     // `anvil` instead of fuzzy-matching `harnessnew` (0.82), and `!gemini` / `!gmeini` to `agy`.
+    // `!chatgpt` is the codex backend's alias (its label), not an old key.
     let old = [
         (crate::harness::OLD_KEY, crate::backends::ANVIL),
         (crate::agy::OLD_KEY, crate::model_resolve::AGY),
+        ("chatgpt", crate::model_resolve::CODEX),
     ];
     let table = || {
         SHORTHANDS

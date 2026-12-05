@@ -3,8 +3,9 @@
 use crate::backend_taxonomy::keys_line;
 use crate::t;
 
-/// Every retired `!<key>`. `grok` is live again since 2026-12-05 (the Grok CLI over ACP).
-pub const KEYS: [&str; 5] = ["copilot", "codex", "cursor", "opencode", "openai"];
+/// Every retired `!<key>`. `grok` is live again since 2026-12-05 (the Grok CLI over ACP), `codex`
+/// too (the Codex CLI over `codex app-server`).
+pub const KEYS: [&str; 4] = ["copilot", "cursor", "opencode", "openai"];
 
 /// `!research` is dropped (gate sec4 A); skill drafts come from `!learn`.
 pub fn research() -> &'static str {

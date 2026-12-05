@@ -1351,7 +1351,8 @@ async fn selects_embed_and_summary_render_the_taxonomy_names_in_its_order() {
             ("anvil", "Anvil (Recommend)"),
             ("claude", "Claude"),
             ("agy", "Gemini"),
-            ("grok", "Grok")
+            ("grok", "Grok"),
+            ("codex", "ChatGPT")
         ])
     );
     assert_eq!(
