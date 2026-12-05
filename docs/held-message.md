@@ -86,14 +86,17 @@ Core: `cargo test -p bot --lib held_message`: state-table rows (incl. no ✖), c
 press order ranks + cancel re-rank + late press, take_queued order + Sent + `No.` restart,
 flush prompt single/multi/gate note, reset_on_boot.
 
-## Smoke (not run)
-- 2026-12-05: blocked. No `.dev/config.toml` in the main checkout, so there is no test-bot token or
+## Smoke
+- 2026-12-05 (resolved same day: the owner copied `.dev` with its own test channel): No `.dev/config.toml` in the main checkout, so there is no test-bot token or
   test channel to post to (`.worktreeinclude` copies nothing). The owner copies the config in;
   agents never read or write secrets (AGENTS.md). A plain copy of the root `config.toml` works,
   but its `DISCORD_CHANNEL_ID` is the live bot's own channel: set a separate test channel in
   `.dev/config.toml` before any smoke ([agent-lessons](agent-lessons.md), [lifecycle](lifecycle.md) gate B).
-- Plan once `.dev` exists: a `tests/smoke_held_message.rs` (`--ignored`, like `smoke_job_hold.rs`)
-  posts a card per `View`, reads each back and parses its custom ids.
+- `tests/smoke_held_message.rs` (S11.292, `--ignored`, green 2026-12-05 in the test channel, 6.4 s; its doc comment still says S11.290):
+  posts 5 cards (Waiting+TurnRunning, Queued rank 2+TurnRunning, TurnEnded, Restarted, Sent),
+  reads each back, asserts each button's label, enabled state and `held_message::parse` round
+  trip, asserts no `bot::out::DELETE_CUSTOM_ID`, deletes the cards. Run:
+  `cargo test --test all smoke_held_message:: -- --ignored --nocapture`.
 - Never drivable by an agent: a real client click and a real long turn in the test thread. Those
   stay a manual owner check: send 3 messages during a turn, queue 2, cancel 1, press button 1 while
   the turn runs, then confirm one merged turn in queue order.
