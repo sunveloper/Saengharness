@@ -702,6 +702,11 @@ impl SessionStore {
         }
     }
 
+    /// Runs `f` on the bot database this store holds (the owner-emails tables live there).
+    pub fn with_db<T>(&self, f: impl FnOnce(&rusqlite::Connection) -> T) -> T {
+        f(&self.db())
+    }
+
     fn db(&self) -> std::sync::MutexGuard<'_, rusqlite::Connection> {
         self.db.lock().unwrap_or_else(PoisonError::into_inner)
     }

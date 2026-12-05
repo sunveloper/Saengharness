@@ -309,6 +309,43 @@ impl Router {
         }
     }
 
+    /// An owner-emails card click (`owner_emails`): save the picks, the card becomes the
+    /// confirmation that reads the stored set. The thread's repo comes from its session.
+    pub(super) async fn owner_emails(&self, mut click: Click) {
+        let (Some(sessions), Some(channel)) = (self.approvals.clone(), channel_of(&click)) else {
+            tracing::warn!(custom_id = %click.custom_id, reason = "sessions or channel missing", "router: emails click skipped");
+            self.ack(&click.interaction).await;
+            return;
+        };
+        let (id, values) = (click.custom_id.clone(), click.values.clone());
+        let done = tokio::task::spawn_blocking(move || {
+            let repo = sessions.load_pending_repo(channel.get())?;
+            let authors = crate::owner_emails::authors(std::path::Path::new(&repo));
+            sessions.with_db(|c| crate::owner_emails::click(c, &repo, &authors, &id, &values))
+        })
+        .await;
+        let card = match done {
+            Ok(Some(card)) => card,
+            Ok(None) => {
+                tracing::warn!(custom_id = %click.custom_id, reason = "not this thread's repo card", "router: emails click skipped");
+                self.ack(&click.interaction).await;
+                return;
+            }
+            Err(error) => {
+                tracing::error!(%error, "router: emails click task failed");
+                self.ack(&click.interaction).await;
+                return;
+            }
+        };
+        let edit = Edit {
+            embeds: Some(card.embeds),
+            components: Some(card.components),
+            delete_button: out::DeleteButton::Never,
+            ..Edit::default()
+        };
+        self.queue.respond_edit(&mut click.interaction, edit).await;
+    }
+
     /// `saengharness:eval:*`: the `!eval` card, picker and 🧪 dashboard button.
     pub(super) async fn eval(&self, mut click: Click) {
         let ui = self.commands.as_ref().and_then(|c| c.eval.clone());

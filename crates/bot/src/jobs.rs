@@ -1466,6 +1466,8 @@ impl Jobs {
         if let Some(repo) = &job.repo {
             tracing::info!(job = %id, channel = cid, path = %repo.display(), "job: repo bound");
             sessions.save_pending_repo(cid, &repo.to_string_lossy());
+            // Owner-emails card (design owner-emails D2): once per new author set.
+            crate::owner_emails::ask(&sessions, out, ch, &repo.to_string_lossy(), false).await;
         }
         let session = match sessions.prepare(cid) {
             Ok(dir) => Some(dir),
@@ -1575,6 +1577,10 @@ impl Jobs {
                 repo.as_deref(),
                 allow_suite,
                 sync_docs,
+                &repo
+                    .as_deref()
+                    .map(|r| self.p.cards.with_conn(|c| crate::owner_emails::load(c, r)))
+                    .unwrap_or_default(), // silent-ok: no repo = no owner emails
             )
             .is_none()
             {
@@ -1588,9 +1594,19 @@ impl Jobs {
             .map(PathBuf::from)
             .filter(|p| rule_trailer.is_some() && p.is_dir());
         let rule_baseline = match rule_repo.clone() {
-            Some(repo) => tokio::task::spawn_blocking(move || rule_check::Baseline::capture(&repo))
+            Some(repo) => {
+                let owner = self
+                    .p
+                    .cards
+                    .with_conn(|c| crate::owner_emails::load(c, &repo.to_string_lossy()));
+                tokio::task::spawn_blocking(move || {
+                    let mut base = rule_check::Baseline::capture(&repo);
+                    base.owner_emails = owner;
+                    base
+                })
                 .await
-                .ok(),
+                .ok()
+            }
             None => None,
         };
         let backend = job.backend.unwrap_or_else(|| self.resolve_backend(cid));
@@ -1815,7 +1831,15 @@ impl Jobs {
                     job.kind.allows_suite(),
                 );
                 tracing::info!(job = %id, channel = cid, allowed, "rule hook: suite gate line");
-                format!("{prompt}\n\n{}", rule_check::suite_gate_line(allowed))
+                let owner = sessions
+                    .load_pending_repo(cid)
+                    .map(|r| sessions.with_db(|c| crate::owner_emails::load(c, &r)));
+                let line = owner.as_deref().and_then(crate::owner_emails::prompt_line);
+                let prompt = format!("{prompt}\n\n{}", rule_check::suite_gate_line(allowed));
+                match line {
+                    Some(line) => format!("{prompt}\n\n{line}"),
+                    None => prompt,
+                }
             }
             None => prompt,
         };

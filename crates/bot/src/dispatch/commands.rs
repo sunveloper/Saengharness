@@ -409,6 +409,12 @@ fn goal_needs_repo() -> &'static str {
         en: "❌ `!goal` works in a thread bound to a repo (send the repo path as a single message to bind one first)"
     )
 }
+fn emails_needs_repo() -> &'static str {
+    crate::t!(
+        th: "❌ `!emails` ใช้ใน thread ที่ผูก repo ไว้เท่านั้น",
+        en: "❌ `!emails` works in a thread bound to a repo"
+    )
+}
 fn goal_none() -> &'static str {
     crate::t!(
         th: "ℹ️ ยังไม่มี goal สำหรับ repo นี้ — ตั้งด้วย `!goal set <เป้าหมาย>`",
@@ -773,6 +779,33 @@ impl Dispatcher {
             "!goal" if cmds.goals.is_some() => {
                 tracing::info!(channel = cid, arg, "cmd: goal");
                 self.goal_cmd(cmds, channel, arg).await
+            }
+            "!emails" => {
+                tracing::info!(channel = cid, "cmd: emails");
+                match cmds.jobs.repo(cid).filter(|r| !r.trim().is_empty()) {
+                    None => self.say(channel, emails_needs_repo()).await,
+                    Some(repo) => {
+                        match crate::owner_emails::ask(
+                            &cmds.sessions,
+                            &self.out,
+                            channel,
+                            &repo,
+                            true,
+                        )
+                        .await
+                        {
+                            crate::owner_emails::Asked::TooMany(n) => {
+                                self.say(channel, &crate::owner_emails::too_many_text(n))
+                                    .await
+                            }
+                            crate::owner_emails::Asked::NotNeeded => {
+                                self.say(channel, crate::owner_emails::single_author_text())
+                                    .await
+                            }
+                            _ => {}
+                        }
+                    }
+                }
             }
             "!skill" | "!skills" if cmds.skills.is_some() => self.skill(cmds, message).await,
             "!learn" if cmds.skills.as_ref().is_some_and(|s| s.learning().is_some()) => {

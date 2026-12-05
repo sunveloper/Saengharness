@@ -1481,7 +1481,7 @@ steps", `FOLLOWUP_STYLE_GUIDANCE`) under the ask_user bullet: end the final answ
 - `common::rule_hook`: one classifier for R4
   (commit in a non-solo repo, not asked), R5 (`git push` / `git reset --hard`, not asked; push
   allowed in the owner's solo repo), R6 (full suite / build, not asked; pytest with a file or
-  node id passes). Solo = origin contains `github.com/sunveloper` and one author email (git,
+  node id passes). Solo = origin contains `github.com/sunveloper` and one author email, owner-marked emails (`Context.owner_emails`) counting as one (git,
   10 s timeout, asked only on a hit).
 - Classifier details:
   - Owner grant words match whole English words only (ASCII boundaries, `fn asked`): `latest`,

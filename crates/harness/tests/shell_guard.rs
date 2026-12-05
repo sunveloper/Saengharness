@@ -401,6 +401,52 @@ async fn full_shell_a_remote_main_move_in_a_non_solo_repo_is_restored() {
     assert_eq!(git(&r.root, &["rev-parse", "origin/main"]), pre);
 }
 
+/// Owner-emails (design owner-emails D3): two authors on the owner's origin are solo once the
+/// context file of env `SAENGHARNESS_RULE_HOOK` marks both; without it the repo is not solo.
+#[tokio::test]
+async fn full_shell_owner_emails_make_a_two_author_repo_solo() {
+    let r = main_with_feat();
+    git(
+        &r.root,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/sunveloper/demo.git",
+        ],
+    );
+    git(
+        &r.root,
+        &[
+            "-c",
+            "user.email=b@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "b",
+        ],
+    );
+    git(&r.root, &["update-ref", "refs/remotes/origin/main", "main"]);
+    let ctx_file = r.session.join(common::rule_hook::CONTEXT_NAME);
+    let ctx = common::rule_hook::Context {
+        owner_emails: vec!["t@example.invalid".into(), "b@example.invalid".into()],
+        ..Default::default()
+    };
+    std::fs::write(&ctx_file, serde_json::to_string(&ctx).unwrap()).unwrap();
+    let cmd = "git update-ref refs/remotes/origin/main feat";
+    shell_guard::full_shell_for_test(Some(true));
+    // SAFETY: the env is this test's alone (other tests here never set it).
+    unsafe { std::env::remove_var(common::rule_hook::ENV) };
+    let without = orchestrator_run(&r, cmd).await;
+    git(&r.root, &["update-ref", "refs/remotes/origin/main", "main"]);
+    unsafe { std::env::set_var(common::rule_hook::ENV, &ctx_file) };
+    let with = orchestrator_run(&r, cmd).await;
+    unsafe { std::env::remove_var(common::rule_hook::ENV) };
+    shell_guard::full_shell_for_test(None);
+    assert!(without.is_some(), "two authors, empty set: not solo");
+    assert_eq!(with, None, "both marked: solo");
+}
+
 #[tokio::test]
 async fn a_failed_restore_quarantines() {
     let r = repo();
