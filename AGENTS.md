@@ -53,6 +53,12 @@ line endings, hook output, coverage seams); add a lesson there when one bites yo
   colleagues in a tracked file. Docs and comments name a thread by its alias (`TH01`...; a new one takes the next free
   number), code uses `example.com` and made-up ids. `C01` = the main channel, `M01` = a message.
 - Never send ephemeral Discord messages (`ephemeral` flag, "Only you can see this").
+- Backend terms (owner, 2026-12-06): every change touching a backend — Gemini (`agy`), Claude,
+  Grok, ChatGPT (`codex`) — must stay within that provider's terms of service and usage
+  policies (e.g. no reuse of a consumer login/OAuth token outside the provider's own CLI or
+  app, no scraping of undocumented endpoints, no bypassing rate limits or quotas, no sharing one
+  subscription across users). Unsure whether a change is allowed: cite the provider's term and
+  ask the owner (gate) before building it.
 - `spikes/` is throwaway (gitignored). Results go to [docs/spikes.md](docs/spikes.md); recorded
   CLI output goes to `tests/fixtures/` after redaction (emails, account ids, tokens).
 - Blocked or unsure: ask the owner (a gate question), do not guess.
