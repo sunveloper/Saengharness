@@ -742,7 +742,8 @@ Snapshot 5 ids. Confirmed = read in code on `0ea15d0`.
   - #15 #16 #21 #36 (friction, saengcloud): no `node_modules` in a child worktree.
     `.worktreeinclude` entry `node_modules/` links it (`common/src/worktree_include.rs`, item 28
     D6); that repo likely lacks the entry. Docs hint in [worktrees](worktrees.md) costs nothing;
-    auto-linking without the entry links what a repo did not ask for.
+    auto-linking without the entry links what a repo did not ask for. Docs hint done
+    (2026-12-05, [worktrees](worktrees.md#dev-in-a-worktree)).
 - Owner call: #26 #34 #48 (commit order written in a brief counts as the owner's order for the
   commit gate: saves 2 revision rounds, but lets an orchestrator claim the owner's word); #11
   (`read_url` on loopback when the owner names the URL: SSRF surface).

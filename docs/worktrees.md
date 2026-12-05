@@ -87,6 +87,10 @@ copies `.dev/config.toml` + `.dev/config.local.toml` ([worktree](dev-scripts.md#
   not a directory|destination exists|link on destination path|not gitignored|check-ignore failed>`.
   Returned with the copied entries; INFO `op=worktree.include linked=N`. Never list `.dev/` as a
   link entry (incident below): `.dev` files stay copies.
+- A repo whose child worktrees need `node_modules` (build, test, lint in the child) must list
+  `node_modules/` (trailing `/`) in its own `.worktreeinclude`; without the entry a child worktree
+  has no `node_modules` and its `npm`/`pnpm` commands fail. Nothing is linked automatically
+  (triage item 32 #15 #16 #21 #36): auto-linking would link what a repo did not ask for.
 - Unlink before every removal: `common::worktree_include::unlink_links(main, wt)` removes each
   `dir/` entry's link in `wt` (Windows `remove_dir` on the junction, else `remove_file`; never the
   target), verifies `symlink_metadata` fails, skips real dirs; any failure = `Err` + ERROR
