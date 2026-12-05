@@ -412,6 +412,11 @@ pub async fn run_with(
     bot.shutdown.notified().await;
     tracing::info!("boot: shutdown");
     gateway.abort();
+    // Kept processes die with the bot (K5); blocking kill off the reactor.
+    if let Err(error) = tokio::task::spawn_blocking(crate::keeper::api::stop_all_on_shutdown).await
+    {
+        tracing::error!(op = "keep.shutdown", %error, "keeper: shutdown sweep failed");
+    }
     if let Some((heartbeat, trace)) = exit_trace {
         heartbeat.abort();
         trace.clean_exit();

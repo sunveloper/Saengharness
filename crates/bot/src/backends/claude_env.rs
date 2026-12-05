@@ -325,6 +325,9 @@ impl TurnEnv for ClaudeEnv<'_> {
             &self.channel_id.to_string(),
             &d.exe,
         ));
+        if self.ping.is_none() {
+            extra.extend(self.b.keep_env(self.channel_id, &self.cwd));
+        }
         // Token only in the CLI env: the read-gate hook inherits it, the MCP config expands it.
         extra.extend(read_gate::hook_env(memory_api::endpoint()));
         // Hook and MCP children log to the bot's file (`log::init_tool`).

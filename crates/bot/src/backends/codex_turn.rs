@@ -90,13 +90,17 @@ impl Backends {
         } else {
             full_prompt(&lounge, prompt)
         };
+        let mut extra = extra_env(&d.lounge_url);
+        if !ping {
+            extra.extend(self.keep_env(channel_id, &dir));
+        }
         let launch = Launch {
             inputs: self.inputs(),
             args: crate::codex::config::command_args(&codex.overrides),
             cwd: dir.clone(),
             env: child_env(cli_env(
                 std::env::vars(),
-                &extra_env(&d.lounge_url),
+                &extra,
                 &crate::agy::run::tool_dirs_from_env(),
                 show,
             )),

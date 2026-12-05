@@ -11,7 +11,13 @@ pub const ACCOUNT_ENV: &str = "CLAUDE_CONFIG_DIR";
 /// Per-turn values only `extra` may set: a bot (or a test) started from a Saengharness-hosted
 /// session inherits the host thread's read-gate / rule-hook paths, and a child would then read
 /// the host's context with the setting off here.
-pub const TURN_ENV_VARS: [&str; 2] = [crate::read_gate::HARNESS_ENV, common::rule_hook::ENV];
+pub const TURN_ENV_VARS: [&str; 5] = [
+    crate::read_gate::HARNESS_ENV,
+    common::rule_hook::ENV,
+    crate::keeper::api::URL_ENV,
+    crate::keeper::api::TOKEN_ENV,
+    crate::keeper::api::EXE_ENV,
+];
 /// Same for the host thread's memory-tool env (`SAENGHARNESS_MEMORY_DB`, `_PROJECT`,
 /// `_WRITE_APPROVAL`, `_TOKEN`, ...): every key with this prefix is dropped from the inherited
 /// env; `memory_tool::harness_env` / `mcp_memory` set the child's own through `extra`.

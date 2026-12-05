@@ -386,6 +386,13 @@ pub fn build(env: Env) -> Result<Wiring, super::BootError> {
                 .into_iter()
                 .find(|provider| provider.name == crate::opencode_api::PROVIDER)
         });
+    // Kept processes (docs/designs/agy-usage.md Part 2): routes on the same socket, a 60 s TTL
+    // sweep loop, `stop_all` at shutdown (`lifecycle::run_with`).
+    let keep_enabled = settings.bool(keys::KEEP_ENABLED);
+    let keeper = Arc::new(crate::keeper::Keeper::new(
+        data_dir.clone(),
+        crate::keeper::api::limits_from(&settings),
+    ));
     // `Env::home` is `USERPROFILE`/`HOME` in production; empty = both unset.
     // A web port that does not bind stops the boot (`BootError::Port`, logged ERROR by main).
     let server = crate::memory_api::start_with(&settings, &db, |port| {
@@ -485,6 +492,18 @@ pub fn build(env: Env) -> Result<Wiring, super::BootError> {
                 app
             }
         };
+        let app = if keep_enabled {
+            let service = Arc::new(crate::keeper::api::KeepService::new(
+                keeper.clone(),
+                port,
+                true,
+            ));
+            crate::keeper::api::install(service.clone());
+            app.merge(crate::keeper::api::routes(service))
+        } else {
+            tracing::info!("keeper: off");
+            app
+        };
         if !cc_api_config.enabled {
             tracing::info!("cc-api: off");
             return app;
@@ -505,6 +524,26 @@ pub fn build(env: Env) -> Result<Wiring, super::BootError> {
     })
     .map_err(super::BootError::Port)?;
     loops.extend(server);
+    if keep_enabled {
+        let keeper = keeper.clone();
+        loops.push(Box::pin(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+            loop {
+                tick.tick().await;
+                let keeper = keeper.clone();
+                let swept =
+                    tokio::task::spawn_blocking(move || keeper.sweep(std::time::Instant::now()))
+                        .await;
+                match swept {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(op = "keep.sweep", stopped = n, "keeper: ttl sweep"),
+                    Err(error) => {
+                        tracing::error!(op = "keep.sweep", %error, next = "retry in 60 s", "keeper: sweep task failed")
+                    }
+                }
+            }
+        }));
+    }
     if let Some(store) = &lounge_store {
         loops.push(Box::pin(crate::scheduler::run_loop(
             store.clone(),

@@ -726,6 +726,9 @@ impl Backends {
                 "rules: sub-agent rules file not written"
             ),
         }
+        if !ping {
+            extra.extend(self.keep_env(channel_id, &dir));
+        }
         let env = cli_env(std::env::vars(), &extra, "", show);
         tracing::info!(
             channel = channel_id,

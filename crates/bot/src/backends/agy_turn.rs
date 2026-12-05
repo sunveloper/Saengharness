@@ -98,16 +98,15 @@ impl Backends {
         } else {
             full_prompt(&lounge, prompt)
         };
+        let mut extra = extra_env(&d.lounge_url);
+        if !ping {
+            extra.extend(self.keep_env(channel_id, &dir));
+        }
         let launch = Launch {
             inputs: self.inputs(),
             args: acp::ARGS.iter().map(|a| (*a).to_owned()).collect(),
             cwd: dir.clone(),
-            env: cli_env(
-                std::env::vars(),
-                &extra_env(&d.lounge_url),
-                &tool_dirs_from_env(),
-                show,
-            ),
+            env: cli_env(std::env::vars(), &extra, &tool_dirs_from_env(), show),
             show_tool_consoles: show,
             job_id: (!job_id.is_empty()).then(|| job_id.to_string()),
         };

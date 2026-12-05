@@ -10,6 +10,8 @@
 //! ponytail: an exit is noticed when the registry is next read (`list`, `start`, `stop`, `sweep`),
 //! not by a waiter thread, so `op=keep.exit` is logged late.
 
+pub mod api;
+
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -157,6 +159,10 @@ struct Entry {
     log: PathBuf,
     exit: Option<Option<i32>>,
 }
+
+// SAFETY: the only non-Send field is the `JobObject`'s Windows HANDLE, a process-wide kernel
+// handle that any thread may use; `Entry` values live behind the `Keeper` mutex.
+unsafe impl Send for Entry {}
 
 impl Entry {
     fn info(&self) -> KeptInfo {
