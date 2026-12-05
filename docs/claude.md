@@ -71,6 +71,17 @@ M3.9; MCP config + hooks M3.8; spawn = [runner](runner.md). Settings: [config](c
    carried it, whole or stubbed, and no compaction), `pushed`. Notices (resume / size / push, compaction) before the reply, after it
    on an error reply. `with_plan_hint` adds one 🔒 line on an error the account plan explains.
 
+## SDK protocol client (claude/sdk.rs)
+Design [claude-sdk-protocol](designs/claude-sdk-protocol.md) CS.2; not wired into `run.rs` yet (CS.3). Wire facts: [spikes](spikes.md#claude-agent-sdk-protocol-2026-12-05).
+- `sdk::SDK_ARGS` = `-p --input-format stream-json --output-format stream-json --verbose --permission-prompt-tool stdio`.
+- `SdkClient::new(reader, writer, Policy)`: generic over BufRead/Write like `agy/acp.rs`; stdout read on thread `claude-sdk-reader`. Own request ids `req_<n>`.
+- `initialize(extra, timeout)` -> `InitInfo{models[{value,resolved_model,display_name}], commands, version, permission_mode}` (request `{subtype:"initialize",hooks:null}` + `extra` fields).
+- `request(subtype, body, timeout)`: any control request (`set_model`, `set_permission_mode`, ...); CLI `subtype:"error"` = `SdkError::Control{subtype,message}`.
+- `prompt(text, timeout, on_event)` -> `TurnOutcome{result: ClaudeResult (stream::parse_claude_result), subtype, system: SystemInit{session_id,model,tools,permission_mode}, stdout}`; `stdout` = the turn's non-control lines for the other `stream.rs` parsers. Past `timeout`: `interrupt` control request, wait `interrupt_grace` (`INTERRUPT_GRACE` 5 s) for the `result`, then `SdkError::Timeout{answered}`; the caller kills the process.
+- CLI control requests: `can_use_tool` answered by `permission::Policy` (allow = `{behavior:"allow",updatedInput:<input>}`, deny = `{behavior:"deny",message}`); any other subtype (`hook_callback`, `mcp_message`, unknown) = `control_response` `subtype:"error"`.
+- `claude/permission.rs`: `Policy::allow_all()` (today's behaviour) | `Policy::deny_list([...])`; entry `Tool` or `Tool(arg)`, arg matched against the input's first of `subagent_type, command, file_path, notebook_path, url, pattern, skill, query`; trailing `*`/`:*` = prefix (`Bash(git push:*)`). `Agent` and `Task` are the same tool. Malformed entry skipped (WARN). The default deny list (`CLAUDE_DISALLOWED_TOOLS`) is CS.4.
+- Spike finding: the CLI asks `can_use_tool` only for tools its own rules do not already allow (a read-only `echo` Bash ran unasked).
+
 ## Interfaces other tasks implement
 - `AccountSource` (M3.5): `effective_dir`, `default_dir`, `plan_of(dir)`, `thread_dir(cid)`,
   `thread_pin(cid)`.
@@ -124,7 +135,8 @@ M3.9; MCP config + hooks M3.8; spawn = [runner](runner.md). Settings: [config](c
 
 ## Tests
 - `crates/bot/tests/`: `claude_stream.rs` 34, `rollover.rs` 27, `claude_profile.rs` 14,
-  `model_resolve.rs` 12, `model_pick.rs` 11, `claude_run.rs` 50 (fake `TurnEnv`).
+  `model_resolve.rs` 12, `model_pick.rs` 11, `claude_run.rs` 50 (fake `TurnEnv`), `claude_sdk.rs` 14
+  (scripted CLI over `std::io::pipe` + replays of `tests/fixtures/claude_sdk/*.jsonl`).
   Shared fakes: `tests/models_fake/mod.rs`.
 - Run: `cargo test -p bot --test all claude_run::` (each file separately).
 
@@ -149,6 +161,7 @@ Convention: [logging](logging.md#agent-log-convention-owner-2026-10-22). Helpers
 - `rollover.rs`: WARN `claude: rollover state unreadable`. `profile.rs`: INFO `claude: model set` / `claude: effort set`, WARN `... set rejected` (`reason`), WARN `claude: profile file unreadable`, INFO `claude: profile file missing; boot defaults used`, WARN `claude: profile save failed`.
 - `model_resolve.rs`: INFO `backend: model resolved` (`backend`, `channel`, `pin`, `model`, `effort`, `account`, `source` = `SOURCE_*`) on every resolve; WARN `backend: model store missing`; INFO `backend: profile set`, WARN `backend: profile set rejected`. `model_pick.rs`: INFO `backend: thread model override` (`effort_saved`), WARN `backend: thread effort not saved`, WARN `dashboard: model choice not offered`.
 - `agy_turn.rs`: INFO `agy: global rules sync` (`synced`), `agy: turn start` (`model`, `effort`, `source`, `session`, `resume`, `reason`), `agy: turn done`; WARN `agy: turn failed`, `agy: ping dir failed`, `agy: session dir failed`, `agy: ping dir not removed`.
+- `sdk.rs`: INFO `claude: sdk initialized` (`models`, `commands`, `version`), `claude: sdk request done` (`subtype`, `request_id`, `ms`, `outcome`), `claude: sdk permission answered` (`subtype`, `request_id`, `tool`, `decision`), `claude: sdk turn done` (`ms`, `subtype`, `session`, `len`); WARN `claude: sdk request failed` (`error`), `claude: sdk cli request refused` (`subtype`, `request_id`), `claude: sdk turn timed out, interrupt sent` (`request_id`, `ms`), `claude: sdk interrupt done` (`answered`), `claude: sdk read failed`; ERROR `claude: sdk write failed`, `claude: sdk reader spawn failed`. Never prompt text. `permission.rs`: WARN `claude: sdk permission rule malformed` (`entry`).
 - `stream.rs` (parser) and `claude.rs` (module list) stay silent.
 - WARN `claude: watched job not started`: `reason`; `limit_live.rs` job manager gone, empty job id returned.
 - WARN `session-limit: deadline not scheduled`: `channel`, `reason`; `session_limit.rs` no tokio runtime, deadline timer not spawned.
