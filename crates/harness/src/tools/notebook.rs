@@ -1083,6 +1083,18 @@ pub fn on_report(
     let verified = count(a.verified.len());
     let verdict = a.verdict.clone().unwrap_or_default(); // silent-ok: no verdict = an owner report
     let fps: Vec<String> = defects.iter().map(crate::brief::defect_fp).collect();
+    // A revision's record `base` is the previously reviewed head; no diff to `report_head` = no content change.
+    let no_diff = role != "reviewer"
+        && crate::brief::read_record(&super::agents::agents_dir(session_dir).join(agent))
+            .is_some_and(|r| {
+                !r.base.is_empty()
+                    && !r.report_head.is_empty()
+                    && crate::shell_guard::git_out(
+                        Path::new(&r.tree),
+                        &["diff", "--quiet", &r.base, &r.report_head],
+                    )
+                    .is_ok()
+            });
     update(session_dir, "report", &id, agent, &mut |nb| {
         let Some(it) = nb.items.iter_mut().find(|i| i.id == id) else {
             return false;
@@ -1113,7 +1125,15 @@ pub fn on_report(
             }
         } else {
             it.last_report = Some(report(&a.status));
-            it.status = "reported".into();
+            if it.status == "accepted" && no_diff {
+                log(
+                    Level::Info,
+                    "notebook: accept kept",
+                    json!({"op": "notebook.accept_kept", "item": id, "reason": "no_diff"}),
+                );
+            } else {
+                it.status = "reported".into();
+            }
         }
         row(nb, agent).last_report_at = now();
         let said = if verdict.is_empty() {

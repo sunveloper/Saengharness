@@ -1650,7 +1650,7 @@ branch flow of [Merge and handover](#merge-and-handover) unchanged.
   `- ` line per mismatch. With mismatches the `mismatches: n` text mirrors `tools/notebook.rs`
   (test `brief::the_mismatch_trailer_matches_what_the_notebook_enforces`): owner vs reviewer is decided by the
   brief kind (`Attestation.reviewer`, set in `attest` from `kinds_for("reviewer")`), never by the
-  report's `verdict` field (coders send `""` or `"done"`). An owner report always sets the item to `reported` (`on_report`), so the text says to check them and that
+  report's `verdict` field (coders send `""` or `"done"`). An owner report sets the item to `reported` (`on_report`), except an item already `accepted` whose report changes no content (`git diff --quiet <record.base> <report_head>` in the child's tree, base = the reviewed head): it stays `accepted`, INFO `op=notebook.accept_kept item=.. reason=no_diff`. Any content change goes to `reported`. So the text says to check them and that
   accept still needs a clean reviewer pass with >= 1 verified evidence id, or `override_reason`;
   a reviewer `pass` that is not clean is stored `pass-unverified` (item not `reviewed`), accept
   refused until a clean reviewer pass or `override_reason`; any other reviewer verdict (or none)
