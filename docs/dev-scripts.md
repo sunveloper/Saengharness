@@ -1145,7 +1145,7 @@ cargo xtask install [--dir <path>] [--config <file> | --new] [--replace-config] 
   `<file>.bak-<unix secs>`); then touch `crates/common/build.rs` so the build
   embeds it even when the installed config is kept, skipped when the newest
   `<target>/release/build/common-*/out` (by `embedded_config.rs` mtime, which must say `Some`) holds
-  the same `config.toml` bytes (`last_embedded`; a touch = ~10 min rebuild of `common` + dependents) ([config gotcha](config.md#embedded-config-and-startup-repair-repairbootstrap));
+  the same `config.toml` bytes (`last_embedded`, newest `embedded_config.rs` under `target/release/build/common-<hash>/out` (old cargo layout) or `common/<hash>/out` (cargo 1.100); a touch = ~10 min rebuild of `common` + dependents) ([config gotcha](config.md#embedded-config-and-startup-repair-repairbootstrap));
   a broken root config = exit 2 `xtask install: root config: <parse error>`. `--prepare-root` stops
   there (exit 0). Then `cargo build --release -p saengharness` (release embeds the `requireAdministrator` manifest, the
   repo-root `config.toml`); `create_dir_all <dir>`.
