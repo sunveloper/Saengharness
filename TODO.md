@@ -5,6 +5,10 @@ to another agent live here, never in `docs/todo.md` (that page is gone). Open ta
 `- [ ] <id> <task> — verify: <check>`; tick `[x]` in the commit that finishes a task and append the
 result with measured numbers; a fully ticked section moves verbatim to `docs/done-log.md`.
 
+## Open work — agy ACP backend (owner 2026-12-04, design docs/designs/agy-acp-backend.md)
+- [x] W1 ACP client `crates/bot/src/agy/acp.rs` (design steps 1-2): handshake, session open/reopen with fallback, one prompt turn, permission answers, timeout cancel, `authRequired`, quota/verification text classes — verify: `cargo test -p bot --test all agy_acp`. Done 2026-12-04: 13 passed, 0 failed. Spike: CLI not signed in, only `initialize` + `authRequired` recorded ([spikes](docs/spikes.md#agy-acp-2026-12-04)).
+- [ ] W2 wiring: `backends/agy_turn.rs` runs the ACP turn (spawn `agy acp`, save `agy_acp_session.txt`, kill tree after timeout), `agy` back in `backend_taxonomy`/`dispatch`, discovered models feed the dashboard selects and reach the CLI, `!agy login` + `authRequired` reply, docs (README row, help, `config.example.toml`). Redo the spike signed in first (model shape and set method unconfirmed) — verify: `cargo test -p bot --test all agy_turn backends backend_taxonomy dashboard`.
+
 ## Open work — public repo and leftovers of the clean-up (2026-12-04)
 - [x] PB.1 one-commit history for the recreated repo, so no personal data of the old commits is published. Done 2026-12-04: new `.git`, same tree as before, noreply address only. Steps: [agent-lessons](docs/agent-lessons.md#first-commit-of-a-fresh-history-into-an-empty-remote-2026-12-04).
 - [x] PB.2 two rulesets on the new repo: [check-branch, GitHub side](docs/dev-scripts.md#check-branch). Done 2026-12-04 with the documented commands; `rules/branches/main` prints `deletion`, `non_fast_forward`, `pull_request` (1 approval).
