@@ -2661,6 +2661,8 @@ struct SdkScript {
     hang: bool,
     /// The `result` is an error (`is_error: true`) carrying `reply`.
     error: bool,
+    /// Ask `can_use_tool` for this (tool, input) first; the reply follows the client's answer.
+    ask: Option<(String, Value)>,
 }
 
 /// One SDK-mode launch the fake saw and every line it read.
@@ -2706,7 +2708,12 @@ fn fake_claude_sdk(script: SdkScript, log: SdkLog) -> Arc<bot::agy::acp::Spawn> 
                         send(answer(json!({"still_queued": []})));
                         send(result(true, "error_during_execution"));
                     }
-                    (Some("user"), _) => {
+                    (Some("user"), _) if s.ask.is_some() => {
+                        let (tool, input) = s.ask.clone().unwrap();
+                        send(json!({"type": "control_request", "request_id": "ask-1",
+                            "request": {"subtype": "can_use_tool", "tool_name": tool, "input": input}}));
+                    }
+                    (Some("user" | "control_response"), _) => {
                         send(json!({"type": "system", "subtype": "init",
                             "session_id": s.session, "model": "claude-haiku-5-5", "tools": []}));
                         if !s.hang {
@@ -2756,7 +2763,64 @@ fn sdk_ok(reply: &str, session: &str) -> SdkScript {
         usage: json!({"input_tokens": 3, "output_tokens": 40, "cache_read_input_tokens": 500}),
         hang: false,
         error: false,
+        ask: None,
     }
+}
+
+/// CS.4: `CLAUDE_DISALLOWED_TOOLS` reaches the SDK argv as `--disallowedTools` and the SDK
+/// client's `can_use_tool` deny list; `""` sends no flag.
+#[test]
+fn claude_sdk_disallowed_tools_reach_argv_and_the_permission_deny() {
+    let script = SdkScript {
+        ask: Some(("Task".into(), json!({"subagent_type": "claude"}))),
+        ..sdk_ok("hi", "eeee-ffff")
+    };
+    let (r, log) = claude_sdk(
+        &[("CLAUDE_DISALLOWED_TOOLS", "CronCreate, Agent(claude)")],
+        script,
+    );
+    assert_eq!(r.backends.run("claude", "hello", CID, JOB), "hi");
+    let log = log.lock().unwrap();
+    assert_eq!(
+        flag(&log[0].0.args, "--disallowedTools"),
+        Some("CronCreate,Agent(claude)")
+    );
+    let answer = log[0]
+        .1
+        .iter()
+        .find(|m| m["type"] == "control_response")
+        .expect("can_use_tool answered");
+    assert_eq!(answer["response"]["response"]["behavior"], "deny");
+    drop(log);
+    let (r, log) = claude_sdk(&[("CLAUDE_DISALLOWED_TOOLS", "")], sdk_ok("hi", "x"));
+    r.backends.run("claude", "hello", CID, JOB);
+    assert_eq!(
+        flag(&log.lock().unwrap()[0].0.args, "--disallowedTools"),
+        None
+    );
+}
+
+/// CS.4: `AGY_DISABLED_TOOLS` reaches `session/new` as `_meta.antigravity.disabledTools`
+/// (default = the OpenBot pair); `""` sends no `_meta`.
+#[test]
+fn agy_disabled_tools_reach_session_new_meta() {
+    let new_params = |log: &AcpLog| {
+        log.lock().unwrap()[0]
+            .requests
+            .iter()
+            .find(|r| r["method"] == "session/new")
+            .unwrap()["params"]
+            .clone()
+    };
+    let (r, log) = agy(agy_ok("ok"));
+    r.backends.run_agy_turn("hi", CID, JOB);
+    assert_eq!(
+        new_params(&log)["_meta"],
+        json!({"antigravity": {"disabledTools": ["schedule", "run_workflow"]}})
+    );
+    let (r, log) = agy_with(&[("AGY_DISABLED_TOOLS", "")], agy_ok("ok"));
+    r.backends.run_agy_turn("hi", CID, JOB);
+    assert!(new_params(&log).get("_meta").is_none());
 }
 
 /// Design G6 on the SDK path: the thread's pinned account reaches the SDK process env.

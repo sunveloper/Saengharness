@@ -125,6 +125,32 @@ fn new_session_reads_models_in_cli_order() {
     assert_eq!(req["params"], json!({"cwd": "C:/work", "mcpServers": []}));
 }
 
+/// CS.4: `disabled_tools` rides on `session/new` (and a reopen) as
+/// `_meta.antigravity.disabledTools`; empty sends no `_meta` (asserted above).
+#[test]
+fn disabled_tools_ride_on_session_open_as_antigravity_meta() {
+    let (mut c, agent) = connect(|a| {
+        a.handshake(false, true);
+        let resume = a.recv();
+        a.send(json!({"jsonrpc": "2.0", "id": resume["id"], "error": {"code": -32602, "message": "gone"}}));
+        let new = a.recv();
+        a.reply(&new, json!({"sessionId": "s-9"}));
+        vec![resume, new]
+    });
+    c.disabled_tools = vec!["schedule".into(), "run_workflow".into()];
+    c.initialize().unwrap();
+    assert_eq!(c.open_session("C:/work", Some("old")).unwrap().id, "s-9");
+    let seen = agent.join().unwrap();
+    let meta = json!({"antigravity": {"disabledTools": ["schedule", "run_workflow"]}});
+    assert_eq!(seen[0]["method"], "session/resume");
+    assert_eq!(seen[0]["params"]["_meta"], meta);
+    assert_eq!(seen[1]["method"], "session/new");
+    assert_eq!(
+        seen[1]["params"],
+        json!({"cwd": "C:/work", "mcpServers": [], "_meta": meta})
+    );
+}
+
 #[test]
 fn model_config_option_wins_over_models_block() {
     let (mut c, agent) = connect(|a| {

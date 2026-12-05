@@ -103,7 +103,13 @@ impl Backends {
             .ok();
         let reader = std::mem::replace(&mut conn.reader, Box::new(std::io::empty()));
         let writer = std::mem::replace(&mut conn.writer, Box::new(std::io::sink()));
-        let mut client = SdkClient::new(reader, writer, Policy::allow_all());
+        // Same list as the argv `--disallowedTools`: a call the CLI still asks about is denied.
+        let deny = self
+            .d
+            .settings
+            .list(common::config::keys::CLAUDE_DISALLOWED_TOOLS);
+        tracing::info!(job = label, count = deny.len(), "claude: sdk deny list set");
+        let mut client = SdkClient::new(reader, writer, Policy::deny_list(deny));
         let started = Instant::now();
         let mut lines: Vec<String> = Vec::new();
         let mut killed: Option<String> = None;

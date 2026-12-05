@@ -332,6 +332,70 @@ fn permission_rules_parse_and_match() {
     );
 }
 
+/// CS.4 tool trimming: the default `CLAUDE_DISALLOWED_TOOLS` names only tools, agents and skills
+/// the recorded CLI 2.1.334 lists, reaches both transports' argv as one `--disallowedTools`, and
+/// the same list denies `can_use_tool` (bare and `Tool(arg)` entries).
+#[test]
+fn default_disallowed_tools_exist_reach_the_argv_and_are_denied() {
+    use bot::claude::run::{ClaudeSettings, claude_args};
+    let s = ClaudeSettings::default();
+    let path = format!(
+        "{}/../../tests/fixtures/claude_sdk/init_tool_allow.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let init: Value = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap()["msg"].clone())
+        .find(|m| m["type"] == "system" && m["subtype"] == "init")
+        .unwrap();
+    let listed = |key: &str, name: &str| init[key].as_array().unwrap().iter().any(|v| v == name);
+    for rule in Policy::deny_list(&s.disallowed_tools).deny {
+        let tool = if rule.tool == "Agent" {
+            "Task"
+        } else {
+            &rule.tool
+        };
+        assert!(listed("tools", tool), "{rule} not in the recorded tools");
+        match (rule.tool.as_str(), rule.arg.as_deref()) {
+            ("Agent", Some(a)) => assert!(listed("agents", a), "{rule}"),
+            ("Skill", Some(a)) => assert!(listed("skills", a), "{rule}"),
+            _ => {}
+        }
+    }
+    for sdk in [true, false] {
+        let args = claude_args(&ClaudeSettings { sdk, ..s.clone() }, None, None);
+        let i = args.iter().position(|a| a == "--disallowedTools").unwrap();
+        assert_eq!(args[i + 1], s.disallowed_tools.join(","));
+        assert!(
+            args[i + 1].contains("CronCreate") && args[i + 1].contains("Agent(statusline-setup)")
+        );
+    }
+    let none = ClaudeSettings {
+        disallowed_tools: Vec::new(),
+        ..s.clone()
+    };
+    assert!(
+        !claude_args(&none, None, None)
+            .iter()
+            .any(|a| a == "--disallowedTools")
+    );
+    let p = Policy::deny_list(&s.disallowed_tools);
+    let deny = |t: &str, i: Value| match p.decide(t, &i) {
+        Decision::Deny { message } => Some(message),
+        Decision::Allow => None,
+    };
+    assert_eq!(
+        deny("ScheduleWakeup", json!({})).as_deref(),
+        Some("The tool ScheduleWakeup is blocked by the host's policy.")
+    );
+    assert!(deny("Task", json!({"subagent_type": "statusline-setup"})).is_some());
+    assert!(deny("Skill", json!({"skill": "schedule"})).is_some());
+    assert!(deny("Skill", json!({"skill": "verify"})).is_none());
+    assert!(deny("Task", json!({"subagent_type": "Explore"})).is_none());
+    assert!(deny("Bash", json!({"command": "ls"})).is_none());
+}
+
 /// Replay a recorded exchange (CLI 2.1.334, 2026-12-05): each client line must match the recorded
 /// one's type and subtype (and `behavior` for a permission answer); the recorded CLI lines up to
 /// the next client line are sent back, with the client's own request ids swapped in.
