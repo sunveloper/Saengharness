@@ -290,7 +290,10 @@ fn run_windows(root: &Path, args: &[String]) -> Result<i32, String> {
         return Ok(0);
     }
     crate::craft_build::run(root, &[])?;
-    println!("install: building release (cold build ~10 min, no output until it ends)");
+    println!(
+        "{}",
+        build_line(test_bot::target_dir(root).join("release").exists())
+    );
     build_release(root)?;
     if !embeds_icon(root, &built)? {
         println!(
@@ -523,6 +526,15 @@ pub(crate) fn backup(file: &Path) -> Result<(), String> {
 /// install.
 /// The root config line after repair: `complete <file>`, else `repaired <file> (renamed <n>:
 /// <old -> new>; added <n>: <keys>)`, each part only when it has entries.
+/// Cold build takes ~10 min; with a `target/release` dir it is incremental.
+fn build_line(release_exists: bool) -> &'static str {
+    if release_exists {
+        "install: building release (incremental, usually under 3 min, no output until it ends)"
+    } else {
+        "install: building release (cold build ~10 min, no output until it ends)"
+    }
+}
+
 fn repair_line(config: &Path, changes: &[String]) -> String {
     let (renamed, added): (Vec<&String>, Vec<&String>) =
         changes.iter().partition(|c| repair::is_rename(c));
@@ -1033,6 +1045,15 @@ mod tests {
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test]
+    fn build_line_depends_on_existing_release_dir() {
+        assert!(build_line(false).starts_with("install: building release (cold build ~10 min"));
+        assert!(
+            build_line(true)
+                .starts_with("install: building release (incremental, usually under 3 min")
+        );
     }
 
     #[test]
