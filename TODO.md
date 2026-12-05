@@ -17,7 +17,12 @@ Scope: the `claude` CLI backend only, plus tool trimming for claude and agy. Anv
   - Open for CS.3: `sdk.rs` has no `real_spawn`/`Conn` yet (reuse `agy::acp::Conn` shape); `TurnOutcome.stdout` feeds the existing `stream.rs` parsers.
 - [x] CS.3 wire into `claude/run.rs` behind `CLAUDE_TRANSPORT` (default `sdk`, `print` = old path) — verify: `cargo test -p bot --test all claude`. Done 2026-12-05: `--test all claude` 365 passed, `--test all backends` 130 passed (4 new: `claude_sdk_turn_*` 3 + `claude_transport_print_keeps_the_one_shot_run`); `backends/claude_sdk.rs` runs each claude run as one SDK process through `Backends::watched`, [transport](docs/claude.md#transport). Open: no live Discord turn on the SDK path yet. R1 (2026-12-05): spawn logs `claude: sdk spawned` (`acp::spawn_program(Program::Claude)`); SDK-path G6 tests added (account env, size rollover handoff, session-limit result, argv flags) + a real-spawn log test.
 - [x] CS.4 tool trimming: `CLAUDE_DISALLOWED_TOOLS`, `AGY_DISABLED_TOOLS` (ACP `_meta.antigravity.disabledTools`) — verify: `cargo test -p bot --test all claude_sdk agy_acp`. Done 2026-12-05: claude_sdk 24, agy_acp 20, claude 372, agy_ 154, backends 136 passed (4 new: default list vs recorded init + argv + deny; `_meta` on new/reopen; both keys reach the backends). OpenBot default kept 15 of 16 claude entries (`Agent(claude-code-guide)` absent from CLI 2.1.334 init), [tool trimming](docs/claude.md#tool-trimming), [agy](docs/agy.md#tool-trimming). Open: no live Discord check.
-- [ ] CS.5 later: delete the print transport after the owner confirms the SDK path; designs for the grok (`grok agent stdio`, ACP) and ChatGPT (`codex app-server`) CLI backends.
+- [ ] CS.5 later: delete the print transport after the owner confirms the SDK path. (Grok and ChatGPT CLI backend designs: written and approved 2026-12-05, see the grok and codex sections.)
+
+## Open work — codex CLI backend over `codex app-server` (owner 2026-12-05, design approved: docs/designs/codex-cli-backend.md)
+Scope: new backend `codex` (label ChatGPT, alias `!chatgpt`). Anvil provider `chatgpt` / `bot::chatgpt_api` never touched (owner 2026-12-05).
+- [ ] CX1 recordings + `codex/app_server.rs` client + `codex/config.rs` (design steps 1-2) — verify: `cargo test -p bot --test all codex_app_server`.
+- [ ] CX2 `Program::Codex`, `backends/codex_turn.rs`, backend lists, models + usage bars, `!codex login`/`logout`, docs `docs/codex-cli.md` (design steps 3-6) — verify: `cargo test -p bot --test all codex_` + touched suites.
 
 ## Open work — grok CLI backend over ACP (owner 2026-12-05, design approved: docs/designs/grok-cli-backend.md)
 Scope: new backend `grok` (`grok agent stdio`). Anvil provider `grok` / `bot::grok_api` never touched (owner 2026-12-05).
