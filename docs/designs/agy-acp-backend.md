@@ -66,6 +66,13 @@ Agent Client Protocol (ACP), as nightly-labs/openbot does. Study: [agy-api](../a
 6. Docs in the same changes: `docs/agy.md` (ACP section, log lines), `docs/agy-api.md` (status),
    README backends row, `assets/help{,.en}.md`, `config.example.toml` comment on `AGY_COMMAND`.
 
+## Deviations (drift review 2026-12-05)
+- Reopen prefers `session/resume` over `session/load` when both are advertised (`agy/acp.rs`): resume
+  does not replay history, so a turn reads only its own updates. Fallback order otherwise as designed.
+- Spike: only `initialize` + `authRequired` `session/new` recorded (`tests/fixtures/agy_acp/init_auth_required.jsonl`);
+  the CLI was not signed in. Model list shape, model-set method and usage field names are unconfirmed;
+  the client reads both model shapes. Unblock: sign in (`!agy login`), record a prompt + reopen exchange.
+
 ## Verification
 - `cargo test -p bot --test all agy_acp`
 - `cargo test -p bot --test all agy_turn`
