@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use crate::agy::acp::{Conn, Launch, Spawn};
 use crate::codex::app_server::{AppServerClient, CodexError, METHOD_NOT_FOUND};
-use crate::grok::login::{DeviceCode, scrape, url_host};
+use crate::grok::login::{DeviceCode, drain_reader, scrape, url_host};
 use crate::kill_job::JobProcs;
 use crate::t;
 
@@ -408,9 +408,9 @@ fn cli_flow(
                     .push_str(&String::from_utf8_lossy(&buf[..n]));
             }
         });
-    if let Err(e) = read {
-        tracing::warn!(error = %e, "codex: login output reader not started");
-    }
+    let mut reader_thread = read
+        .inspect_err(|e| tracing::warn!(error = %e, "codex: login output reader not started"))
+        .ok();
     let mut p = Proc(conn);
     let text =
         |p: &Proc| out.lock().unwrap_or_else(PoisonError::into_inner).clone() + &p.0.stderr_text();
@@ -421,6 +421,11 @@ fn cli_flow(
             break Some(d);
         }
         if exited.is_some() || Instant::now() >= end {
+            if exited.is_some() {
+                // Close the pipe, then let the reader push the last bytes before the final scrape.
+                (p.0.kill)();
+                drain_reader(reader_thread.take());
+            }
             break scrape(&text(&p));
         }
         exited = (p.0.wait)(Duration::from_millis(50));
