@@ -368,8 +368,8 @@ async fn research_is_answered_as_retired() {
 async fn a_retired_shorthand_replies_in_its_channel() {
     let mut rig = rig(Some(MAIN));
     rig.send(in_thread(1, "!codex")).await;
-    rig.send(in_thread(2, "!grok")).await;
-    let replies = ["codex", "grok"].map(|key| (THREAD, retired::reply(key).expect(key)));
+    rig.send(in_thread(2, "!cursor")).await;
+    let replies = ["codex", "cursor"].map(|key| (THREAD, retired::reply(key).expect(key)));
     assert_eq!(rig.sent(), replies);
     assert!(replies[0].1.contains("codex") && replies[0].1.contains("ถอดออก"));
     assert!(rig.threads().is_empty() && rig.jobs().is_empty());

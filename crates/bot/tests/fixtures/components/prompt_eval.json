@@ -17,6 +17,18 @@
               "description": "`claude`",
               "label": "Claude",
               "value": "claude"
+            },
+            {
+              "default": false,
+              "description": "`agy`",
+              "label": "Gemini",
+              "value": "agy"
+            },
+            {
+              "default": false,
+              "description": "`grok`",
+              "label": "Grok",
+              "value": "grok"
             }
           ],
           "custom_id": "saengharness:eval:target",
@@ -58,6 +70,18 @@
               "description": "`claude`",
               "label": "Claude",
               "value": "claude"
+            },
+            {
+              "default": true,
+              "description": "`agy`",
+              "label": "Gemini",
+              "value": "agy"
+            },
+            {
+              "default": false,
+              "description": "`grok`",
+              "label": "Grok",
+              "value": "grok"
             }
           ],
           "custom_id": "saengharness:eval:judge",

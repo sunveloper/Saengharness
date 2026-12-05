@@ -10,6 +10,7 @@
 pub mod agy_turn;
 mod claude_env;
 mod claude_sdk;
+pub mod grok_turn;
 mod harness_turn;
 pub use claude_env::SESSION_ID_FILE;
 pub use harness_turn::ANVIL;
@@ -186,6 +187,9 @@ pub struct Backends {
         std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<crate::approval_card::Posting>>,
     /// Starts `agy acp` for a Gemini turn (production: [`crate::agy::acp::real_spawn`]).
     acp_spawn: Arc<crate::agy::acp::Spawn>,
+    /// Starts `grok` for a Grok turn, `!grok login` and `!grok logout` (production:
+    /// `spawn_program(Program::Grok)`).
+    grok_spawn: Arc<crate::agy::acp::Spawn>,
     /// Starts `claude` in SDK mode (`CLAUDE_TRANSPORT = "sdk"`; production:
     /// [`crate::claude::sdk::real_spawn`]).
     claude_sdk_spawn: Arc<crate::agy::acp::Spawn>,
@@ -229,6 +233,7 @@ impl Backends {
             chatgpt_limits: Mutex::default(),
             approvals: std::sync::OnceLock::new(),
             acp_spawn: crate::agy::acp::real_spawn(),
+            grok_spawn: crate::agy::acp::spawn_program(common::process::Program::Grok),
             claude_sdk_spawn: crate::claude::sdk::real_spawn(),
         }
     }
@@ -243,6 +248,35 @@ impl Backends {
     pub fn with_acp_spawn(mut self, spawn: Arc<crate::agy::acp::Spawn>) -> Self {
         self.acp_spawn = spawn;
         self
+    }
+
+    /// Replaces the `grok` spawn (tests drive a scripted agent / CLI).
+    pub fn with_grok_spawn(mut self, spawn: Arc<crate::agy::acp::Spawn>) -> Self {
+        self.grok_spawn = spawn;
+        self
+    }
+
+    /// What `!grok login` / `!grok logout` launch: the same exe and env as a turn, cwd = home.
+    pub fn grok_login(&self) -> crate::grok::login::Login {
+        let grok = crate::grok::GrokSettings::from_settings(&self.d.settings);
+        let launch = crate::agy::acp::Launch {
+            inputs: self.inputs(),
+            args: Vec::new(),
+            cwd: self.d.home.clone(),
+            env: crate::runner::cli_env(
+                std::env::vars(),
+                &[],
+                &crate::agy::run::tool_dirs_from_env(),
+                self.show_tool_consoles(),
+            ),
+            show_tool_consoles: self.show_tool_consoles(),
+            job_id: None,
+        };
+        crate::grok::login::Login::new(
+            launch,
+            self.grok_spawn.clone(),
+            crate::grok::login::Waits::new(grok.login_timeout_s),
+        )
     }
 
     /// What `!agy login` launches: the same exe, env and cwd root as a turn.
@@ -572,6 +606,8 @@ impl Backends {
             raw
         } else if let Some(profile) = crate::harness::backend_profile(backend) {
             self.run_harness(backend, profile, prompt, channel_id, job_id)
+        } else if backend == crate::model_resolve::GROK {
+            self.run_grok_turn(prompt, channel_id, job_id)
         } else {
             self.run_agy(prompt, channel_id, job_id)
         };
@@ -1673,7 +1709,8 @@ pub fn claude_command(settings: &Settings) -> Option<String> {
     (!c.is_empty()).then_some(c)
 }
 
-/// Program locations for every spawn: `CLAUDE_COMMAND`, `resolve_agy_command`, git on PATH.
+/// Program locations for every spawn: `CLAUDE_COMMAND`, `resolve_agy_command`, `GROK_COMMAND`,
+/// git on PATH.
 pub fn program_inputs(
     settings: &Settings,
     exe_dir: Option<&Path>,
@@ -1683,6 +1720,7 @@ pub fn program_inputs(
     ProgramInputs {
         claude_command: claude_command(settings),
         agy_command: resolve_agy_command(agy.command.as_deref(), exe_dir, home),
+        grok_command: crate::grok::GrokSettings::from_settings(settings).command,
         git_command: None,
         git_bash_path: None,
         self_exe: None,

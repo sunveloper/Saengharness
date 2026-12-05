@@ -666,6 +666,7 @@ pub fn model_label(backend: &str, model: &str) -> String {
     match backend {
         CLAUDE => crate::claude::profile::claude_model_label(model),
         AGY => crate::agy::profile::model_label(Some(model)),
+        crate::model_resolve::GROK => crate::grok::profile::model_label(model),
         _ => model.to_owned(),
     }
 }

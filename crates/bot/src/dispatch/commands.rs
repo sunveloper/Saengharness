@@ -501,6 +501,63 @@ pub async fn agy_login_submit(login: Arc<crate::agy::login::Login>, code: String
     }
 }
 
+/// `!grok login`: starts the Grok CLI device sign-in. `Ok` = the URL + code reply and the CLI's
+/// verdict to await ([`grok_login_verdict`]); `Err` = the reply. Blocking CLI work runs off the
+/// async runtime.
+pub async fn grok_login_start(
+    login: Option<Arc<crate::grok::login::Login>>,
+) -> Result<(String, crate::grok::login::Verdict), String> {
+    let Some(login) = login else {
+        return Err(grok_not_wired().to_owned());
+    };
+    match tokio::task::spawn_blocking(move || login.start()).await {
+        Ok(Ok((device, verdict))) => Ok((crate::grok::login::prompt_text(&device), verdict)),
+        Ok(Err(text)) => Err(text),
+        Err(e) => {
+            tracing::error!(error = %e, op = "start", "grok: login task failed");
+            Err(format!("❌ {e}"))
+        }
+    }
+}
+
+/// The reply once the sign-in CLI exited (or timed out).
+pub async fn grok_login_verdict(verdict: crate::grok::login::Verdict) -> String {
+    match tokio::task::spawn_blocking(move || verdict.recv()).await {
+        Ok(Ok(Ok(()))) => crate::grok::login::signed_in_text().to_owned(),
+        Ok(Ok(Err(text))) => text,
+        Ok(Err(e)) => {
+            tracing::error!(error = %e, op = "verdict wait", "grok: login failed");
+            crate::grok::login::failed_text("no verdict from the sign-in")
+        }
+        Err(e) => {
+            tracing::error!(error = %e, op = "verdict", "grok: login task failed");
+            format!("❌ {e}")
+        }
+    }
+}
+
+/// `!grok logout`: the CLI's own sign-out; returns the verdict text.
+pub async fn grok_logout_command(login: Option<Arc<crate::grok::login::Login>>) -> String {
+    let Some(login) = login else {
+        return grok_not_wired().to_owned();
+    };
+    match tokio::task::spawn_blocking(move || login.logout()).await {
+        Ok(Ok(())) => crate::grok::login::signed_out_text().to_owned(),
+        Ok(Err(text)) => text,
+        Err(e) => {
+            tracing::error!(error = %e, op = "logout", "grok: logout task failed");
+            format!("❌ {e}")
+        }
+    }
+}
+
+fn grok_not_wired() -> &'static str {
+    crate::t!(
+        th: "❌ sign in Grok ยังไม่ได้ต่อสาย",
+        en: "❌ Grok sign-in is not wired"
+    )
+}
+
 fn arg_of<'a>(content: &'a str, command: &str) -> &'a str {
     content
         .trim()
@@ -576,6 +633,31 @@ impl Dispatcher {
                 tracing::info!(channel = cid, has_code = !arg.is_empty(), "cmd: agy login");
                 let reply = agy_login_command(crate::agy::login::installed(), arg).await;
                 self.post(channel, &reply).await;
+            }
+            "!grok login" => {
+                tracing::info!(channel = cid, "cmd: grok login");
+                match grok_login_start(crate::grok::login::installed()).await {
+                    Ok((prompt, verdict)) => {
+                        self.say(channel, &prompt).await;
+                        // The device flow may take minutes: the verdict posts on its own task.
+                        let out = self.out.clone();
+                        tokio::spawn(async move {
+                            let reply = Message {
+                                content: grok_login_verdict(verdict).await,
+                                ..Message::default()
+                            };
+                            if let Err(error) = out.send(channel, &reply).await {
+                                tracing::warn!(channel = channel.get(), %error, "grok: login verdict not sent");
+                            }
+                        });
+                    }
+                    Err(reply) => self.say(channel, &reply).await,
+                }
+            }
+            "!grok logout" => {
+                tracing::info!(channel = cid, "cmd: grok logout");
+                let reply = grok_logout_command(crate::grok::login::installed()).await;
+                self.say(channel, &reply).await;
             }
             "!backend" => {
                 tracing::info!(channel = cid, arg, "cmd: backend");

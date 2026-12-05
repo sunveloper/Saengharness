@@ -1501,6 +1501,7 @@ impl Dashboard {
 pub(crate) fn emoji(backend: &str) -> &'static str {
     match backend {
         crate::model_resolve::AGY => "✨",
+        crate::model_resolve::GROK => "🅧",
         "claude" => "🧠",
         "anvil" => "⚒️",
         _ => "🤖",

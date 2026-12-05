@@ -32,6 +32,8 @@ pub const AUTH_REQUIRED: i64 = -32000;
 pub const METHOD_NOT_FOUND: i64 = -32601;
 /// Per-thread file (session dir) holding the ACP session id.
 pub const SESSION_FILE: &str = "agy_acp_session.txt";
+/// [`SESSION_FILE`] of the Grok flavor (`grok agent stdio`).
+pub const GROK_SESSION_FILE: &str = "grok_acp_session.txt";
 /// Wait for the prompt answer after `session/cancel` before giving up.
 pub const CANCEL_GRACE: Duration = Duration::from_secs(5);
 /// argv after the exe for a turn: the CLI's ACP server, its own sign-in shared with the terminal.
@@ -106,14 +108,27 @@ pub struct Conn {
 
 /// The saved ACP session id of a thread (BOM-tolerant, blank = `None`); unreadable = `None` (WARN).
 pub fn read_session(dir: &std::path::Path) -> Option<String> {
-    let path = dir.join(SESSION_FILE);
+    read_flavor_session(dir, Flavor::Agy)
+}
+
+/// The per-thread session file of `flavor`.
+pub fn session_file(flavor: Flavor) -> &'static str {
+    match flavor {
+        Flavor::Agy => SESSION_FILE,
+        Flavor::Grok => GROK_SESSION_FILE,
+    }
+}
+
+/// [`read_session`] from `flavor`'s own file ([`session_file`]).
+pub fn read_flavor_session(dir: &std::path::Path, flavor: Flavor) -> Option<String> {
+    let path = dir.join(session_file(flavor));
     match std::fs::read_to_string(&path) {
         Ok(raw) => {
             Some(raw.trim_start_matches('\u{feff}').trim().to_string()).filter(|s| !s.is_empty())
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => {
-            tracing::warn!(path = %path.display(), error = %e, next = "new session", "agy: acp session read failed");
+            acp_log!(flavor, warn, "session read failed", path = %path.display(), error = %e, next = "new session",);
             None
         }
     }
@@ -121,7 +136,12 @@ pub fn read_session(dir: &std::path::Path) -> Option<String> {
 
 /// Save the thread's ACP session id (no BOM, no newline).
 pub fn save_session(dir: &std::path::Path, id: &str) -> std::io::Result<()> {
-    std::fs::write(dir.join(SESSION_FILE), id)
+    save_flavor_session(dir, Flavor::Agy, id)
+}
+
+/// [`save_session`] to `flavor`'s own file.
+pub fn save_flavor_session(dir: &std::path::Path, flavor: Flavor, id: &str) -> std::io::Result<()> {
+    std::fs::write(dir.join(session_file(flavor)), id)
 }
 
 /// Tree-kills `pid` at `deadline` unless the returned guard drops first: bounds a handshake that
@@ -178,22 +198,35 @@ pub fn real_spawn() -> Arc<Spawn> {
     spawn_program(common::process::Program::Agy)
 }
 
+/// Which backend's prefix a spawn logs under.
+#[derive(Clone, Copy)]
+enum SpawnPrefix {
+    Agy,
+    Claude,
+    Grok,
+}
+
 /// One log line under the spawning backend's prefix: `agy: acp <event>` for `Program::Agy`,
-/// `claude: sdk <event>` for `Program::Claude` (the SDK transport, `claude::sdk::real_spawn`).
+/// `claude: sdk <event>` for `Program::Claude` (the SDK transport, `claude::sdk::real_spawn`),
+/// `grok: acp <event>` for `Program::Grok` (`grok agent stdio`).
 macro_rules! spawn_log {
-    ($claude:expr, $level:ident, $event:literal, $($field:tt)*) => {
-        if $claude {
-            tracing::$level!($($field)* concat!("claude: sdk ", $event))
-        } else {
-            tracing::$level!($($field)* concat!("agy: acp ", $event))
+    ($who:expr, $level:ident, $event:literal, $($field:tt)*) => {
+        match $who {
+            SpawnPrefix::Claude => tracing::$level!($($field)* concat!("claude: sdk ", $event)),
+            SpawnPrefix::Grok => tracing::$level!($($field)* concat!("grok: acp ", $event)),
+            SpawnPrefix::Agy => tracing::$level!($($field)* concat!("agy: acp ", $event)),
         }
     };
 }
 
-/// [`real_spawn`] for any stdio agent `program` (`Program::Agy`, or `Program::Claude` for the
-/// claude SDK transport); log lines carry that backend's prefix.
+/// [`real_spawn`] for any stdio agent `program` (`Program::Agy`, `Program::Grok`, or
+/// `Program::Claude` for the claude SDK transport); log lines carry that backend's prefix.
 pub fn spawn_program(program: common::process::Program) -> Arc<Spawn> {
-    let claude = matches!(program, common::process::Program::Claude);
+    let who = match program {
+        common::process::Program::Claude => SpawnPrefix::Claude,
+        common::process::Program::Grok => SpawnPrefix::Grok,
+        _ => SpawnPrefix::Agy,
+    };
     Arc::new(move |launch, procs| {
         use common::process::{ConsoleMode, JobObject, SpawnSpec, kill_process_tree, std_command};
         use std::process::Stdio;
@@ -221,7 +254,7 @@ pub fn spawn_program(program: common::process::Program) -> Arc<Spawn> {
             procs.clear_turn_finished(id);
         }
         let job_label = launch.job_id.as_deref().unwrap_or("-");
-        spawn_log!(claude, info, "spawned", pid, job = job_label, cwd = %launch.cwd.display(),);
+        spawn_log!(who, info, "spawned", pid, job = job_label, cwd = %launch.cwd.display(),);
         let (Some(stdin), Some(stdout), Some(mut err)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
@@ -243,7 +276,7 @@ pub fn spawn_program(program: common::process::Program) -> Arc<Spawn> {
                         .push_str(&String::from_utf8_lossy(&buf[..n]));
                 }
             })
-            .inspect_err(|e| spawn_log!(claude, warn, "stderr drain not started", error = %e,))
+            .inspect_err(|e| spawn_log!(who, warn, "stderr drain not started", error = %e,))
             // silent-ok: logged by `spawn_log!` (WARN `<prefix> stderr drain not started`) just above
             .ok();
         let mut drain = drain;
@@ -264,7 +297,7 @@ pub fn spawn_program(program: common::process::Program) -> Arc<Spawn> {
                     }
                     Ok(None) => return None,
                     Err(e) => {
-                        spawn_log!(claude, warn, "exit poll failed", pid, error = %e,);
+                        spawn_log!(who, warn, "exit poll failed", pid, error = %e,);
                         return None;
                     }
                 }
@@ -285,7 +318,7 @@ pub fn spawn_program(program: common::process::Program) -> Arc<Spawn> {
                 // silent-ok: the drain thread only appends to a buffer
                 let _ = h.join();
             }
-            spawn_log!(claude, info, "process ended", pid,);
+            spawn_log!(who, info, "process ended", pid,);
         };
         Ok(Conn {
             reader: Box::new(std::io::BufReader::new(stdout)),

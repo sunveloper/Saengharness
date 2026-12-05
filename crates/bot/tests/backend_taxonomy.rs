@@ -18,7 +18,7 @@ fn select_label_recommends_anvil_only() {
         assert_eq!(option_label(key), *label);
     }
     assert_eq!(option_label("nope"), "nope");
-    assert_eq!(keys_line(), "anvil (Recommend) / claude / agy");
+    assert_eq!(keys_line(), "anvil (Recommend) / claude / agy / grok");
 }
 
 #[test]
@@ -34,11 +34,28 @@ fn both_backend_lists_offer_gemini() {
     );
 }
 
+/// The Grok CLI backend (2026-12-05) is a backend key; the Anvil provider `grok` stays as it is.
+#[test]
+fn both_backend_lists_offer_grok() {
+    assert!(bot::dispatch::BACKENDS.contains(&"grok"));
+    assert!(BACKENDS.contains(&("grok", "Grok")));
+    assert_eq!(backend_label("grok"), "Grok");
+    assert_eq!(provider_label("grok"), "Grok (Subscription)");
+    assert_eq!(bot::dispatch::match_shorthand("grok"), Some("grok"));
+    assert_eq!(bot::thread_naming::backend_from_label("Grok"), Some("grok"));
+    assert!(!bot::retired::KEYS.contains(&"grok"));
+}
+
 #[test]
 fn backends_and_providers_follow_the_owner_order() {
     assert_eq!(
         BACKENDS,
-        [("anvil", "Anvil"), ("claude", "Claude"), ("agy", "Gemini")]
+        [
+            ("anvil", "Anvil"),
+            ("claude", "Claude"),
+            ("agy", "Gemini"),
+            ("grok", "Grok")
+        ]
     );
     assert_eq!(bot::dispatch::BACKENDS, BACKENDS.map(|(key, _)| key));
     // The Anvil provider `agy` (the `/agy/v1` proxy) stays retired: no provider names it.

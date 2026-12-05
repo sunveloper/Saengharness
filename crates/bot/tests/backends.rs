@@ -232,6 +232,14 @@ struct Script {
     usage: Option<Value>,
     /// Remove the launch cwd before answering (a CLI that cleans up the ping dir).
     remove_cwd: bool,
+    /// Grok: `initialize` advertises these `authMethods`.
+    auth_methods: Vec<&'static str>,
+    /// Grok: `_meta.usage` of the prompt answer.
+    meta_usage: Option<Value>,
+    /// Grok: the prompt answers `empty response from model`.
+    empty: bool,
+    /// The prompt never answers until `session/cancel` (a timeout).
+    hang: bool,
 }
 
 fn agy_ok(text: &str) -> Script {
@@ -270,6 +278,7 @@ fn fake_acp(script: Script, log: AcpLog) -> Arc<bot::agy::acp::Spawn> {
         let (s, log) = (script.clone(), log.clone());
         std::thread::spawn(move || {
             let mut lines = BufReader::new(agent_in).lines();
+            let mut pending_prompt: Option<Value> = None;
             let mut send = |v: Value| {
                 // silent-ok: the client may have closed already
                 let _ = writeln!(to_client, "{v}");
@@ -284,7 +293,24 @@ fn fake_acp(script: Script, log: AcpLog) -> Arc<bot::agy::acp::Spawn> {
                 let err = |code: i64, m: &str| json!({"jsonrpc": "2.0", "id": req["id"], "error": {"code": code, "message": m}});
                 let answer = match method.as_str() {
                     "initialize" => ok(json!({"protocolVersion": 1,
-                        "agentCapabilities": {"loadSession": true}})),
+                        "agentCapabilities": {"loadSession": true},
+                        "authMethods": s.auth_methods.iter().map(|m| json!({"id": m})).collect::<Vec<_>>()})),
+                    "authenticate" => ok(json!({})),
+                    "session/cancel" => {
+                        if let Some(id) = pending_prompt.take() {
+                            send(
+                                json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "cancelled"}}),
+                            );
+                        }
+                        continue;
+                    }
+                    "session/prompt" if s.hang => {
+                        pending_prompt = Some(req["id"].clone());
+                        continue;
+                    }
+                    "session/prompt" if s.empty => {
+                        err(-32603, "Internal error: empty response from model")
+                    }
                     "session/new" if s.auth => err(-32000, "Authentication required"),
                     "session/new" => ok(json!({"sessionId": "acp-new", "models": {
                         "currentModelId": "Gemini 4 Argon",
@@ -303,6 +329,9 @@ fn fake_acp(script: Script, log: AcpLog) -> Arc<bot::agy::acp::Spawn> {
                         let mut r = json!({"stopReason": "end_turn"});
                         if let Some(u) = &s.usage {
                             r["usage"] = u.clone();
+                        }
+                        if let Some(u) = &s.meta_usage {
+                            r["_meta"] = json!({"usage": u});
                         }
                         ok(r)
                     }
@@ -378,7 +407,7 @@ fn retired_key_gets_the_retired_reply_and_never_spawns() {
     let reply = r.backends.run("codex", "hi", CID, JOB);
     assert_eq!(
         reply,
-        "❌ backend `codex` ถูกถอดออกจาก Saengharness แล้ว — เหลือ anvil (Recommend) / claude / agy; พิมพ์ `!backend <ชื่อ>` เลือกใหม่"
+        "❌ backend `codex` ถูกถอดออกจาก Saengharness แล้ว — เหลือ anvil (Recommend) / claude / agy / grok; พิมพ์ `!backend <ชื่อ>` เลือกใหม่"
     );
     assert!(r.seen.lock().unwrap().is_empty());
     assert_eq!(status(&r), "", "no backend call was recorded");
@@ -3406,6 +3435,245 @@ fn agy_turn_usage_lands_on_the_ledger_row_and_the_token_record() {
         (100, 20, 40)
     );
     assert_eq!(rows[0].calls, 1);
+}
+
+// ── grok (the Grok CLI over ACP, docs/grok-cli.md) ─────────────────────
+
+/// A rig whose Grok turns talk to the scripted ACP agent (Grok flavor: `authenticate`).
+fn grok_with(pairs: &[(&str, &str)], script: Script) -> (Rig, AcpLog) {
+    let mut r = rig_with(pairs, "", "");
+    let log = AcpLog::default();
+    r.backends = r.backends.with_grok_spawn(fake_acp(script, log.clone()));
+    (r, log)
+}
+
+fn grok_ok(text: &str) -> Script {
+    Script {
+        auth_methods: vec!["cached_token", "grok.com"],
+        ..agy_ok(text)
+    }
+}
+
+fn grok_session_file(r: &Rig) -> PathBuf {
+    r.sessions.dir(CID).join(bot::agy::acp::GROK_SESSION_FILE)
+}
+
+/// Backend `grok` routes to the Grok turn: `grok --no-auto-update --permission-mode default
+/// --deny send_feedback agent stdio`, `authenticate` with `cached_token`, the reply, the session
+/// saved in its own file (never agy's).
+#[test]
+fn grok_turn_spawns_the_cli_authenticates_and_saves_its_session() {
+    let (r, log) = grok_with(&[], grok_ok("สวัสดี grok"));
+    assert_eq!(r.backends.run("grok", "hi", CID, JOB), "สวัสดี grok");
+    let seen = log.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        seen[0].launch.args,
+        [
+            "--no-auto-update",
+            "--permission-mode",
+            "default",
+            "--deny",
+            "send_feedback",
+            "agent",
+            "stdio"
+        ]
+    );
+    assert_eq!(seen[0].launch.cwd, r.sessions.dir(CID));
+    assert_eq!(seen[0].launch.job_id.as_deref(), Some(JOB));
+    let methods: Vec<_> = seen[0]
+        .requests
+        .iter()
+        .map(|q| q["method"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        methods[..3],
+        ["initialize", "authenticate", "session/new"].map(String::from)
+    );
+    assert_eq!(seen[0].requests[1]["params"]["methodId"], "cached_token");
+    assert!(
+        seen[0].requests[2]["params"].get("_meta").is_none(),
+        "grok sends no _meta"
+    );
+    drop(seen);
+    assert_eq!(
+        fs::read_to_string(grok_session_file(&r)).unwrap(),
+        "acp-new"
+    );
+    assert!(!agy_conversation_file(&r).exists());
+}
+
+/// The next turn reopens the saved session; the file keeps the id.
+#[test]
+fn grok_turn_reopens_the_saved_session() {
+    let (r, log) = grok_with(&[], grok_ok("next"));
+    r.sessions.prepare(CID).unwrap();
+    fs::write(grok_session_file(&r), "old-grok").unwrap();
+    assert_eq!(r.backends.run_grok_turn("go on", CID, JOB), "next");
+    let load = log.lock().unwrap()[0]
+        .requests
+        .iter()
+        .find(|q| q["method"] == "session/load")
+        .cloned()
+        .expect("reopen sent");
+    assert_eq!(load["params"]["sessionId"], "old-grok");
+    assert!(!methods_of(&log, 0).contains(&"session/new".to_owned()));
+    assert_eq!(
+        fs::read_to_string(grok_session_file(&r)).unwrap(),
+        "old-grok"
+    );
+}
+
+/// `GROK_DENY_TOOLS` becomes one `--deny` each before `agent`; `GROK_COMMAND` reaches the spawn.
+#[test]
+fn grok_deny_tools_and_command_reach_the_spawn() {
+    let (r, log) = grok_with(
+        &[
+            ("GROK_DENY_TOOLS", "web_search, send_feedback"),
+            ("GROK_COMMAND", " C:/tools/grok.exe "),
+        ],
+        grok_ok("ok"),
+    );
+    r.backends.run_grok_turn("hi", CID, JOB);
+    let seen = log.lock().unwrap();
+    let args = &seen[0].launch.args;
+    assert_eq!(
+        args[3..7],
+        ["--deny", "web_search", "--deny", "send_feedback"].map(String::from)
+    );
+    assert_eq!(args[7..], ["agent", "stdio"].map(String::from));
+    assert_eq!(
+        seen[0].launch.inputs.grok_command.as_deref(),
+        Some("C:/tools/grok.exe")
+    );
+}
+
+/// An empty `GROK_DENY_TOOLS` denies nothing.
+#[test]
+fn grok_empty_deny_list_adds_no_deny_flag() {
+    let (r, log) = grok_with(&[("GROK_DENY_TOOLS", "")], grok_ok("ok"));
+    r.backends.run_grok_turn("hi", CID, JOB);
+    assert!(
+        !log.lock().unwrap()[0]
+            .launch
+            .args
+            .contains(&"--deny".to_owned())
+    );
+}
+
+/// The child env carries the Grok feature switches (`grok::feature_env`) and the lounge URL.
+#[test]
+fn grok_child_env_carries_the_feature_switches() {
+    let (r, log) = grok_with(&[], grok_ok("ok"));
+    r.backends.run_grok_turn("hi", CID, JOB);
+    let env = log.lock().unwrap()[0].launch.env.clone();
+    for pair in bot::grok::feature_env() {
+        assert!(env.contains(&pair), "{pair:?} missing");
+    }
+    assert!(
+        env.iter()
+            .any(|(k, v)| k == bot::agy::LOUNGE_URL_ENV && v.ends_with("/api/lounge"))
+    );
+}
+
+/// `authRequired` replies with the `!grok login` hint and saves no session.
+#[test]
+fn grok_auth_required_replies_with_the_login_hint() {
+    let (r, _) = grok_with(
+        &[],
+        Script {
+            auth: true,
+            ..grok_ok("")
+        },
+    );
+    let reply = r.backends.run("grok", "hi", CID, JOB);
+    assert!(reply.contains("!grok login"), "{reply}");
+    assert!(!reply.contains("!agy"), "{reply}");
+    assert!(!grok_session_file(&r).exists());
+}
+
+/// `empty response from model` is the owner-readable empty-answer note, an error result.
+#[test]
+fn grok_empty_answer_is_a_readable_note() {
+    let (r, _) = grok_with(
+        &[],
+        Script {
+            empty: true,
+            ..grok_ok("")
+        },
+    );
+    let reply = r.backends.run_grok_turn("hi", CID, JOB);
+    assert_eq!(reply, "⚠️ Grok ไม่ตอบอะไรกลับมา ลองส่งใหม่");
+}
+
+/// Past `GROK_TIMEOUT_MS` the turn sends `session/cancel` and replies with the timeout note.
+#[test]
+fn grok_timeout_cancels_and_names_the_setting() {
+    let (r, log) = grok_with(
+        &[("GROK_TIMEOUT_MS", "1000")],
+        Script {
+            hang: true,
+            ..grok_ok("")
+        },
+    );
+    let reply = r.backends.run_grok_turn("hi", CID, JOB);
+    assert!(
+        reply.starts_with("⏱️") && reply.contains("GROK_TIMEOUT_MS"),
+        "{reply}"
+    );
+    assert!(methods_of(&log, 0).contains(&"session/cancel".to_owned()));
+}
+
+/// Usage from `_meta.usage` lands on the ledger row under backend `grok`.
+#[test]
+fn grok_turn_usage_lands_on_the_ledger_row() {
+    let (_l, l) = ledger();
+    let (r, _) = grok_with(
+        &[],
+        Script {
+            meta_usage: Some(json!({"inputTokens": 140, "outputTokens": 20,
+                "cachedReadTokens": 40, "modelCalls": 2})),
+            ..grok_ok("hi")
+        },
+    );
+    let b = r.backends.with_ledger(l.clone());
+    assert_eq!(b.run("grok", "p", CID, "g1-1"), "hi");
+    let rows = l.rows(0);
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    assert_eq!(rows[0].backend, "grok");
+    assert_eq!(
+        (
+            rows[0].tokens.input,
+            rows[0].tokens.output,
+            rows[0].tokens.cache_read
+        ),
+        (100, 20, 40)
+    );
+}
+
+/// A missing `grok` exe names the backend and the install hint.
+#[test]
+fn grok_spawn_not_found_names_the_install_hint() {
+    let mut r = rig("");
+    r.backends = r.backends.with_grok_spawn(Arc::new(|_launch, _procs| {
+        Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no grok"))
+    }));
+    let reply = r.backends.run_grok_turn("hi", CID, JOB);
+    assert!(
+        reply.contains("Grok") && reply.contains("GROK_COMMAND"),
+        "{reply}"
+    );
+    assert!(!grok_session_file(&r).exists());
+}
+
+/// A ping runs in a throwaway dir, removed after the turn.
+#[test]
+fn grok_ping_runs_in_a_throwaway_dir() {
+    let (r, log) = grok_with(&[], grok_ok("pong"));
+    assert_eq!(r.backends.run_grok_turn("ping", CID, JOB), "pong");
+    let seen = log.lock().unwrap();
+    assert_ne!(seen[0].launch.cwd, r.sessions.dir(CID));
+    assert!(!seen[0].launch.cwd.exists());
 }
 
 /// A ping dir that is already gone when the turn ends is only a warning: the reply stands.

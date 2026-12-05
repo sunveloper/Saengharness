@@ -26,8 +26,9 @@ use crate::t;
 /// The live backends in the owner's display order Anvil, Claude, Gemini (Anvil spec step 3, owner
 /// 2026-11-05; the keys of [`crate::backend_taxonomy::BACKENDS`]); `agy` was `gemini` and
 /// `anvil` was `harness` until steps 1-2; the old keys still match ([`match_shorthand`]). Gemini
-/// (`agy`) runs over ACP since 2026-12-05 (`docs/agy.md`).
-pub const BACKENDS: [&str; 3] = ["anvil", "claude", "agy"];
+/// (`agy`) runs over ACP since 2026-12-05 (`docs/agy.md`); Grok (`grok`, `grok agent stdio`) too
+/// (`docs/grok-cli.md`).
+pub const BACKENDS: [&str; 4] = ["anvil", "claude", "agy", "grok"];
 
 /// Without a main channel, a message must start with this to start a job.
 pub const TRIGGER: &str = "/agy";
@@ -85,9 +86,11 @@ enum Rule {
 }
 
 /// The `!command` chain in the order they are tried.
-const COMMANDS: [(&str, Rule); 37] = [
-    // Ahead of the shorthands: bare `!agy` stays the backend switch.
+const COMMANDS: [(&str, Rule); 39] = [
+    // Ahead of the shorthands: bare `!agy` / `!grok` stay the backend switch.
     ("!agy login", Rule::Args),
+    ("!grok login", Rule::Args),
+    ("!grok logout", Rule::Args),
     ("!backend", Rule::Prefix),
     ("!model", Rule::Prefix),
     ("!account", Rule::Prefix),
