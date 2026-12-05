@@ -23,11 +23,11 @@ use crate::router::Turn;
 use crate::state::Seen;
 use crate::t;
 
-/// The live backends in the owner's display order Anvil, Claude (Anvil spec step 3, owner
+/// The live backends in the owner's display order Anvil, Claude, Gemini (Anvil spec step 3, owner
 /// 2026-11-05; the keys of [`crate::backend_taxonomy::BACKENDS`]); `agy` was `gemini` and
 /// `anvil` was `harness` until steps 1-2; the old keys still match ([`match_shorthand`]). Gemini
-/// (`agy`) is retired (2026-12-02): old stored keys still resolve, and a turn on them refuses.
-pub const BACKENDS: [&str; 2] = ["anvil", "claude"];
+/// (`agy`) runs over ACP since 2026-12-05 (`docs/agy.md`).
+pub const BACKENDS: [&str; 3] = ["anvil", "claude", "agy"];
 
 /// Without a main channel, a message must start with this to start a job.
 pub const TRIGGER: &str = "/agy";
@@ -85,7 +85,9 @@ enum Rule {
 }
 
 /// The `!command` chain in the order they are tried.
-const COMMANDS: [(&str, Rule); 36] = [
+const COMMANDS: [(&str, Rule); 37] = [
+    // Ahead of the shorthands: bare `!agy` stays the backend switch.
+    ("!agy login", Rule::Args),
     ("!backend", Rule::Prefix),
     ("!model", Rule::Prefix),
     ("!account", Rule::Prefix),
@@ -795,8 +797,7 @@ impl Dispatcher {
                 "dispatch: message ignored"
             );
             if trigger {
-                // Gemini (`agy`) is retired (2026-12-02): the trigger prefix stays the same text,
-                // but it starts a job on the thread's backend, not a Gemini turn.
+                // The trigger prefix keeps its old text; it starts a job on the thread's backend.
                 let hint = t!(
                     th: format!("พิมพ์ `{TRIGGER} <ข้อความ>` เพื่อเริ่มงานครับ"),
                     en: format!("Type `{TRIGGER} <message>` to start a job")

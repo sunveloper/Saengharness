@@ -750,7 +750,8 @@ efforts = "low,medium,high,xhigh,max"
 
 # The bot's own agy-api was retired 2026-12-02 (docs/agy-api.md): `/agy/v1/*` is no longer
 # served, so there is no `[provider_agy]` and no `[profile_agy*]` here. An older `config.toml`
-# that still holds `[provider_agy]` shows no Gemini in the provider select.
+# that still holds `[provider_agy]` shows no Gemini in the provider select. Gemini runs only as
+# its own backend `agy` (the CLI over ACP, AGY_COMMAND / AGY_TIMEOUT_MS, docs/agy.md).
 
 [profile_cc]
 tier = 3

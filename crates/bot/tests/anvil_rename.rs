@@ -31,7 +31,7 @@ fn store() -> (TempDir, SessionStore) {
 fn the_backend_is_anvil_and_shows_as_anvil() {
     assert_eq!(bot::backends::ANVIL, "anvil");
     assert_eq!(label("anvil"), "Anvil");
-    assert_eq!(bot::dispatch::BACKENDS, ["anvil", "claude"]);
+    assert_eq!(bot::dispatch::BACKENDS, ["anvil", "claude", "agy"]);
 }
 
 /// Without the alias in the table, `!harness` would fuzzy-match `!harnessnew` (0.82).

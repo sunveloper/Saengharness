@@ -2350,18 +2350,14 @@ async fn peak_never_asks_a_claude_thread() {
 // ── !backend ────────────────────────────────────────────────────────
 
 /// `_switch_backend_locked`: the main channel switches silently (the dashboard shows it).
-/// Gemini (`agy`) is retired 2026-12-02, so the old `GEMINI` name is no switch target any more.
+/// The old `GEMINI` name switches to `agy` (Gemini, back over ACP 2026-12-05).
 #[tokio::test]
 async fn backend_command_switches_the_main_channel_without_a_reply() {
     let rig = rig();
     assert!(say(&rig, MAIN, "!backend anvil").await.is_empty());
     assert_eq!(rig.jobs.backend(MAIN), "anvil");
-    assert_eq!(
-        say(&rig, MAIN, "!backend GEMINI").await,
-        ["ใช้: `!backend anvil` (Recommend), `!backend claude` (ตอนนี้ใช้ `anvil-name`)"],
-        "the retired key answers the usage line"
-    );
-    assert_eq!(rig.jobs.backend(MAIN), "anvil");
+    assert!(say(&rig, MAIN, "!backend GEMINI").await.is_empty());
+    assert_eq!(rig.jobs.backend(MAIN), "agy");
 }
 
 #[tokio::test]

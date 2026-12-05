@@ -5,6 +5,8 @@
 //! `stream::parse_stream_result` and loops on `after_run` (at most `MAX_ATTEMPTS`).
 //! Doc: `docs/agy.md`.
 
+pub mod acp;
+pub mod login;
 pub mod profile;
 pub mod run;
 pub mod stream;

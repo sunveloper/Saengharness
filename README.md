@@ -8,11 +8,11 @@ memory, and a control panel you drive with buttons.
 
 - **Threads are workspaces.** Bind a Discord thread to a folder; each message is a turn the agent
   takes with its tools. Jobs, progress cards, artefacts and follow-ups stay in that thread.
-- **Two backends.** The Claude CLI, or **Anvil** (the built-in harness, backend key `anvil`, was
+- **Three backends.** The Claude CLI, **Anvil** (the built-in harness, backend key `anvil`, was
   `harness`), which drives any OpenAI-compatible API (DeepSeek, GLM, OpenCode Go, Grok, llama.cpp
-  and other local servers). Model, reasoning effort and Anvil profile are picked per thread.
-  The Antigravity (`agy`, Gemini) backend is retired (2026-12-02): in no list, `/agy/v1` not
-  served, and a turn on it answers `Gemini (agy) is disabled` ([agy-api](docs/agy-api.md#agy-api--retired-record)).
+  and other local servers), or **Gemini** (`agy`): the locally installed Antigravity CLI over ACP
+  (`agy acp`, sign-in with `!agy login`, [agy](docs/agy.md)). Model, reasoning effort and Anvil
+  profile are picked per thread. The bot's `/agy/v1` proxy stays retired ([agy-api](docs/agy-api.md#agy-api--retired-record)).
 - **Agent tools.** Read and write files (images are OCR'd), run a terminal with background tasks,
   search code through a tree-sitter symbol index, search the web and read pages, and drive a
   browser (headless Moli first, then the bot's own Chrome profile) when a page needs one.

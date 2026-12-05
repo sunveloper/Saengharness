@@ -9,13 +9,10 @@
 
 use common::config::profiles::{Profile, Provider as ConfigProvider};
 
-/// (backend key, display label), in display order: Anvil, Claude. Gemini (`agy`) is retired
-/// (2026-12-02): gone from every list, and a turn on it refuses (`backends::agy_turn`).
-pub const BACKENDS: [(&str, &str); 2] = [("anvil", "Anvil"), ("claude", "Claude")];
-
-/// Labels of retired backends: no list offers them, but a stored key still renders its name
-/// (renaming every old thread would be worse).
-const RETIRED_LABELS: [(&str, &str); 1] = [("agy", "Gemini")];
+/// (backend key, display label), in display order: Anvil, Claude, Gemini. Gemini (`agy`) was
+/// retired 2026-12-02 and is back since 2026-12-05 as an ACP backend (`backends::agy_turn`).
+pub const BACKENDS: [(&str, &str); 3] =
+    [("anvil", "Anvil"), ("claude", "Claude"), ("agy", "Gemini")];
 
 /// One Anvil provider: its `[provider_<key>]` name, display name and known models.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,12 +143,10 @@ pub const EFFORTS: [(&str, &str); 6] = [
     ("ultra", "Ultra"),
 ];
 
-/// The display label of a backend key; an unknown key shows as itself. A retired backend keeps
-/// its label without appearing in [`BACKENDS`].
+/// The display label of a backend key; an unknown key shows as itself.
 pub fn backend_label(key: &str) -> &str {
     BACKENDS
         .iter()
-        .chain(RETIRED_LABELS.iter())
         .find(|(k, _)| *k == key)
         .map_or(key, |(_, label)| label)
 }
@@ -167,7 +162,7 @@ pub fn recommend(key: &str) -> &'static str {
     if key == "anvil" { " (Recommend)" } else { "" }
 }
 
-/// `anvil (Recommend) / claude`: the live keys for reply text (retired-backend notes).
+/// `anvil (Recommend) / claude / agy`: the live keys for reply text (retired-backend notes).
 pub fn keys_line() -> String {
     BACKENDS
         .iter()

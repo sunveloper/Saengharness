@@ -3,6 +3,7 @@
 //! Precedence for a run: thread `!model` > dashboard pick > `AGY_MODEL` fallback.
 use rusqlite::{Connection, OptionalExtension};
 use std::collections::BTreeMap;
+use std::sync::RwLock;
 
 use crate::t;
 
@@ -41,9 +42,12 @@ pub const MODELS: &[ModelSpec] = &[
 ];
 
 impl ModelSpec {
-    /// The select-option description (language of the moment).
+    /// The select-option description (language of the moment); a model only the CLI listed has
+    /// none.
     pub fn description(&self) -> &'static str {
-        if self.efforts.is_empty() {
+        if !MODELS.iter().any(|m| m.id == self.id) {
+            ""
+        } else if self.efforts.is_empty() {
             t!(
                 th: "ต้องใช้แผน Ultra — ไม่มี effort",
                 en: "Needs the Ultra plan — no effort"
@@ -57,9 +61,52 @@ impl ModelSpec {
     }
 }
 
+/// Every model id the CLI ever offered that [`MODELS`] lacks, so a pick on it validates and
+/// labels. Append-only; the first registration of an id wins.
+static EXTRA: RwLock<Vec<&'static ModelSpec>> = RwLock::new(Vec::new());
+
+/// The [`ModelSpec`]s of a CLI model list (`(id, name)` in CLI order, best first): a [`MODELS`]
+/// id keeps its own row (label, ladder, emoji), so every renderer names it the same; any other
+/// id is registered for [`spec`] under the CLI's name with no effort ladder.
+// ponytail: an unknown model gets no ladder even when the session offers a `thought_level` select;
+// add per-model ladders once a signed-in spike shows the CLI's effort shape.
+pub fn discovered_specs(offered: &[(String, String)]) -> Vec<ModelSpec> {
+    let leak = |s: &str| -> &'static str { Box::leak(s.to_owned().into_boxed_str()) };
+    offered
+        .iter()
+        .map(|(id, name)| {
+            if let Some(m) = spec(Some(id)) {
+                return *m;
+            }
+            let mut extra = EXTRA
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(m) = extra.iter().find(|m| m.id == id.as_str()) {
+                return **m;
+            }
+            // Leaked once per new id: the CLI's model list is small and changes rarely.
+            let m: &'static ModelSpec = Box::leak(Box::new(ModelSpec {
+                id: leak(id),
+                label: leak(name),
+                emoji: "♊",
+                efforts: &[],
+            }));
+            extra.push(m);
+            *m
+        })
+        .collect()
+}
+
 pub fn spec(model: Option<&str>) -> Option<&'static ModelSpec> {
     let model = model?;
-    MODELS.iter().find(|m| m.id == model)
+    MODELS.iter().find(|m| m.id == model).or_else(|| {
+        EXTRA
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|m| m.id == model)
+            .copied()
+    })
 }
 
 /// Quoted form of an optional string (`'x'`, or `None`), for error texts the owner sees verbatim.
@@ -122,15 +169,11 @@ impl Profile {
             p.model = Some(model.to_string());
         }
         if let Some(stored) = raw.get("efforts").and_then(|v| v.as_object()) {
-            for (key, value) in p.efforts.iter_mut() {
-                let v = stored
-                    .get(key)
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_lowercase();
+            // Every stored model on a ladder, so a discovered model keeps its effort too.
+            for (key, v) in stored {
+                let v = v.as_str().unwrap_or("").trim().to_lowercase();
                 if effort_choices(Some(key)).contains(&v.as_str()) {
-                    *value = v;
+                    p.efforts.insert(key.clone(), v);
                 }
             }
         }
@@ -338,17 +381,46 @@ pub fn dashboard_selects(p: &Profile) -> DashboardSelects {
 }
 
 /// The gemini [`crate::model_resolve::ModelStore`]: the `agy_profile` row behind a lock.
-pub struct DbStore(common::store::Db);
+/// The table is the CLI's last offered list (cached per process, CLI order), else [`MODELS`].
+pub struct DbStore(common::store::Db, RwLock<Option<Vec<ModelSpec>>>);
 
 impl DbStore {
     pub fn new(conn: Connection) -> Self {
-        Self(common::store::Db::new(conn))
+        Self(common::store::Db::new(conn), RwLock::new(None))
+    }
+
+    /// The pickable Gemini models: the discovered list, else [`MODELS`].
+    pub fn models(&self) -> Vec<ModelSpec> {
+        self.1
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .unwrap_or_else(|| MODELS.to_vec())
     }
 }
 
 impl crate::model_resolve::ModelStore for DbStore {
+    fn discovered(&self, offered: &[(String, String)]) {
+        if offered.is_empty() {
+            return;
+        }
+        let list = discovered_specs(offered);
+        let mut slot = self
+            .1
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.as_ref() != Some(&list) {
+            tracing::info!(
+                models = list.len(),
+                first = list[0].id,
+                "agy: models discovered"
+            );
+            *slot = Some(list);
+        }
+    }
+
     fn table(&self) -> Vec<crate::claude::profile::ModelSpec> {
-        MODELS
+        self.models()
             .iter()
             .map(|m| crate::claude::profile::ModelSpec {
                 key: m.id,

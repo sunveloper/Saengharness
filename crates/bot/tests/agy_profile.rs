@@ -212,6 +212,41 @@ fn dashboard_argon_has_no_effort_dropdown() {
     assert!(dashboard_selects(&p).effort.is_none());
 }
 
+/// The CLI's list becomes the select table in CLI order, and the dashboard select (the store's
+/// table) and the job badge (`jobs::model_label`) name every model the same.
+#[test]
+fn discovered_models_feed_the_select_and_the_badge_alike() {
+    use bot::model_resolve::ModelStore;
+    let store = profile::DbStore::new(db());
+    let offered: Vec<(String, String)> = [
+        ("gemini-7-discovered", "Gemini 7 Discovered"),
+        ("gemini-3.8-flash", "Flash (CLI name)"),
+    ]
+    .map(|(a, b)| (a.to_owned(), b.to_owned()))
+    .into();
+    store.discovered(&offered);
+    let table = store.table();
+    let keys: Vec<_> = table.iter().map(|m| m.key).collect();
+    assert_eq!(keys, ["gemini-7-discovered", "gemini-3.8-flash"]);
+    for m in &table {
+        assert_eq!(
+            bot::jobs::model_label("agy", m.key),
+            m.label,
+            "select and badge disagree on {}",
+            m.key
+        );
+    }
+    assert_eq!(
+        table[1].efforts,
+        profile::MODELS[0].efforts,
+        "known id keeps its ladder"
+    );
+    store.set(Some("gemini-7-discovered"), None).unwrap();
+    assert_eq!(store.model().as_deref(), Some("gemini-7-discovered"));
+    store.discovered(&[]);
+    assert_eq!(store.table().len(), 2, "an empty offer keeps the cache");
+}
+
 #[test]
 fn db_store_is_the_gemini_model_store() {
     use bot::model_resolve::ModelStore;
