@@ -166,6 +166,18 @@ Noncommercial, so no code is copied. The Anvil provider `grok` (`[provider_grok]
    `assets/help.md` + `assets/help.en.md` (`!grok`, `!grok login`), `config.example.toml`, `TODO.md`
    section.
 
+## Deviations (drift review 2026-12-05)
+- Recordings (grok 1.0.97, redacted) live inline in `crates/bot/tests/grok_acp.rs`
+  (`rec_new_prompt`, `rec_resume_tool`, `rec_resume_gone`, `REC_AUTH_REQUIRED`), not in
+  `tests/fixtures/grok_acp/`: the child write guard refused that directory. Move them when the guard allows.
+- `costUsdTicks` unit confirmed: 1 tick = 1e-10 USD (two turns matched Grok 4.7 Fast pricing exactly).
+- Grok `inputTokens` includes cached reads: `TurnUsage.tokens.input = inputTokens - cachedReadTokens`;
+  `modelCalls` maps to `calls`.
+- `authenticate` with an unadvertised method gets no answer from the CLI: the client skips it then.
+- Version fallback `_meta.agentVersion` applies to both flavors (harmless for agy).
+- `!grok login` URL/code scraper is built on a made-up sample; not yet checked against a real
+  `grok login --device-auth` run (the machine is signed in).
+
 ## Risks
 - Grok's ACP extensions (`_meta.usage`, `x.ai/*`) are undocumented; a CLI update can rename them. The
   client degrades: no usage, unknown requests refused, turn still answered.
