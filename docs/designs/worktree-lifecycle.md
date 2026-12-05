@@ -135,6 +135,9 @@ nothing is removed automatically and every candidate is reported as `kept: clean
   the bot was down). Both close the task the same way. There is no separate boot scan.
 - `cwd: "new"` picks the next free `YYYY-MM-DD-HHMMSS` name, adding one second at a time, when two
   children start in the same second. Only that format passes this repo's `check-branch`.
+  The check then `worktree add` is not atomic: on `already exists` (a concurrent spawn took the
+  name) `add_free_name` retries with the next free name strictly after the failed one, 5 attempts
+  in all, INFO `op=worktree.name_retry name=.. attempt=N`; then the usual refusal.
 
 - Found while building (2026-11-28, confirmed): `merge_branch` into the integration tree while a
   read-only child (reviewer) runs in that same tree. The child's turn-end tree diff (layer 4)
