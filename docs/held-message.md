@@ -85,3 +85,13 @@ a gate, restart repaint; `jobs::held_flush_*`: press-order flush + ended row, ga
 Core: `cargo test -p bot --lib held_message`: state-table rows (incl. no ✖), custom id round-trip/reject,
 press order ranks + cancel re-rank + late press, take_queued order + Sent + `No.` restart,
 flush prompt single/multi/gate note, reset_on_boot.
+
+## Smoke (not run)
+- 2026-12-05: blocked. No `.dev/config.toml` in the main checkout, so there is no test-bot token or
+  test channel to post to (`.worktreeinclude` copies nothing). The owner copies the config in;
+  agents never read or write secrets (AGENTS.md).
+- Plan once `.dev` exists: a `tests/smoke_held_message.rs` (`--ignored`, like `smoke_job_hold.rs`)
+  posts a card per `View`, reads each back and parses its custom ids.
+- Never drivable by an agent: a real client click and a real long turn in the test thread. Those
+  stay a manual owner check: send 3 messages during a turn, queue 2, cancel 1, press button 1 while
+  the turn runs, then confirm one merged turn in queue order.
