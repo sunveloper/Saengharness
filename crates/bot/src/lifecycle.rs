@@ -123,6 +123,9 @@ pub struct BootSettings {
     /// `[orchestrator] worktree_cleanup`: the bot's own integration-worktree removals
     /// (`orchestrator::phase::set_cleanup`). ponytail: read at boot, a change needs a restart.
     pub worktree_cleanup: bool,
+    /// `[saengharness] hold_busy_messages` (`held_message::enabled`): a busy thread's message is
+    /// held behind a card. ponytail: read at boot, a change needs a restart.
+    pub hold_busy_messages: bool,
 }
 
 /// What the job consumer runs on, built from its [`Shared`] state once the bot has it (boot
@@ -181,6 +184,7 @@ impl BootSettings {
             craft: crate::craft::Config::from_settings(settings),
             orchestrator: settings.bool(crate::orchestrator::ENABLED_KEY),
             worktree_cleanup: settings.bool(keys::ORCHESTRATOR_WORKTREE_CLEANUP),
+            hold_busy_messages: crate::held_message::enabled(settings),
         }
     }
 }
@@ -846,6 +850,7 @@ impl Bot {
             settings.owner,
             settings.key_link,
         ));
+        let held_jobs = jobs_tx.clone();
         let mut dispatcher = Dispatcher::new(
             out.clone(),
             settings.channel,
@@ -859,18 +864,31 @@ impl Bot {
         if let Some(commands) = &commands {
             dispatcher = dispatcher.with_commands(commands.clone());
         }
+        if settings.hold_busy_messages
+            && let Some(jobs) = &jobs
+        {
+            dispatcher = dispatcher.with_held(cards.clone(), jobs.clone() as Arc<dyn JobControl>);
+        }
         dispatcher = dispatcher.with_peak(Arc::new(crate::peak::PeakGate::new(
             settings.peak_confirm,
             Arc::new(chrono::Utc::now),
             crate::peak::TIMEOUT,
         )));
         let gates = jobs.as_ref().and_then(|jobs| jobs.gates());
+        let mut held_replay = crate::held_message::Replay {
+            replies: None,
+            jobs: held_jobs,
+        };
         if let Some(store) = &gates {
             // The key the thread's turn parks its gate under (`jobs` gate step).
             let sessions = shared.sessions.clone();
             let repo_of: crate::gate_card::RepoOf = Arc::new(move |channel| {
                 crate::gate::repo_key(sessions.load_pending_repo(channel).as_deref())
             });
+            held_replay.replies = Some(crate::gate_card::Replies::new(
+                store.clone(),
+                repo_of.clone(),
+            ));
             dispatcher = dispatcher
                 .with_gate_replies(crate::gate_card::Replies::new(store.clone(), repo_of));
         }
@@ -938,7 +956,8 @@ impl Bot {
             .with_terminal(terminal.clone())
             .with_explorer(explorer)
             .with_key_entry(key_entry)
-            .with_approvals(Some(shared.sessions.clone()));
+            .with_approvals(Some(shared.sessions.clone()))
+            .with_held(held_replay);
             if let Some(dashboard) = &dashboard {
                 // 📧 field + 👤 panel; the field reads the usage cache only (no fetch per paint).
                 if let Some(c) = &commands
@@ -1190,6 +1209,18 @@ impl Bot {
                 dashboard.update().await;
             }
         });
+        if self.jobs.is_some() {
+            // Held cards: not-sent rows back to Waiting, repainted to the restart row.
+            let (cards, queue) = (self.cards.clone(), self.queue.clone());
+            tokio::spawn(async move {
+                let task = tokio::task::spawn_blocking(move || {
+                    crate::held_message::boot_repaint(&cards, &queue)
+                });
+                if let Err(error) = task.await {
+                    tracing::error!(op = "held_message", %error, next = "boot goes on", "held: restart reset task failed");
+                }
+            });
+        }
         self.start_approvals();
         self.start_health_report();
         self.start_gate_remind();

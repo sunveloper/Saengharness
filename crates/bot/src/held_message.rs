@@ -3,7 +3,7 @@
 //! (send now / send in the next turn / cancel queue) instead of starting its own job. This
 //! module is the pure core: state, rendering, custom ids, the store on the `cards` table (kind
 //! [`KIND`]), queue ranking, the turn-end flush prompt and the boot reset. The dispatcher,
-//! router, job finish and boot call it (wired in later steps).
+//! router (`router/held.rs`), job finish (`Jobs::flush_held`) and boot call it.
 
 use common::clock::secs_f64 as now;
 use common::config::{Settings, keys};
@@ -15,7 +15,8 @@ use twilight_model::id::Id;
 use twilight_model::id::marker::{ChannelMarker, MessageMarker};
 
 use crate::cards::{Cards, PREFIX, sql_id};
-use crate::out::{DeleteButton, Message, MessageRef};
+use crate::out::edit_queue::EditQueue;
+use crate::out::{DeleteButton, Edit, Message, MessageRef};
 use crate::t;
 
 /// The custom id kind and the `cards.kind` of a held message card.
@@ -247,6 +248,64 @@ pub fn message(held: &Held, rank: Option<usize>, view: View) -> Message {
         delete_button: DeleteButton::Never,
         ..Message::default()
     }
+}
+
+/// [`message`] as an edit of the posted card.
+pub fn edit(held: &Held, rank: Option<usize>, view: View) -> Edit {
+    Edit {
+        content: Some(text(held, view)),
+        components: Some(components(held, rank, view)),
+        delete_button: DeleteButton::Never,
+        ..Edit::default()
+    }
+}
+
+/// The posted card's message; None before [`insert`] set it.
+pub fn card_ref(held: &Held) -> Option<MessageRef> {
+    Some(MessageRef {
+        channel: Id::new_checked(held.channel)?,
+        message: Id::new_checked(held.card)?,
+    })
+}
+
+/// Queues a repaint of every `Queued` card in `all` (one thread) except `skip` with its rank.
+pub fn repaint_queued(queue: &EditQueue, all: &[Held], skip: u64) {
+    for held in all
+        .iter()
+        .filter(|h| h.status == Status::Queued && h.card != skip)
+    {
+        if let Some(target) = card_ref(held) {
+            queue.queue_edit(target, edit(held, rank(all, held), View::TurnRunning));
+        }
+    }
+}
+
+/// Boot: [`reset_on_boot`], then every reset card repainted to the restart row. A store error
+/// is logged and boot goes on.
+pub fn boot_repaint(cards: &Cards, queue: &EditQueue) {
+    match reset_on_boot(cards) {
+        Ok(reset) => {
+            for held in &reset {
+                if let Some(target) = card_ref(held) {
+                    queue.queue_edit(target, edit(held, None, View::Restarted));
+                }
+            }
+        }
+        Err(error) => tracing::error!(
+            op = "held_message",
+            %error,
+            next = "held cards keep their pre-restart buttons",
+            "held: restart reset failed"
+        ),
+    }
+}
+
+/// What a button 1 press needs to replay the held text as a typed owner message.
+pub struct Replay {
+    /// The thread's open gate takes the text as its answer (`gate_card::Replies`); None = no gates.
+    pub replies: Option<crate::gate_card::Replies>,
+    /// The job queue the dispatcher feeds.
+    pub jobs: tokio::sync::mpsc::UnboundedSender<crate::dispatch::Job>,
 }
 
 /// 1-based rank of `held` among the `Queued` cards of `all` (one thread) by `queued_seq`.

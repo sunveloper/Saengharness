@@ -6,6 +6,7 @@
 
 mod agy_login;
 mod clicks;
+mod held;
 mod login;
 
 use std::sync::Arc;
@@ -154,6 +155,8 @@ pub struct Router {
     agy_login: Option<Arc<crate::agy::login::Login>>,
     /// Answers the owner approval cards (`approval_card`); None acks them.
     approvals: Option<Arc<crate::session::SessionStore>>,
+    /// Replays a held card's `Send now` as a typed owner turn; None = the press is dropped (ERROR).
+    held: Option<crate::held_message::Replay>,
 }
 
 impl Router {
@@ -182,7 +185,14 @@ impl Router {
             logins: Arc::new(login::Logins::standard()),
             agy_login: None,
             approvals: None,
+            held: None,
         }
+    }
+
+    /// Where a held card's `Send now` goes (`held_message`): the gate replies and the job queue.
+    pub fn with_held(mut self, replay: crate::held_message::Replay) -> Self {
+        self.held = Some(replay);
+        self
     }
 
     /// The thread sessions the approval card clicks write their grant and decision under.
@@ -313,6 +323,7 @@ impl Router {
                 crate::bsk_setup::click(setup, &self.queue, click).await
             }
             Some(crate::gate_card::KIND) => self.gate(click).await,
+            Some(crate::held_message::KIND) => self.held(click).await,
             Some(crate::work::KIND) => self.work(click).await,
             Some(crate::terminal::KIND) => match &self.terminal {
                 Some(terminal) => terminal.click(click).await,
