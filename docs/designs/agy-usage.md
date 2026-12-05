@@ -68,6 +68,12 @@ card show no 5h% / 7d% for an agy thread. Root cause (scout, confirmed): `Backen
   group with a 5h or weekly bucket.
 - Fixture: the correct run's stdout, unchanged (no email, no account id in it).
 
+## As built (drift review 2026-12-06)
+- `agy::usage::probe` takes a `third_party: bool` (Claude/GPT agy model) instead of a home
+  path; it inherits the bot's env, so it reads the one agy account the bot's runs use.
+- `Backends::agy_limits` caches per quota group (`gemini` / `3p`), not per account home: the
+  bot runs one agy account. Per-account keying waits until agy gets multi-account support.
+
 ## Implementation plan
 1. Spike (orchestrator/owner machine, read-only): run the D1 command once with the owner's
    signed-in agy, confirm the JSON shape and that it reports `num_turns` 0 / no
