@@ -89,7 +89,9 @@ flush prompt single/multi/gate note, reset_on_boot.
 ## Smoke (not run)
 - 2026-12-05: blocked. No `.dev/config.toml` in the main checkout, so there is no test-bot token or
   test channel to post to (`.worktreeinclude` copies nothing). The owner copies the config in;
-  agents never read or write secrets (AGENTS.md).
+  agents never read or write secrets (AGENTS.md). A plain copy of the root `config.toml` works,
+  but its `DISCORD_CHANNEL_ID` is the live bot's own channel: set a separate test channel in
+  `.dev/config.toml` before any smoke ([agent-lessons](agent-lessons.md), [lifecycle](lifecycle.md) gate B).
 - Plan once `.dev` exists: a `tests/smoke_held_message.rs` (`--ignored`, like `smoke_job_hold.rs`)
   posts a card per `View`, reads each back and parses its custom ids.
 - Never drivable by an agent: a real client click and a real long turn in the test thread. Those
