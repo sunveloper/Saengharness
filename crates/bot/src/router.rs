@@ -302,6 +302,7 @@ impl Router {
             Some(llm_feedback::KIND) => self.feedback(click).await,
             Some(preference::KIND) => self.preference(click).await,
             Some(goal_ui::KIND) => self.goal(click).await,
+            Some(crate::owner_emails::KIND) => self.owner_emails(click).await,
             Some(crate::tool_ui::KIND) => self.tool(click).await,
             Some(crate::wakeup::KIND) => self.wakeup(click).await,
             Some(crate::approval_card::KIND) => self.approve(click).await,

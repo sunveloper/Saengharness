@@ -62,6 +62,8 @@ stays repo-agnostic: no project name, absolute path or one-codebase command. -->
   personal GitHub (`github.com/sunveloper`) — verify with `git remote -v` and
   `git log --format=%ae | sort -u` before the first commit. Anything else: leave the work
   uncommitted in the tree and say so. In doubt, do not commit. Never push.
+- Author emails the bot lists as the owner's (a per-turn `[Owner emails for this repo: ...]` line)
+  count as one contributor.
 - Stage only the paths you changed (never `git add -A`). No attribution trailer unless the
   repo's own rules give one.
 - A git hook that rejects a commit: read its message, fix what it names, re-run the commit,
