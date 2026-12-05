@@ -298,6 +298,127 @@ fn recorded_fixture_auth_required_on_session_new() {
     agent.join().unwrap();
 }
 
+/// Replay a recorded signed-in exchange (`agy` 1.5.24, 2026-12-05): each client line must match
+/// the recorded request's method and params (initialize: method only); the recorded agent lines
+/// up to the next request are sent back.
+fn replay(name: &str) -> (Client, JoinHandle<Vec<Value>>) {
+    let path = format!(
+        "{}/../../tests/fixtures/agy_acp/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let mut steps: Vec<(Value, Vec<Value>)> = Vec::new();
+    for line in std::fs::read_to_string(&path).unwrap().lines() {
+        let v: Value = serde_json::from_str(line).unwrap();
+        if v["dir"] == "out" {
+            steps.push((v["msg"].clone(), Vec::new()));
+        } else {
+            steps.last_mut().unwrap().1.push(v["msg"].clone());
+        }
+    }
+    connect(move |a| {
+        let mut seen = Vec::new();
+        for (want, answers) in steps {
+            let got = a.recv();
+            assert_eq!(got["method"], want["method"]);
+            if want["method"] != "initialize" {
+                assert_eq!(got["params"], want["params"]);
+            }
+            for answer in answers {
+                a.send(answer);
+            }
+            seen.push(got);
+        }
+        seen
+    })
+}
+
+const REC_CWD: &str = "C:/example/work";
+const REC_SESSION: &str = "00000000-0000-4000-8000-000000000001";
+
+#[test]
+fn recorded_signed_in_new_session_and_pong_prompt() {
+    let (mut c, agent) = replay("signed_in_new_prompt.jsonl");
+    let init = c.initialize().unwrap().clone();
+    assert!(init.load_session && init.resume);
+    let s = c.open_session(REC_CWD, None).unwrap();
+    assert_eq!((s.id.as_str(), s.reopened), (REC_SESSION, false));
+    // configOptions model select wins over the per-effort `models.availableModels` block.
+    assert_eq!(s.model_config_id.as_deref(), Some("model"));
+    assert_eq!(s.current_model.as_deref(), Some("gemini-4-neon"));
+    assert_eq!(s.models.len(), 8);
+    assert_eq!(s.models[0].name, "Gemini 4 Neon");
+    assert_eq!(s.effort_config_id.as_deref(), Some("thought_level"));
+    assert_eq!(s.efforts, vec!["low", "medium", "high", "xhigh"]);
+    let mut seen = Vec::new();
+    let out = c
+        .prompt(
+            &s.id,
+            "Reply with exactly the word PONG and nothing else.",
+            Duration::from_secs(10),
+            &mut |p| seen.push(p.clone()),
+        )
+        .unwrap();
+    assert_eq!(
+        (out.text.as_str(), out.stop_reason.as_str()),
+        ("PONG", "end_turn")
+    );
+    assert_eq!(out.failure, None);
+    assert_eq!(
+        (
+            out.usage.tokens.input,
+            out.usage.tokens.output,
+            out.usage.reasoning
+        ),
+        (9228, 29, 26)
+    );
+    assert_eq!(out.usage.reported_cost, None);
+    assert_eq!(
+        seen.last(),
+        Some(&Progress::Context {
+            used: 9257,
+            size: 1048576
+        })
+    );
+    agent.join().unwrap();
+}
+
+#[test]
+fn recorded_signed_in_reopen_uses_session_resume() {
+    let (mut c, agent) = replay("signed_in_reopen.jsonl");
+    c.initialize().unwrap();
+    let s = c.open_session(REC_CWD, Some(REC_SESSION)).unwrap();
+    assert_eq!((s.id.as_str(), s.reopened), (REC_SESSION, true));
+    assert_eq!(s.current_model.as_deref(), Some("gemini-4-neon"));
+    assert_eq!(s.efforts.len(), 4);
+    assert_eq!(agent.join().unwrap()[1]["method"], "session/resume");
+}
+
+#[test]
+fn recorded_signed_in_session_load_replays_history_before_its_answer() {
+    let (mut c, agent) = replay("signed_in_load.jsonl");
+    c.initialize().unwrap();
+    let r = c
+        .request(
+            "session/load",
+            json!({"sessionId": REC_SESSION, "cwd": REC_CWD, "mcpServers": []}),
+        )
+        .unwrap();
+    assert_eq!(r["sessionId"], REC_SESSION);
+    agent.join().unwrap();
+}
+
+#[test]
+fn recorded_signed_in_pick_sets_model_and_effort_by_config_option() {
+    let (mut c, agent) = replay("signed_in_set_option.jsonl");
+    c.initialize().unwrap();
+    let s = c.open_session(REC_CWD, None).unwrap();
+    c.apply_pick(&s, Some("gemini-4-carbon"), Some("low"))
+        .unwrap();
+    let sent = agent.join().unwrap();
+    assert_eq!(sent[2]["params"]["configId"], "model");
+    assert_eq!(sent[3]["params"]["configId"], "thought_level");
+}
+
 #[test]
 fn prompt_collects_text_tools_usage_and_answers_agent_requests() {
     let (mut c, agent) = connect(|a| {
