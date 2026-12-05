@@ -83,6 +83,56 @@ fn facts_name_the_toplevel_common_dir_and_branch_and_a_plain_dir_has_none() {
 }
 
 #[test]
+fn add_collision_retries_with_a_later_name_and_gives_up_after_five() {
+    let tmp = tempfile::tempdir().unwrap();
+    let start = chrono::NaiveDate::from_ymd_opt(2026, 12, 5)
+        .unwrap()
+        .and_hms_opt(21, 46, 4)
+        .unwrap();
+    let mut tried = Vec::new();
+    let got = worktree::add_free_name(
+        tmp.path(),
+        start,
+        |_| false,
+        |n| {
+            tried.push(n.to_owned());
+            if tried.len() == 1 {
+                Err(format!("fatal: a branch named '{n}' already exists"))
+            } else {
+                Ok(())
+            }
+        },
+    );
+    assert_eq!(got, Ok("2026-12-05-214605".to_owned()));
+    assert_eq!(tried, ["2026-12-05-214604", "2026-12-05-214605"]);
+
+    let mut n = 0;
+    let got = worktree::add_free_name(
+        tmp.path(),
+        start,
+        |_| false,
+        |b| {
+            n += 1;
+            Err(format!("'{b}' already exists"))
+        },
+    );
+    assert_eq!(n, 5);
+    assert!(got.unwrap_err().1.contains("already exists"));
+
+    let mut n = 0;
+    let got = worktree::add_free_name(
+        tmp.path(),
+        start,
+        |_| false,
+        |_| {
+            n += 1;
+            Err("fatal: boom".into())
+        },
+    );
+    assert_eq!((n, got.is_err()), (1, true));
+}
+
+#[test]
 fn a_detached_head_has_no_branch() {
     let tmp = tempfile::tempdir().unwrap();
     let (repo, _) = repo_with_worktree(tmp.path());

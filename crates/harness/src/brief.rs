@@ -252,13 +252,27 @@ fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D:
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum OneOrMany {
-        One(String),
-        Many(Vec<String>),
+        One(Item),
+        Many(Vec<Item>),
     }
+    // An object becomes its `id` string, else its JSON text.
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Item {
+        Text(String),
+        Obj(serde_json::Map<String, Value>),
+    }
+    let text = |i: Item| match i {
+        Item::Text(s) => s,
+        Item::Obj(m) => match m.get("id") {
+            Some(Value::String(s)) => s.clone(),
+            _ => Value::Object(m).to_string(),
+        },
+    };
     Ok(match Option::<OneOrMany>::deserialize(d)? {
         None => Vec::new(),
-        Some(OneOrMany::One(s)) => vec![s],
-        Some(OneOrMany::Many(v)) => v,
+        Some(OneOrMany::One(i)) => vec![text(i)],
+        Some(OneOrMany::Many(v)) => v.into_iter().map(text).collect(),
     })
 }
 
@@ -699,8 +713,13 @@ pub fn parse_report(text: &str) -> Result<Option<ChildReport>, String> {
     let raw = line[REPORT_MARKER.len()..].trim();
     let value: Value = serde_json::from_str(raw)
         .map_err(|e| format!("{REPORT_MARKER} line is not one JSON object: {e}"))?;
-    let mut report: ChildReport = serde_json::from_value(value.clone())
-        .map_err(|e| format!("{REPORT_MARKER} fields: {e}"))?;
+    // from_str (not from_value): the error then carries line/column of the failing field.
+    let mut report: ChildReport = serde_json::from_str(raw).map_err(|e| {
+        format!(
+            "{REPORT_MARKER} fields: {e} (in `{}`)",
+            raw.chars().take(200).collect::<String>()
+        )
+    })?;
     let mut present: Vec<String> = value
         .as_object()
         .into_iter()
