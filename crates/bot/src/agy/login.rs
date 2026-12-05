@@ -4,7 +4,9 @@
 //! (behaviour seen by nightly-labs/openbot with CLI 1.5.4; re-implemented here). The bot posts the
 //! link, the owner signs in anywhere and sends `!agy login <code>`; the code goes to the CLI's
 //! stdin and the CLI's exit code says whether it took. The CLI writes its own token: this module
-//! never opens a sign-in file. Neither the link nor the code is logged. Doc: `docs/agy.md#sign-in`.
+//! never opens a sign-in file. Neither the link nor the code is logged. The link reply carries a
+//! 📋 button ([`components`]) whose modal ([`code_modal`]) hands the code over the same way
+//! (`router/agy_login.rs`). Doc: `docs/agy.md#sign-in`.
 
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,10 +15,65 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use regex::Regex;
+use twilight_model::channel::message::Component;
+use twilight_model::channel::message::component::ButtonStyle;
 
 use super::acp::{ARGS, Launch, Spawn};
+use crate::cards::PREFIX;
 use crate::kill_job::JobProcs;
+use crate::out::{Input, Modal};
 use crate::t;
+
+/// Component kind of the link reply's button and its modal (`saengharness:agy_login:<action>`).
+pub const KIND: &str = "agy_login";
+
+/// `saengharness:agy_login:<action>`; actions: `paste` (button), `code` (modal submit).
+pub fn custom_id(action: &str) -> String {
+    format!("{PREFIX}{KIND}:{action}")
+}
+
+/// The link reply's 📋 button; it opens [`code_modal`].
+// ponytail: no flow id in the custom_id (one flow per bot); an old button after a new
+// `!agy login` feeds the new flow. Add a flow id when that ever confuses the owner.
+pub fn components() -> Vec<Component> {
+    vec![crate::components::row(vec![crate::components::button(
+        custom_id("paste"),
+        t!(th: "วางโค้ด", en: "Paste code"),
+        Some("📋"),
+        ButtonStyle::Primary,
+        false,
+    )])]
+}
+
+/// The 📋 modal; its submit comes back as `code` with the pasted text.
+pub fn code_modal() -> Modal {
+    Modal {
+        custom_id: custom_id("code"),
+        title: t!(th: "วางโค้ด sign in Gemini", en: "Paste the Gemini sign-in code").into(),
+        inputs: vec![Input::required(
+            t!(th: "โค้ดจากหน้าเว็บ Google", en: "Code from the Google page"),
+            t!(th: "วางโค้ดทั้งหมดที่ได้", en: "Paste the whole code you got"),
+            1,
+            MAX_CODE_LEN as u16,
+        )],
+    }
+}
+
+/// The reply after the CLI took the code.
+pub fn signed_in_text() -> &'static str {
+    t!(
+        th: "✅ sign in Gemini (agy) แล้ว — ลองส่งข้อความใหม่",
+        en: "✅ Gemini (agy) is signed in — send the message again"
+    )
+}
+
+/// The reply while the CLI checks the code (it may take up to a minute).
+pub fn checking_text() -> &'static str {
+    t!(
+        th: "⏳ กำลังส่ง code ให้ agy ตรวจ…",
+        en: "⏳ Handing the code to agy…"
+    )
+}
 
 /// The flag that turns `agy acp` into the sign-in.
 pub const LOGIN_FLAG: &str = "--login";
@@ -141,6 +198,13 @@ impl Login {
         self.flow.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// A sign-in is running and waits for a code.
+    pub fn waiting(&self) -> bool {
+        self.slot()
+            .as_ref()
+            .is_some_and(|flow| flow.alive.load(Ordering::SeqCst))
+    }
+
     /// Start the sign-in (or return the running one's link). Blocking: waits for the link.
     pub fn start(&self) -> Result<String, String> {
         if let Some(flow) = self.slot().as_ref()
@@ -216,7 +280,8 @@ impl Login {
     }
 }
 
-fn expired_text() -> String {
+/// A code for a sign-in that ended (timeout, used up, restart).
+pub fn expired_text() -> String {
     t!(
         th: "⏱️ การ sign in หมดเวลาแล้ว — พิมพ์ `!agy login` ใหม่",
         en: "⏱️ The sign-in expired — type `!agy login` again"

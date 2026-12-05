@@ -450,40 +450,52 @@ fn goal_loop_none() -> &'static str {
 }
 
 /// The text after the command word, trimmed.
-/// `!agy login` starts the CLI sign-in and returns its link; `!agy login <code>` hands the code
-/// over and returns the verdict. Blocking CLI work runs off the async runtime.
-pub async fn agy_login_command(login: Option<Arc<crate::agy::login::Login>>, arg: &str) -> String {
+/// `!agy login` starts the CLI sign-in and returns its link with the 📋 code button;
+/// `!agy login <code>` hands the code over and returns the verdict. Blocking CLI work runs off
+/// the async runtime.
+pub async fn agy_login_command(login: Option<Arc<crate::agy::login::Login>>, arg: &str) -> Message {
+    let text = |content: String| Message {
+        content,
+        ..Message::default()
+    };
     let Some(login) = login else {
-        return crate::t!(
-            th: "❌ sign in Gemini (agy) ยังไม่ได้ต่อสาย",
-            en: "❌ Gemini (agy) sign-in is not wired"
-        )
-        .to_owned();
+        return text(
+            crate::t!(
+                th: "❌ sign in Gemini (agy) ยังไม่ได้ต่อสาย",
+                en: "❌ Gemini (agy) sign-in is not wired"
+            )
+            .to_owned(),
+        );
     };
     let code = arg.trim().to_owned();
-    let joined = tokio::task::spawn_blocking(move || {
-        if code.is_empty() {
-            login.start().map(|link| {
-                crate::t!(
-                    th: format!("🔑 เปิดลิงก์นี้แล้ว sign in ด้วยบัญชี Google:\n<{link}>\nได้ code แล้วส่ง `!agy login <code>`"),
-                    en: format!("🔑 Open this link and sign in with the Google account:\n<{link}>\nThen send `!agy login <code>` with the code you get")
-                )
-            })
-        } else {
-            login.submit(&code).map(|()| {
-                crate::t!(
-                    th: "✅ sign in Gemini (agy) แล้ว — ลองส่งข้อความใหม่",
-                    en: "✅ Gemini (agy) is signed in — send the message again"
-                )
-                .to_owned()
-            })
-        }
-    })
-    .await;
-    match joined {
-        Ok(Ok(text) | Err(text)) => text,
+    if !code.is_empty() {
+        return text(agy_login_submit(login, code).await);
+    }
+    match tokio::task::spawn_blocking(move || login.start()).await {
+        Ok(Ok(link)) => Message {
+            content: crate::t!(
+                th: format!("🔑 เปิดลิงก์นี้แล้ว sign in ด้วยบัญชี Google:\n<{link}>\nได้ code แล้วกด 📋 วางโค้ด (หรือส่ง `!agy login <code>`)"),
+                en: format!("🔑 Open this link and sign in with the Google account:\n<{link}>\nThen press 📋 Paste code (or send `!agy login <code>`) with the code you get")
+            ),
+            components: crate::agy::login::components(),
+            ..Message::default()
+        },
+        Ok(Err(e)) => text(e),
         Err(e) => {
-            tracing::error!(error = %e, "agy: login task failed");
+            tracing::error!(error = %e, op = "start", "agy: login task failed");
+            text(format!("❌ {e}"))
+        }
+    }
+}
+
+/// Hands `code` to the running agy sign-in (`!agy login <code>` and the 📋 modal) and returns
+/// the verdict text. Blocking CLI work runs off the async runtime.
+pub async fn agy_login_submit(login: Arc<crate::agy::login::Login>, code: String) -> String {
+    match tokio::task::spawn_blocking(move || login.submit(&code)).await {
+        Ok(Ok(())) => crate::agy::login::signed_in_text().to_owned(),
+        Ok(Err(text)) => text,
+        Err(e) => {
+            tracing::error!(error = %e, op = "submit", "agy: login task failed");
             format!("❌ {e}")
         }
     }
@@ -563,7 +575,7 @@ impl Dispatcher {
                 // The code is a secret: log only that one came.
                 tracing::info!(channel = cid, has_code = !arg.is_empty(), "cmd: agy login");
                 let reply = agy_login_command(crate::agy::login::installed(), arg).await;
-                self.say(channel, &reply).await;
+                self.post(channel, &reply).await;
             }
             "!backend" => {
                 tracing::info!(channel = cid, arg, "cmd: backend");

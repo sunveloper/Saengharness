@@ -92,7 +92,7 @@ fn print_timeout_is_capped_at_ten_minutes() {
 
 #[test]
 fn args_new_conversation_and_resume() {
-    let flags = s(&["--model", "gemini-3.8-flash", "--effort", "low"]);
+    let flags = s(&["--model", "gemini-4-carbon", "--effort", "low"]);
     let fresh = build_args(3_600_000, &flags, None);
     assert_eq!(
         fresh,
@@ -105,7 +105,7 @@ fn args_new_conversation_and_resume() {
             "600s",
             "--dangerously-skip-permissions",
             "--model",
-            "gemini-3.8-flash",
+            "gemini-4-carbon",
             "--effort",
             "low",
         ])
@@ -255,7 +255,7 @@ fn rules_sync_backs_up_a_hand_written_file_once() {
 
 #[test]
 fn after_run_decisions() {
-    let flags = s(&["--model", "gemini-3.8-flash", "--effort", "high"]);
+    let flags = s(&["--model", "gemini-4-carbon", "--effort", "high"]);
     assert_eq!(after_run(None, 0, &flags), AfterRun::Done);
     assert_eq!(
         after_run(Some(&Verdict::Deliver("จาก transcript".into())), 0, &flags),
@@ -264,8 +264,8 @@ fn after_run_decisions() {
     assert_eq!(
         after_run(Some(&Verdict::Retry("503 boom".into())), 0, &flags),
         AfterRun::Retry {
-            flags: s(&["--model", "gemini-3.8-flash", "--effort", "medium"]),
-            badge: "Gemini 3.8 Flash·medium (ลด effort จาก high หลัง error)".into(),
+            flags: s(&["--model", "gemini-4-carbon", "--effort", "medium"]),
+            badge: "Gemini 4 Carbon·medium (ลด effort จาก high หลัง error)".into(),
         }
     );
     // The retry stalls again: one retry only.
@@ -274,9 +274,9 @@ fn after_run_decisions() {
         AfterRun::Fail("⚠️ Gemini error: e2".into())
     );
     // No lower rung (bottom of the ladder, a model without one, no model at all).
-    let low = s(&["--model", "gemini-3.8-flash", "--effort", "low"]);
-    let argon = s(&["--model", "Gemini 4 Argon"]);
-    for f in [low, argon, vec![]] {
+    let low = s(&["--model", "gemini-4-carbon", "--effort", "low"]);
+    let no_ladder = s(&["--model", "gemini-pro-orchestrator"]);
+    for f in [low, no_ladder, vec![]] {
         assert_eq!(
             after_run(Some(&Verdict::Retry("503 boom".into())), 0, &f),
             AfterRun::Fail("⚠️ Gemini error: 503 boom".into())

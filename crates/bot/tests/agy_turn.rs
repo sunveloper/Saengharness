@@ -113,8 +113,8 @@ fn streams_and_persists_conversation() {
     let mut badges = Vec::new();
     let t = turn(
         dir.path(),
-        &["--model", "gemini-3.8-flash"],
-        "Gemini 3.8 Flash",
+        &["--model", "gemini-4-carbon"],
+        "Gemini 4 Carbon",
     );
     let reply = run_turn(&t, &mut |b| badges.push(b.to_string()), &mut |sp| {
         fake.run(sp)
@@ -129,7 +129,7 @@ fn streams_and_persists_conversation() {
         Some("stream-json")
     );
     assert_eq!(fake.arg(0, "--print-timeout").as_deref(), Some("600s"));
-    assert_eq!(fake.arg(0, "--model").as_deref(), Some("gemini-3.8-flash"));
+    assert_eq!(fake.arg(0, "--model").as_deref(), Some("gemini-4-carbon"));
     assert_eq!(spec.cwd, dir.path());
     assert_eq!(spec.job_id.as_deref(), Some("j1"));
     assert_eq!(spec.display_name, "Gemini");
@@ -145,7 +145,7 @@ fn streams_and_persists_conversation() {
     // Usage = this turn's DONE steps, never the cumulative result.usage.
     assert_eq!(reply.usage.unwrap().cache_read_tokens, 100);
     assert_eq!(reply.usage.unwrap().input_tokens, 10);
-    assert_eq!(badges, ["Gemini 3.8 Flash"]);
+    assert_eq!(badges, ["Gemini 4 Carbon"]);
     assert_eq!(
         std::fs::read_to_string(dir.path().join(CONVERSATION_FILE)).unwrap(),
         "conv-1"
@@ -153,7 +153,7 @@ fn streams_and_persists_conversation() {
     assert_eq!(reply.conversation_id.as_deref(), Some("conv-1"));
 
     // Second turn resumes the saved conversation explicitly.
-    let t2 = turn(dir.path(), &["--model", "gemini-3.8-flash"], "");
+    let t2 = turn(dir.path(), &["--model", "gemini-4-carbon"], "");
     let mut fake2 = Fake::new(vec![]);
     run_turn(&t2, &mut |_| {}, &mut |sp| fake2.run(sp)).unwrap();
     assert_eq!(fake2.arg(0, "--conversation").as_deref(), Some("conv-1"));
@@ -199,7 +199,7 @@ fn delivers_transcript_reply_when_result_never_streams() {
     let mut fake = Fake::new(vec![Some(Verdict::Deliver("จาก transcript".into()))]);
     let t = turn(
         dir.path(),
-        &["--model", "gemini-3.8-flash", "--effort", "high"],
+        &["--model", "gemini-4-carbon", "--effort", "high"],
         "b",
     );
     let reply = run_turn(&t, &mut |_| {}, &mut |sp| fake.run(sp)).unwrap();
@@ -215,8 +215,8 @@ fn retries_one_effort_lower_and_badges_it() {
     let mut badges = Vec::new();
     let t = turn(
         dir.path(),
-        &["--model", "gemini-3.8-flash", "--effort", "high"],
-        "Gemini 3.8 Flash·high",
+        &["--model", "gemini-4-carbon", "--effort", "high"],
+        "Gemini 4 Carbon·high",
     );
     let reply = run_turn(&t, &mut |b| badges.push(b.to_string()), &mut |sp| {
         fake.run(sp)
@@ -230,7 +230,7 @@ fn retries_one_effort_lower_and_badges_it() {
     assert_eq!(fake.arg(0, "--conversation"), None);
     assert_eq!(fake.arg(1, "--conversation").as_deref(), Some("conv-9"));
     assert_eq!(badges.len(), 2);
-    assert!(badges[1].starts_with("Gemini 3.8 Flash·medium") && badges[1].contains("high"));
+    assert!(badges[1].starts_with("Gemini 4 Carbon·medium") && badges[1].contains("high"));
     assert_eq!(reply.badge, badges[1]);
 }
 
@@ -240,7 +240,7 @@ fn no_lower_effort_returns_error() {
     let mut fake = Fake::new(vec![Some(Verdict::Retry("503 boom".into()))]);
     let t = turn(
         dir.path(),
-        &["--model", "gemini-3.8-flash", "--effort", "low"],
+        &["--model", "gemini-4-carbon", "--effort", "low"],
         "b",
     );
     let reply = run_turn(&t, &mut |_| {}, &mut |sp| fake.run(sp)).unwrap();
@@ -257,7 +257,7 @@ fn retry_that_stalls_again_stops() {
     ]);
     let t = turn(
         dir.path(),
-        &["--model", "gemini-3.8-flash", "--effort", "high"],
+        &["--model", "gemini-4-carbon", "--effort", "high"],
         "b",
     );
     let reply = run_turn(&t, &mut |_| {}, &mut |sp| fake.run(sp)).unwrap();
@@ -278,7 +278,7 @@ fn usage_sums_both_attempts() {
     let mut n = 0;
     let t = turn(
         dir.path(),
-        &["--model", "gemini-3.8-flash", "--effort", "high"],
+        &["--model", "gemini-4-carbon", "--effort", "high"],
         "b",
     );
     let reply = run_turn(&t, &mut |_| {}, &mut |sp| {
@@ -448,7 +448,7 @@ fn logs_the_whole_retry_turn() {
     let mut fake = Fake::new(vec![Some(Verdict::Retry("503 boom".into())), None]);
     let t = turn(
         dir.path(),
-        &["--model", "gemini-3.8-flash", "--effort", "high"],
+        &["--model", "gemini-4-carbon", "--effort", "high"],
         "b",
     );
     let (reply, logs) = logged(|| run_turn(&t, &mut |_| {}, &mut |sp| fake.run(sp)).unwrap());
@@ -456,7 +456,7 @@ fn logs_the_whole_retry_turn() {
     let start = logs.find("agy: run start");
     assert!(start.starts_with("INFO "), "{start}");
     assert!(start.contains("job=\"j1\""), "{start}");
-    assert!(start.contains("model=\"gemini-3.8-flash\""), "{start}");
+    assert!(start.contains("model=\"gemini-4-carbon\""), "{start}");
     assert!(start.contains("effort=\"high\""), "{start}");
     assert!(start.contains("conversation=\"new\""), "{start}");
     let attempt = logs.find("agy: attempt start");
