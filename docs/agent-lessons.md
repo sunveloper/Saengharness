@@ -1002,3 +1002,10 @@ this page is only for what bites every task. Append; correct a fact only with "(
 - Fix: `git config user.email <owner noreply>` and `git config core.hooksPath .githooks` ([git-hooks](dev-scripts.md#git-hooks)), `git rebase --abort`. Then make a fresh branch from `origin/main` in its own worktree and, for each commit to keep, run `git cherry-pick <sha>` and `git commit --amend --no-edit --reset-author` while on that branch. The gate runs on each commit. Drop merge commits and any commit/revert pair. Check that `git diff --stat <old branch> HEAD` is empty and that `git log --format='%ae %ce' origin/main..HEAD` shows only the noreply address.
 - Gotcha: the gate may refuse a commit that only makes sense together with the next one. Squash that pair.
 - Lesson: set `user.email` and `core.hooksPath` before the first commit in every new clone. Never rewrite authors with a rebase on this repo.
+
+## Orchestrator: `cargo xtask merge` in the main checkout trips the HEAD guard (2026-12-05)
+
+- Symptom: the orchestrator ran `cargo xtask merge <branch>` in the main checkout; the merge succeeded (main pushed, branch and worktrees removed), then the turn stopped with `POLICY_VIOLATION ... HEAD guard ... restore failed, the thread is quarantined` on the merged `crates/**` files.
+- Root cause (confirmed): the shell guard counts every source/test file a command changes in any checkout as an orchestrator write; a merge into `main` rewrites those files in the main checkout. The first `xtask merge` of the same session passed only because the guard judged the orchestrator's own worktree.
+- Fix: nothing to undo (main == origin/main, tree clean). Route the owner's merge order through `merge_main`, or have the owner run `cargo xtask merge` by hand.
+- Lesson: the orchestrator never runs a command that rewrites tracked code in another checkout, merges included.
