@@ -43,6 +43,7 @@ pub mod git_bash_install;
 pub mod git_guard;
 pub mod goal;
 pub mod goal_ui;
+pub mod grok;
 pub mod grok_api;
 pub mod harness;
 pub mod held_notice;

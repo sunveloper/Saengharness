@@ -70,6 +70,7 @@ mod git_guard;
 mod goal;
 mod goal_marker;
 mod goal_ui;
+mod grok_acp;
 mod handoff_usage;
 mod harness_child_ask;
 mod harness_result;
