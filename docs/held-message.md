@@ -1,13 +1,14 @@
 # Held message cards
 
 Design: [designs/held-message-cards.md](designs/held-message-cards.md). Code:
-`crates/bot/src/held_message.rs`. Status 2026-12-05: pure core only; dispatch hold, router
-clicks, turn-end flush and boot reset are wired in a later step.
+`crates/bot/src/held_message.rs` (core), `crates/bot/src/router/held.rs` (clicks). Status
+2026-12-05: wired (dispatch hold, router clicks, turn-end flush, boot reset).
 
 ## Config
 - `[saengharness] hold_busy_messages = true` (`keys::SAENGHARNESS_HOLD_BUSY_MESSAGES`, generated
   from `config.example.toml` by `crates/common/build.rs`; no hand edit in `keys.rs`).
-  Reader: `held_message::enabled(&Settings)`. Off = every thread message queues its own turn (FIFO).
+  Reader: `held_message::enabled(&Settings)`, read once at boot into `BootSettings::hold_busy_messages`
+  (a change needs a restart). Off = every thread message queues its own turn (FIFO).
 
 ## State (`cards` table, `kind = 'held'`, no migration)
 - `Held {id (32 lowercase hex), channel, no, prompt, message: Option<u64> (owner msg id),
@@ -51,7 +52,36 @@ clicks, turn-end flush and boot reset are wired in a later step.
   messages while the previous turn ran, in queue order:` + `1. (card No. X)\n<text>` blocks;
   `gate_open` prepends `GATE_NOTE` (`[Automatic delivery] ... NOT an answer ... stays undecided ...`).
 
+## Wiring
+- Boot (`Bot::assemble_with`): `Dispatcher::with_held(cards, jobs)` when the switch is on;
+  `Router::with_held(Replay{replies: gate_card::Replies, jobs: job queue sender})` always.
+- Hold (`Dispatcher::hold`, [dispatch](dispatch.md) step 10b): thread message (`parent` set) after
+  the peak gate, before `Replies::answer` / wakeup notes, while `JobControl::running(cid)` is
+  non-empty: post card, `insert`, INFO `held: posted`; no job. Not held: commands, shorthands, card
+  turns (`Input::Turn`), main channel, the thread-opening message. Send/store failure = ERROR
+  `op=held_message ... next="message sent as a normal turn"`, the normal job runs.
+- Clicks (`Router::held`, kind `held`, owner guard as every kind). `running` = `JobControl::running(channel)`.
+  - `next`: `press_next(.., running.first())`; respond_edit the card (rank on button 2), queue_edit every
+    other `Queued` card of the thread with its rank (`repaint_queued`). Late press (turn_job not
+    running) = card repainted to the ended row, nothing queued.
+  - `cancel`: `cancel`; card back to Waiting row; others re-ranked.
+  - `now`: any job running = silent ack + one plain chat line `refused_text()`, card unchanged, INFO
+    `held: send refused`. Else `mark_sent`, card all disabled, then `owner_spoke` + `dispatch::typed_prompt`
+    (gate answer + wakeup notes, owner D2) -> `Job{kind: Owner, message: card's asked}` on the job queue.
+  - Malformed id / gone row = WARN `held: click ignored` + silent ack; store error = ERROR + ack.
+- Flush (`Jobs::flush_held`, [jobs](jobs.md#flow-run_job), before `next_turn::Facts`):
+  `take_queued(ch, job id)`; non-empty = `self.start(Job{kind: Owner, message: first.asked(),
+  prompt: flush_prompt(queued, gate_open || asked_user)})`, so `queued_behind` is true and bot
+  drivers yield ([next-turn](next-turn.md)); `Replies::answer` is never called (gate stays open).
+  Queued cards repainted `Sent`; this job's other unsent cards repainted `View::TurnEnded`.
+  Runs on error and killed turns; skipped on the closed-thread early return (nothing to repaint).
+- Boot (`Bot::on_ready`, first READY, jobs wired): `boot_repaint` = `reset_on_boot` then every row
+  repainted `View::Restarted`; store error = ERROR `held: restart reset failed`, boot goes on.
+
 ## Tests
-`cargo test -p bot --lib held_message`: state-table rows (incl. no ✖), custom id round-trip/reject,
+Wiring: `cargo test -p bot --test all held` (`held_message::*` in `tests/held_message.rs`: hold /
+idle / switch off / store failure, next ranks + cancel re-rank, late next, now refused, now answers
+a gate, restart repaint; `jobs::held_flush_*`: press-order flush + ended row, gate note + gate open).
+Core: `cargo test -p bot --lib held_message`: state-table rows (incl. no ✖), custom id round-trip/reject,
 press order ranks + cancel re-rank + late press, take_queued order + Sent + `No.` restart,
 flush prompt single/multi/gate note, reset_on_boot.

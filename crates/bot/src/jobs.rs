@@ -2647,6 +2647,9 @@ impl Jobs {
             .as_ref()
             .is_some_and(|store| store.has_open(&gate_key, cid));
         let mut auto_queued = 0usize;
+        // Held message cards: the queued ones go out as one owner turn before `Facts` are read,
+        // so `queued_behind` is true and the bot drivers yield (docs/held-message.md).
+        self.flush_held(ch, &id, gate_open || !asks.is_empty());
         // ROADMAP §3 P1: a turn already waits in this thread (the owner wrote during this one):
         // that turn ends with its own chips, so this one queues nothing and chains never stack.
         let facts = Facts {
@@ -3714,6 +3717,46 @@ impl Jobs {
     }
 
     /// More than the running turn is registered in `cid` (a queued job waits on the lock).
+    /// Turn end of `job_id` in `ch`: its `Queued` held cards go out as one owner turn (press
+    /// order; `gate_open` = the not-an-answer note, no gate answer) and are repainted `Sent`; its
+    /// other not-sent cards are repainted to the ended row. Store errors log and skip.
+    fn flush_held(self: &Arc<Self>, ch: Id<ChannelMarker>, job_id: &str, gate_open: bool) {
+        let cards = &self.p.cards;
+        let queued = match crate::held_message::take_queued(cards, ch, job_id) {
+            Ok(queued) => queued,
+            Err(error) => {
+                tracing::error!(op = "held_message", channel = ch.get(), job = %job_id, %error, next = "queued cards stay queued until restart", "held: flush failed");
+                return;
+            }
+        };
+        if let Some(first) = queued.first() {
+            let prompt = crate::held_message::flush_prompt(&queued, gate_open);
+            let started = self.start(
+                Job {
+                    message: first.asked(),
+                    ..Job::synthetic(ch, prompt, TurnKind::Owner)
+                },
+                0,
+            );
+            tracing::info!(op = "held_message", channel = ch.get(), job = %job_id, started = %started, cards = queued.len(), gate_note = gate_open, "held: flush");
+        }
+        let all = crate::held_message::list(cards, ch).unwrap_or_else(|error| {
+            tracing::error!(op = "held_message", channel = ch.get(), %error, next = "ended cards not repainted", "held: store read failed");
+            Vec::new()
+        });
+        let view = crate::held_message::View::TurnEnded;
+        let ended = all
+            .iter()
+            .filter(|h| h.turn_job == job_id && h.status != crate::held_message::Status::Sent);
+        for held in queued.iter().chain(ended) {
+            if let Some(target) = crate::held_message::card_ref(held) {
+                self.p
+                    .queue
+                    .queue_edit(target, crate::held_message::edit(held, None, view));
+            }
+        }
+    }
+
     fn queued_behind(&self, cid: u64) -> bool {
         self.state()
             .running

@@ -77,6 +77,7 @@ mod handoff_usage;
 mod harness_child_ask;
 mod harness_result;
 mod harness_rollover;
+mod held_message;
 mod held_notice;
 mod help;
 mod i18n;

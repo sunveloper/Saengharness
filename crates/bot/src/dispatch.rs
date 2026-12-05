@@ -417,6 +417,37 @@ impl TurnKind {
     }
 }
 
+/// A typed owner thread message's prompt: an open gate takes it as its answer (`replies`), then
+/// the thread's pending wakeup notes ride in front (owner 2026-11-09, gate B: rejected /
+/// cancelled / expired wakeups get no turn of their own). The dispatcher and the held card's
+/// `Send now` both use it.
+pub async fn typed_prompt(
+    out: &Out,
+    replies: Option<&crate::gate_card::Replies>,
+    wakeups: Option<Arc<crate::lounge::Lounge>>,
+    channel: Id<ChannelMarker>,
+    mut prompt: String,
+) -> String {
+    if let Some(replies) = replies {
+        prompt = replies.answer(out, channel.get(), prompt).await;
+    }
+    if let Some(store) = wakeups {
+        let (cid, text) = (channel.get() as i64, prompt.clone());
+        match tokio::task::spawn_blocking(move || crate::wakeup::with_notes(&store, cid, text))
+            .await
+        {
+            Ok(with) => prompt = with,
+            Err(error) => tracing::error!(
+                channel = cid,
+                %error,
+                outcome = "prompt sent without notes",
+                "dispatch: wakeup notes task failed"
+            ),
+        }
+    }
+    prompt
+}
+
 /// A stored channel id (`i64` rows) as a Discord id; `None` for 0 or negative.
 pub fn channel_id(id: i64) -> Option<Id<ChannelMarker>> {
     u64::try_from(id).ok().and_then(Id::new_checked)
@@ -465,6 +496,9 @@ pub struct Dispatcher {
     explorer: Option<Arc<crate::explorer::Explorer>>,
     /// `!key <provider>`; `None` = not wired.
     key_entry: Option<Arc<crate::key_entry::KeyEntry>>,
+    /// Held message cards (`held_message`): a thread message while a turn runs is held behind a
+    /// card; `None` = switch off, every message queues its own turn.
+    held: Option<(Arc<crate::cards::Cards>, Arc<dyn commands::JobControl>)>,
 }
 
 impl Dispatcher {
@@ -491,7 +525,19 @@ impl Dispatcher {
             terminal: None,
             explorer: None,
             key_entry: None,
+            held: None,
         }
+    }
+
+    /// Holds a thread message behind a held card while `jobs` runs a turn there
+    /// (`[saengharness] hold_busy_messages`, docs/held-message.md).
+    pub fn with_held(
+        mut self,
+        cards: Arc<crate::cards::Cards>,
+        jobs: Arc<dyn commands::JobControl>,
+    ) -> Self {
+        self.held = Some((cards, jobs));
+        self
     }
 
     pub fn with_terminal(mut self, terminal: Arc<crate::terminal::Terminal>) -> Self {
@@ -813,26 +859,21 @@ impl Dispatcher {
         if message.parent.is_some() && !self.peak_allows(asked, message.author.get(), false).await {
             return;
         }
-        if let (Some(_), Some(replies)) = (message.parent, &self.gate_replies) {
-            prompt = replies.answer(&self.out, channel.get(), prompt).await;
+        // Held message cards: a busy thread keeps the text behind a card, before the gate
+        // answer and wakeup notes (both run when the card's text is sent).
+        if message.parent.is_some() && self.hold(&prompt, asked).await {
+            return;
         }
-        // Owner 2026-11-09 (gate B): rejected / cancelled / expired wakeups ride the owner's next
-        // thread message to the model; no turn of their own.
-        if message.parent.is_some()
-            && let Some(store) = self.commands.as_ref().and_then(|c| c.jobs.wakeups())
-        {
-            let (cid, text) = (channel.get() as i64, prompt.clone());
-            match tokio::task::spawn_blocking(move || crate::wakeup::with_notes(&store, cid, text))
-                .await
-            {
-                Ok(with) => prompt = with,
-                Err(error) => tracing::error!(
-                    channel = cid,
-                    %error,
-                    outcome = "prompt sent without notes",
-                    "dispatch: wakeup notes task failed"
-                ),
-            }
+        if message.parent.is_some() {
+            let wakeups = self.commands.as_ref().and_then(|c| c.jobs.wakeups());
+            prompt = typed_prompt(
+                &self.out,
+                self.gate_replies.as_ref(),
+                wakeups,
+                channel,
+                prompt,
+            )
+            .await;
         }
         self.start(Job {
             channel,
@@ -843,6 +884,60 @@ impl Dispatcher {
             backend: None,
             kind: TurnKind::Owner,
         });
+    }
+
+    /// Posts a held card for `prompt` when a turn runs in `asked.channel`; `true` = held (no
+    /// job). A card post or store failure logs ERROR and returns `false`: the text goes out as
+    /// a normal turn, never lost.
+    async fn hold(&self, prompt: &str, asked: MessageRef) -> bool {
+        let Some((cards, jobs)) = &self.held else {
+            return false;
+        };
+        let channel = asked.channel;
+        let Some(turn_job) = jobs.running(channel.get()).into_iter().next() else {
+            return false;
+        };
+        let no = match crate::held_message::next_no(cards, channel) {
+            Ok(no) => no,
+            Err(error) => {
+                tracing::error!(op = "held_message", channel = channel.get(), %error, next = "message sent as a normal turn", "held: store read failed");
+                return false;
+            }
+        };
+        let mut held = crate::held_message::Held::new(channel, no, prompt, Some(asked), &turn_job);
+        let view = crate::held_message::View::TurnRunning;
+        let card = match self
+            .out
+            .send(channel, &crate::held_message::message(&held, None, view))
+            .await
+        {
+            Ok(card) => card,
+            Err(error) => {
+                tracing::error!(op = "held_message", id = %held.id, channel = channel.get(), %error, next = "message sent as a normal turn", "held: card send failed");
+                return false;
+            }
+        };
+        if let Err(error) = crate::held_message::insert(cards, card, &mut held) {
+            tracing::error!(op = "held_message", id = %held.id, channel = channel.get(), %error, next = "message sent as a normal turn", "held: store write failed");
+            let target = MessageRef {
+                channel,
+                message: card,
+            };
+            if let Err(error) = self.out.delete(target).await {
+                tracing::warn!(op = "held_message", id = %held.id, %error, "held: orphan card not deleted");
+            }
+            return false;
+        }
+        tracing::info!(
+            op = "held_message",
+            id = %held.id,
+            channel = channel.get(),
+            no,
+            turn_job = %turn_job,
+            len = prompt.len(),
+            "held: posted"
+        );
+        true
     }
 
     /// The main channel or a thread under it from
