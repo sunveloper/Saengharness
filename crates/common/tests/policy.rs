@@ -624,6 +624,16 @@ fn scope_parses_json_globs_and_rejects_bad_input() {
 }
 
 #[test]
+fn a_bracketed_literal_scope_entry_allows_that_exact_path() {
+    let scope = Scope::parse(r#"{"write": ["app/[id]/page.tsx", "src/*.rs"]}"#).unwrap();
+    assert!(scope.allows(&root(), Path::new("app/[id]/page.tsx")));
+    assert!(scope.allows(&root(), Path::new(r"app\[id]\page.tsx")));
+    assert!(!scope.allows(&root(), Path::new("app/[id]/other.tsx")));
+    assert!(scope.allows(&root(), Path::new("src/a.rs")));
+    assert!(!scope.allows(&root(), Path::new("src/sub/a.rs")));
+}
+
+#[test]
 fn reads_deny_secrets_to_all_and_agent_state_to_every_child() {
     for role in Role::ALL {
         assert!(matches!(

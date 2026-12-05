@@ -1348,6 +1348,50 @@ async fn accept_notes_the_reviewer_evidence_and_head() {
     assert_eq!(it.notes.last().unwrap().text, "accepted: E2,E5 @ 5b68f3f5");
 }
 
+/// B4: a commit-only revision after `accepted` (no file content change vs the reviewed head) keeps
+/// `accepted`; a content change goes back to `reported`.
+#[tokio::test]
+async fn accepted_survives_a_content_free_report_but_not_a_changed_one() {
+    let r = repo();
+    r.act(json!({"action": "plan", "items": [{"id": "W1"}]}))
+        .await;
+    let wt = r.child("c1", false);
+    let reviewed = git(&wt, &["rev-parse", "HEAD"]);
+    for (changed, want) in [(false, "accepted"), (true, "reported")] {
+        let mut nb = notebook::load(&r.session);
+        nb.items[0].status = "accepted".into();
+        nb.items[0].owner_agent = "c1".into();
+        notebook::save(&r.session, &nb).unwrap();
+        if changed {
+            commit(&wt, "more.txt");
+        } else {
+            git(&wt, &["commit", "-q", "--allow-empty", "-m", "msg only"]);
+        }
+        let head = git(&wt, &["rev-parse", "HEAD"]);
+        let dir = r.session.join("agents").join("c1");
+        std::fs::create_dir_all(&dir).unwrap();
+        harness::brief::write_record(
+            &dir,
+            &harness::brief::BriefRecord {
+                role: "coder".into(),
+                base: reviewed.clone(),
+                report_head: head,
+                tree: wt.to_string_lossy().into_owned(),
+                seq: 2,
+                ..Default::default()
+            },
+        );
+        let a = harness::brief::Attestation {
+            work_item: "W1".into(),
+            report_id: "R2".into(),
+            status: "done".into(),
+            ..Default::default()
+        };
+        notebook::on_report(&r.session, "orchestrator", "c1", "coder", &a, &[]);
+        assert_eq!(item(&notebook::load(&r.session), "W1").status, want);
+    }
+}
+
 /// D3: `view agent=<name>` shows the stored result's path and digest; `full: true` its text.
 #[tokio::test]
 async fn view_agent_full_returns_the_stored_result() {

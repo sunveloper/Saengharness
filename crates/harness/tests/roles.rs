@@ -296,21 +296,34 @@ async fn role_guide_answers_cards_and_who_may_do_each_action_kind() {
     let err = ask("coder", json!({"action": "fly"}), cwd)
         .await
         .unwrap_err();
-    assert!(
-        format!("{err:?}").contains("Accepted action forms"),
-        "{err:?}"
-    );
-    // Design cpp-feedback-guards D5: the unknown-action error lists every guard kind.
+    // B6: the unknown-action error suggests the nearest kinds, not the whole catalog.
     let harness::tools::ToolError::Invalid(msg) = err else {
         panic!("{err:?}")
     };
-    for r in common::policy::guidebook::GUARD_ROUTES {
-        assert!(
-            msg.contains(&format!("- {}: {}", r.kind, r.what)),
-            "{}: {msg}",
-            r.kind
-        );
-    }
+    assert!(msg.contains("Did you mean: "), "{msg}");
+    assert!(msg.contains("role_guide with no args"), "{msg}");
+    assert!(!msg.contains("Guard kinds:"), "{msg}");
+    let sym = ask("coder", json!({"action": "shell:symlink"}), cwd)
+        .await
+        .unwrap_err();
+    let sym = format!("{sym:?}");
+    assert!(
+        sym.contains("Did you mean: ") && sym.contains("shell:"),
+        "{sym}"
+    );
+    let near = ask("coder", json!({"action": "shell:child_pus"}), cwd)
+        .await
+        .unwrap_err();
+    assert!(format!("{near:?}").contains("shell:child_push"), "{near:?}");
+    // Free text holding one single-kind keyword answers for that kind directly.
+    let direct = ask(
+        "coder",
+        json!({"action": "git -C other worktree write"}),
+        cwd,
+    )
+    .await
+    .unwrap();
+    assert!(direct.contains("shell:child_git_redirected"), "{direct}");
     // Raw git words answer for their guard kinds.
     for (raw, kinds) in [
         (

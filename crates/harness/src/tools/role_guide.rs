@@ -96,13 +96,66 @@ fn git_alias(raw: &str) -> Option<&'static [&'static str]> {
         .map(|(_, kinds)| *kinds)
 }
 
-/// [`FORMS`] plus every `GUARD_ROUTES` kind with what it refuses, built from the table.
-fn forms_with_kinds() -> String {
-    let kinds: Vec<String> = GUARD_ROUTES
+/// The single guard kind a free text maps to through [`GIT_ALIASES`] (whole-word match of the
+/// alias, e.g. `git -C other worktree write` -> `-C`); `None` unless exactly one alias hits and
+/// it has exactly one kind.
+fn free_text_kind(raw: &str) -> Option<&'static str> {
+    let text = format!(" {} ", raw.split_whitespace().collect::<Vec<_>>().join(" "));
+    let mut hits = GIT_ALIASES
         .iter()
-        .map(|r| format!("- {}: {}", r.kind, r.what))
+        .filter(|(alias, _)| text.contains(&format!(" {alias} ")));
+    match (hits.next(), hits.next()) {
+        (Some((_, [kind])), None) => Some(kind),
+        _ => None,
+    }
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut prev = std::mem::replace(&mut row[0], i + 1);
+        for (j, cb) in b.iter().enumerate() {
+            let cur = row[j + 1];
+            row[j + 1] = (prev + usize::from(ca != *cb)).min(row[j] + 1).min(cur + 1);
+            prev = cur;
+        }
+    }
+    row[b.len()]
+}
+
+/// Up to 3 guard kinds nearest to `raw`: substring matches on the words after `shell:` first,
+/// then the smallest edit distance.
+fn nearest_kinds(raw: &str) -> Vec<&'static str> {
+    let word = raw
+        .strip_prefix("shell:")
+        .unwrap_or(raw)
+        .trim()
+        .to_lowercase();
+    let tail = |k: &'static str| k.split_once(':').map_or(k, |(_, t)| t);
+    let words: Vec<&str> = word
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() > 2)
         .collect();
-    format!("{FORMS}\nGuard kinds:\n{}", kinds.join("\n"))
+    let mut kinds: Vec<(bool, usize, &'static str)> = GUARD_ROUTES
+        .iter()
+        .map(|r| {
+            let t = tail(r.kind);
+            let sub = !word.is_empty() && (t.contains(&word) || word.contains(t))
+                || words.iter().any(|w| t.contains(w));
+            (!sub, edit_distance(&word, t), r.kind)
+        })
+        .collect();
+    kinds.sort();
+    kinds.into_iter().take(3).map(|(_, _, k)| k).collect()
+}
+
+/// The unknown-action hint: nearest kinds plus a pointer to the full list (no catalog dump).
+fn did_you_mean(raw: &str) -> String {
+    format!(
+        "Did you mean: {}? Call role_guide with no args for the full list.",
+        nearest_kinds(raw).join(", ")
+    )
 }
 
 fn class_of_id(id: &str) -> Option<Class> {
@@ -224,10 +277,21 @@ impl RoleGuide {
         if known {
             return Ok(self.one(&Action::Tool(raw)));
         }
+        if let Some(kind) = free_text_kind(raw)
+            && let Some(r) = guidebook::route(kind)
+        {
+            return Ok(format!(
+                "`{raw}` maps to: {kind}\n{}",
+                self.one(&Action::Guard {
+                    id: r.id,
+                    kind: r.kind
+                })
+            ));
+        }
         Err(invalid(
             ROLE_GUIDE,
             &[("action".into(), format!("unknown action `{raw}`"))],
-            Some(&forms_with_kinds()),
+            Some(&did_you_mean(raw)),
         ))
     }
 }

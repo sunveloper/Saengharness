@@ -235,6 +235,26 @@ fn a_report_in_the_shapes_a_real_model_writes_parses_and_cites_its_ids() {
     assert_eq!(r.evidence, ["read src/x/mod.rs", "E12x"]);
 }
 
+/// B5: evidence written as an object, or a list mixing strings and objects, still cites ids; a
+/// malformed field names its position.
+#[test]
+fn evidence_objects_parse_to_ids_and_a_bad_field_names_its_position() {
+    let line = report_line(json!({
+        "acceptance": [{"id": "A1", "met": true,
+                        "evidence": {"id": "E2", "cmd": "cargo test", "exit": 0}},
+                       {"id": "A2", "met": true,
+                        "evidence": ["E3: ok", {"id": "E4", "exit": 0}, {"cmd": "x"}]}],
+        "evidence": [{"id": "E5"}, "E6"]}));
+    let r = brief::parse_report(&line).unwrap().expect("a report");
+    assert_eq!(r.acceptance[0].evidence, ["E2"]);
+    assert_eq!(r.acceptance[1].evidence[..2], ["E3", "E4"]);
+    assert!(r.acceptance[1].evidence[2].contains("cmd"));
+    assert_eq!(r.evidence, ["E5", "E6"]);
+    let bad = report_line(json!({"status": "done", "evidence": ["E1", 7]}));
+    let err = brief::parse_report(&bad).unwrap_err();
+    assert!(err.contains("line 1 column"), "{err}");
+}
+
 /// MM.6 (2026-11-28): real coder/reviewer reports wrote `defects` as plain strings; the line
 /// failed serde and was attested as missing. A string defect keeps its text, a leading `D<n>`
 /// becomes its id.

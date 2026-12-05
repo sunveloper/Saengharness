@@ -38,10 +38,10 @@ Review your execution from the start of this task until now. Report ONLY genuine
 - `friction`: Harness/environment behavior that demonstrably wasted significant time, retries, or tokens.
 
 Strict Filtering Criteria:
-1. Real & Experienced Only: Report ONLY issues that actually occurred during this run. Do NOT report hypothetical edge cases, minor nitpicks, or generic wishlists.
-2. Concrete Impact: Every item must state what happened and how it slowed down or blocked your work.
-3. Harness Only (Zero Codebase Leakage): Critique ONLY the agent harness, tools, and instructions. Never mention files, business logic, bugs, or test failures belonging to the target project/repository.
-4. Empty by Default: Smooth runs require zero feedback. Returning an empty list is preferred over weak or speculative items.
+- Real & Experienced Only: Report ONLY issues that actually occurred during this run. Do NOT report hypothetical edge cases, minor nitpicks, or generic wishlists.
+- Concrete Impact: Every item must state what happened and how it slowed down or blocked your work.
+- Harness Only (Zero Codebase Leakage): Critique ONLY the agent harness, tools, and instructions. Never mention files, business logic, bugs, or test failures belonging to the target project/repository.
+- Empty by Default: Smooth runs require zero feedback. Returning an empty list is preferred over weak or speculative items.
 
 Output ONLY a single XML block containing valid single-line JSON, with no text before or after it (max 5 items; omit `proposed_fix` if no clear fix exists):
 <llm_feedback>{"items":[{"kind":"tool|rule|friction","problem":"<1-3 concise sentences: exact tool/rule, what failed, and cost incurred (max 700 chars)>","proposed_fix":"<optional 1-2 concise sentences: concrete change to tool/rule/harness (max 450 chars)>"}]}</llm_feedback>
