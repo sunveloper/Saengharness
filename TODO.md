@@ -21,7 +21,7 @@ Scope: the `claude` CLI backend only, plus tool trimming for claude and agy. Anv
 
 ## Open work — grok CLI backend over ACP (owner 2026-12-05, design approved: docs/designs/grok-cli-backend.md)
 Scope: new backend `grok` (`grok agent stdio`). Anvil provider `grok` / `bot::grok_api` never touched (owner 2026-12-05).
-- [ ] GK1 fixtures `tests/fixtures/grok_acp/` + `Flavor::Grok` in `agy/acp.rs` (authenticate, `_meta.usage`, empty answer, `FS_NOT_FOUND`) + `grok/features.rs` (design steps 1-3) — verify: `cargo test -p bot --test all grok_acp agy_acp`.
+- [x] GK1 fixtures `tests/fixtures/grok_acp/` + `Flavor::Grok` in `agy/acp.rs` (authenticate, `_meta.usage`, empty answer, `FS_NOT_FOUND`) + `grok/features.rs` (design steps 1-3) — verify: `cargo test -p bot --test all grok_acp agy_acp`. Done 2026-12-05: `grok_acp` 16 passed (4 recorded replays, 8 scripted flavor cases, 4 `grok_feature_env`), `agy_` 155 passed unchanged. `costUsdTicks` = 1e-10 USD confirmed ([spikes](docs/spikes.md#grok-acp-2026-12-05)), [flavor](docs/agy.md#acp-client-agyacprs). Open: recordings are inline in `crates/bot/tests/grok_acp.rs`, not in `tests/fixtures/grok_acp/` (coder write guard refused that dir); move them if wanted.
 - [ ] GK2 `Program::Grok`, `backends/grok_turn.rs`, taxonomy/dispatch/retired/model_resolve/profile panel, `!grok login`/`logout`, docs `docs/grok-cli.md` (design steps 4-6) — verify: `cargo test -p bot --test all grok_ backends backend_taxonomy dispatch dashboard retired`.
 
 ## Open work — public repo and leftovers of the clean-up (2026-12-04)
