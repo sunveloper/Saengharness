@@ -545,6 +545,23 @@ pub fn before_call(
     } else {
         hit
     };
+    // Feedback #22: the orchestrator's `git rebase <trusted ref>` on its own non-main branch
+    // brings in reviewed content only (AGENTS.md prescribes it when check-push says behind).
+    let hit = hit.filter(|h| {
+        let exempt = role == Role::Orchestrator
+            && h.kind.is_none()
+            && turn.start.as_ref().is_some_and(|s| {
+                git::own_rebase_trusted(&dir, command, &s.tips)
+            });
+        if exempt {
+            log(
+                Level::Info,
+                "policy: own-branch rebase onto trusted ref allowed",
+                json!({"op": "shell_guard.own_rebase", "role": role.id(), "next": "layers 4-5 excuse brought-in paths"}),
+            );
+        }
+        !exempt
+    });
     if full && hit.is_none() && shell_write_hit(command, &r7).is_some() {
         let (cmd, _) = common::redact::scrub(&common::redact::global().redact(command));
         let branch = git(&["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default(); // silent-ok: log field only
@@ -1332,13 +1349,16 @@ fn judge_call(
     if denied.paths.is_empty() {
         return None;
     }
-    if !role.top_level() && excusable {
-        let command = input
-            .get("command")
-            .or_else(|| input.get("cmd"))
-            .and_then(Value::as_str)
-            .unwrap_or_default(); // silent-ok: no command = no named ref; state targets still count
-        let tips = turn.start.as_ref().map_or(&[][..], |s| &s.tips[..]);
+    let command = input
+        .get("command")
+        .or_else(|| input.get("cmd"))
+        .and_then(Value::as_str)
+        .unwrap_or_default(); // silent-ok: no command = no named ref; state targets still count
+    let tips = turn.start.as_ref().map_or(&[][..], |s| &s.tips[..]);
+    // Feedback #22: the orchestrator's own-branch rebase onto a trusted ref is excused like a child's.
+    let own_rebase =
+        role == Role::Orchestrator && excusable && git::own_rebase_trusted(&root, command, tips);
+    if (!role.top_level() && excusable) || own_rebase {
         let excused = brought_in_paths(
             role,
             &root,

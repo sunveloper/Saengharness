@@ -697,6 +697,12 @@ role can still write any file through `run_terminal_command` (documented ceiling
   the pre-call snapshot, so a refused merge ends with no `MERGE_HEAD` and no staged leftovers. INFO
   `op=shell_guard.merge_abort`; failure ERROR `policy: merge abort failed` (the path restore still
   runs and is verified). A merge already in progress before the call is left alone.
+- Orchestrator own-branch rebase (feedback #22): `git::own_rebase_trusted` = one plain `git [-c
+  user.name|email=..] rebase <ref>` (no other flag, no `; & | $ ` quotes`), HEAD on a non-main branch,
+  `<ref>` a commit that is an ancestor of a turn-start trusted tip (`origin/main`, other branches).
+  `before_call` then drops the R7 hit (INFO `op=shell_guard.own_rebase`) and `judge_call` excuses the
+  brought-in paths like a child's (`brought_in_paths`); authored content stays judged. A rebase
+  onto a child-minted commit, or while on main/master, stays refused (layer 3 / untrusted target).
 - Own ref (cpp item 28, W1): `Snap.own_ref` = `symbolic-ref -q HEAD`, else `rebase-merge/head-name` /
   `rebase-apply/head-name`; every `own` site (`after_call`, `adopt_outside`, `turn_end`,
   `trusted_tips`) reads it, so a child's `rebase --continue` on its own branch (detached HEAD
