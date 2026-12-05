@@ -33,9 +33,8 @@ fn store() -> (TempDir, SessionStore) {
 fn the_backend_is_agy_and_still_shows_as_gemini() {
     assert_eq!(AGY, "agy");
     assert_eq!(bot::agy::OLD_KEY, "gemini");
-    // `agy` retired 2026-12-02: no live label in the table, but a stored row still shows it.
     assert_eq!(label("agy"), "Gemini");
-    assert_eq!(bot::dispatch::BACKENDS, ["anvil", "claude"]);
+    assert_eq!(bot::dispatch::BACKENDS, ["anvil", "claude", "agy"]);
 }
 
 #[test]
@@ -43,8 +42,8 @@ fn the_old_shorthand_and_its_typos_switch_to_agy() {
     use bot::dispatch::match_shorthand;
     assert_eq!(match_shorthand("gemini"), Some("agy"));
     assert_eq!(match_shorthand("gmeini"), Some("agy"));
-    // Gemini retired 2026-12-02: `!agy` is no longer a shorthand (the old `gemini` key still is).
-    assert_eq!(match_shorthand("agy"), None);
+    // Back as an ACP backend (2026-12-05): `!agy` is a shorthand again.
+    assert_eq!(match_shorthand("agy"), Some("agy"));
     assert_eq!(
         match_shorthand("harness"),
         Some("anvil"),
@@ -53,11 +52,9 @@ fn the_old_shorthand_and_its_typos_switch_to_agy() {
 }
 #[test]
 fn an_old_gemini_key_or_label_reads_as_agy() {
-    // `agy` holds no list entry any more, but a stored key still renders its label.
     assert_eq!(label("agy"), "Gemini");
     assert_eq!(backend_from_label("gemini"), Some("agy"));
     assert_eq!(backend_from_label(" Gemini "), Some("agy"));
-    // `agy` is no list entry any more, but a stored key still resolves (2026-12-02).
     assert_eq!(backend_from_label("AGY"), Some("agy"));
     assert_eq!(bot::harness::canonical_key("gemini"), "agy");
     assert_eq!(bot::harness::canonical_key("geminix"), "geminix");

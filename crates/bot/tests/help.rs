@@ -36,16 +36,14 @@ fn help_advertises_no_retired_command() {
     }
 }
 
-/// 2026-12-02: Gemini (`agy`) is retired, so the help names no agy/Gemini action in either
-/// language (no `!agy`, no `AGY_MODEL`, no `!model` on agy).
+/// 2026-12-05: Gemini (`agy`) is back over ACP: both languages name `!agy` and its sign-in.
 #[test]
-fn help_offers_no_gemini_action() {
+fn help_offers_gemini_and_its_sign_in() {
     for lang in [bot::i18n::Lang::Th, bot::i18n::Lang::En] {
         let _scoped = bot::i18n::scoped(lang);
         let text = help_text(true);
-        let lower = text.to_lowercase();
-        for word in ["agy", "gemini"] {
-            assert!(!lower.contains(word), "{lang:?}: {word} in {text}");
+        for word in ["`!agy`", "`!agy login`", "`!agy login <code>`"] {
+            assert!(text.contains(word), "{lang:?}: {word} missing in {text}");
         }
     }
 }

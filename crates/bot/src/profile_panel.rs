@@ -335,8 +335,9 @@ pub fn remove(path: &Path, target: &Target) -> Result<(), String> {
     save(path, &changes)
 }
 
-/// The provider a renderer may show: a retired one (`agy`, Gemini, 2026-12-02) stays hidden even
-/// when an older `config.toml` still holds it. One rule for every renderer (this card and
+/// The provider a renderer may show: the retired Anvil provider `agy` (Gemini over the bot's own
+/// `/agy/v1` proxy, gone 2026-12-02; Gemini runs only as its own ACP backend now) stays hidden
+/// even when an older `config.toml` still holds it. One rule for every renderer (this card and
 /// `dashboard::provider_options`).
 pub fn provider_shown(name: &str) -> bool {
     name != "agy"

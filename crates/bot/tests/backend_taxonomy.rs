@@ -18,15 +18,14 @@ fn select_label_recommends_anvil_only() {
         assert_eq!(option_label(key), *label);
     }
     assert_eq!(option_label("nope"), "nope");
-    assert_eq!(keys_line(), "anvil (Recommend) / claude");
+    assert_eq!(keys_line(), "anvil (Recommend) / claude / agy");
 }
 
 #[test]
-fn neither_backend_list_offers_gemini() {
-    // Retired 2026-12-02: `agy` is gone from both lists, and the shorthands still resolve the
-    // old keys so an old stored value answers its retirement note instead of falling through.
-    assert!(!bot::dispatch::BACKENDS.contains(&"agy"));
-    assert!(!BACKENDS.iter().any(|(key, _)| *key == "agy"));
+fn both_backend_lists_offer_gemini() {
+    // Back since 2026-12-05 as an ACP backend: in both lists, and the old shorthands resolve.
+    assert!(bot::dispatch::BACKENDS.contains(&"agy"));
+    assert!(BACKENDS.contains(&("agy", "Gemini")));
     assert_eq!(bot::dispatch::match_shorthand("gemini"), Some("agy"));
     assert_eq!(bot::dispatch::match_shorthand("gmeini"), Some("agy"));
     assert_eq!(
@@ -37,10 +36,12 @@ fn neither_backend_list_offers_gemini() {
 
 #[test]
 fn backends_and_providers_follow_the_owner_order() {
-    assert_eq!(BACKENDS, [("anvil", "Anvil"), ("claude", "Claude")]);
+    assert_eq!(
+        BACKENDS,
+        [("anvil", "Anvil"), ("claude", "Claude"), ("agy", "Gemini")]
+    );
     assert_eq!(bot::dispatch::BACKENDS, BACKENDS.map(|(key, _)| key));
-    // Gemini (`agy`) was retired 2026-12-02: neither list offers it, and no provider names it.
-    assert!(!BACKENDS.iter().any(|(key, _)| *key == "agy"));
+    // The Anvil provider `agy` (the `/agy/v1` proxy) stays retired: no provider names it.
     assert!(!ANVIL_PROVIDERS.iter().any(|p| p.key == "agy"));
     let providers: Vec<_> = ANVIL_PROVIDERS.iter().map(|p| (p.key, p.display)).collect();
     assert_eq!(
@@ -127,7 +128,6 @@ fn backends_and_providers_follow_the_owner_order() {
 
 #[test]
 fn labels_name_known_ids_and_pass_unknown_ones_through() {
-    // A retired backend keeps its label but is in no list (2026-12-02).
     assert_eq!(backend_label("agy"), "Gemini");
     assert_eq!(backend_label("nope"), "nope");
     assert_eq!(provider_label("zai"), "Z.ai");

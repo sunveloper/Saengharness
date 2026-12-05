@@ -621,6 +621,11 @@ pub fn build(env: Env) -> Result<Wiring, super::BootError> {
                     .with_skills(skills_for_learning.clone());
                 teacher = Some(t);
             }
+            if !crate::agy::login::install(Arc::new(
+                backends.agy_login(crate::agy::login::Waits::default()),
+            )) {
+                tracing::warn!("agy: login already installed, kept the first");
+            }
             let backends = Arc::new(backends);
             if let Some(teacher) = teacher {
                 let weak: Weak<dyn crate::jobs::RunBackend> = Arc::downgrade(&backends) as _;

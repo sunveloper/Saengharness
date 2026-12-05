@@ -891,8 +891,8 @@ async fn claude_embed_and_selects_agree_on_the_plan_resolved_model() {
 
 #[tokio::test(start_paused = true)]
 async fn agy_embed_and_selects_agree_on_the_env_default() {
-    // Gemini (`agy`) retired 2026-12-02: a thread still stored on it keeps its model/effort
-    // selects, but the backend select no longer offers `agy`, so nothing is the default there.
+    // Gemini (`agy`, back over ACP 2026-12-05): the backend select offers and defaults to it,
+    // and the model/effort selects show the same pick as the status line.
     let (rig, env) = rig_on("agy", models_fake::env("gemini-3.8-flash"));
     assert_eq!(env.agy.model(), None, "nothing stored");
     rig.dashboard.update().await;
@@ -904,12 +904,9 @@ async fn agy_embed_and_selects_agree_on_the_env_default() {
     );
     assert_eq!(
         select_defaults(&state.sent[1].1.components),
-        ["gemini-3.8-flash", "medium"]
+        ["agy", "gemini-3.8-flash", "medium"]
     );
-    assert!(
-        !options_of(&state.sent[1].1.components, "backend").contains(&"agy".to_owned()),
-        "the backend select never offers the retired Gemini"
-    );
+    assert!(options_of(&state.sent[1].1.components, "backend").contains(&"agy".to_owned()));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1350,7 +1347,11 @@ async fn selects_embed_and_summary_render_the_taxonomy_names_in_its_order() {
     };
     assert_eq!(
         pairs("backend"),
-        own(&[("anvil", "Anvil (Recommend)"), ("claude", "Claude")])
+        own(&[
+            ("anvil", "Anvil (Recommend)"),
+            ("claude", "Claude"),
+            ("agy", "Gemini")
+        ])
     );
     assert_eq!(
         pairs("provider"),

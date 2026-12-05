@@ -1,44 +1,36 @@
-//! One gemini (agy) turn.
+//! One Gemini (agy) turn over ACP: one `agy acp` process per turn (design
+//! `docs/designs/agy-acp-backend.md`, doc `docs/agy.md#wiring-backendsagy_turnrs`).
 
 use std::fs;
+use std::time::Duration;
 
-use crate::agy::profile::Profile;
-use crate::agy::run::{Attempt, DISPLAY_NAME, StallHooks, Turn, run_turn, tool_dirs_from_env};
-use crate::agy::watch::default_brain_dir;
-use crate::agy::{AgySettings, extra_env, full_prompt, read_conversation_id, stdin_line};
+use crate::agy::acp::{
+    self, AcpClient, AcpError, Launch, TurnOutcome, Watchdog, auth_required_maybe_network,
+};
+use crate::agy::login::{network_text, sign_in_text};
+use crate::agy::run::{DISPLAY_NAME, install_hint, tool_dirs_from_env};
+use crate::agy::{AgySettings, extra_env, full_prompt};
 use crate::claude::run::log_preview;
-use crate::model_resolve::AGY;
-use crate::runner::{RunLimits, cli_env};
+use crate::kill_job::is_error_result;
+use crate::model_resolve::{AGY, Pick};
+use crate::runner::{RunError, cli_env};
 use crate::t;
 
 use super::{Backends, is_ping, ping_dir};
 
-/// The error text a Gemini (`agy`) turn returns instead of running (2026-12-02).
-pub const DISABLED: &str = "Gemini (agy) is disabled";
+/// Limit on `initialize` + session open + the model pick (the prompt has its own,
+/// `AGY_TIMEOUT_MS`): past it the agent is tree-killed.
+pub const HANDSHAKE_LIMIT: Duration = Duration::from_secs(120);
+/// Wait for `agy acp` to exit by itself once its stdin closed, before the tree kill.
+const EXIT_GRACE: Duration = Duration::from_secs(3);
 
 impl Backends {
-    /// Retired (2026-12-02): Gemini (`agy`) is disabled, so a turn refuses before any spawn. The
-    /// code stays compiled so an old stored backend key still resolves and answers this text
-    /// instead of a turn.
-    pub(super) fn run_agy(&self, _prompt: &str, channel_id: u64, job_id: &str) -> String {
-        tracing::error!(
-            op = "agy.turn",
-            channel = channel_id,
-            job = job_id,
-            outcome = "refused",
-            reason = "Gemini (agy) is disabled",
-            next = "switch the thread backend",
-            "agy: turn refused"
-        );
-        DISABLED.to_owned()
+    pub(super) fn run_agy(&self, prompt: &str, channel_id: u64, job_id: &str) -> String {
+        self.run_agy_turn(prompt, channel_id, job_id)
     }
 
-    /// Session dir, model flags, stdin line, up to two attempts under the stall watch +
-    /// watchdog, follow-up strip. A ping runs in a throwaway dir: no conversation resumed or
-    /// saved on the thread.
-    ///
-    /// Retired (2026-12-02): production reaches only [`Self::run_agy`], which refuses; the body
-    /// stays compiled and `pub` so its own tests keep covering the retained code.
+    /// Session dir, the thread's saved ACP session, the model pick, one `agy acp` process,
+    /// follow-up strip. A ping runs in a throwaway dir: no session read or saved on the thread.
     pub fn run_agy_turn(&self, prompt: &str, channel_id: u64, job_id: &str) -> String {
         let d = &self.d;
         let ping = is_ping(prompt);
@@ -61,15 +53,15 @@ impl Backends {
                 }
             }
         };
-        let conversation_id = read_conversation_id(&dir);
-        let fresh = conversation_id.is_none() && !ping;
+        let saved = if ping { None } else { acp::read_session(&dir) };
+        let fresh = saved.is_none() && !ping;
         if fresh {
             let synced = d.rules.sync_global_rules(AGY, None);
             tracing::info!(
                 channel = channel_id,
                 job = job_id,
                 synced,
-                reason = "new conversation",
+                reason = "new session",
                 "agy: global rules sync"
             );
         }
@@ -81,22 +73,16 @@ impl Backends {
             effort = pick.effort.as_deref().unwrap_or(""),
             source = pick.source,
             ping,
-            session = conversation_id.as_deref().unwrap_or(""),
-            resume = conversation_id.is_some(),
+            session = saved.as_deref().unwrap_or(""),
+            resume = saved.is_some(),
             reason = if ping {
                 "ping: throwaway dir"
-            } else if conversation_id.is_some() {
-                "stored conversation id"
+            } else if saved.is_some() {
+                "stored acp session"
             } else {
-                "no stored conversation id"
+                "no stored acp session"
             },
             "agy: turn start"
-        );
-        // ponytail: no dashboard agy profile store wired; the thread pick alone decides.
-        let (flags, badge) = Profile::from_json("{}").cli_flags(
-            pick.model.as_deref().unwrap_or(""),
-            "",
-            pick.effort.as_deref().unwrap_or(""),
         );
         let agy = AgySettings::from_settings(&d.settings);
         let show = self.show_tool_consoles();
@@ -106,67 +92,199 @@ impl Backends {
         } else {
             self.lounge_context()
         };
-        let turn = Turn {
-            session_dir: dir.clone(),
+        let text = if fresh {
+            // A new session starts with the memory prefix (context + session block).
+            self.session_prefix(&full_prompt(&lounge, prompt), channel_id)
+        } else {
+            full_prompt(&lounge, prompt)
+        };
+        let launch = Launch {
             inputs: self.inputs(),
-            cli_path: agy.command.clone().unwrap_or_else(|| "agy".into()),
-            timeout_ms: agy.timeout_ms,
-            flags,
-            // silent-ok: Option badge: none means an empty badge
-            badge: badge.unwrap_or_default(),
-            stdin: stdin_line(&if fresh {
-                // A fresh conversation starts with the memory prefix (context + session block).
-                self.session_prefix(&full_prompt(&lounge, prompt), channel_id)
-            } else {
-                full_prompt(&lounge, prompt)
-            }),
-            conversation_id,
+            args: acp::ARGS.iter().map(|a| (*a).to_owned()).collect(),
+            cwd: dir.clone(),
             env: cli_env(
                 std::env::vars(),
                 &extra_env(&d.lounge_url),
                 &tool_dirs_from_env(),
                 show,
             ),
-            job_id: (!job_id.is_empty()).then(|| job_id.to_string()),
             show_tool_consoles: show,
-            limits: RunLimits::default(),
+            job_id: (!job_id.is_empty()).then(|| job_id.to_string()),
         };
-        let brain = default_brain_dir(&d.home);
-        let reply = run_turn(&turn, &mut |_badge| {}, &mut |spec| {
-            let mut stall = StallHooks::new(&brain);
-            let output = self.spawn_watched(spec, DISPLAY_NAME, job_id, Some(&mut stall))?;
-            Ok(Attempt {
-                output,
-                verdict: stall.verdict,
-            })
-        });
+        let started = std::time::Instant::now();
+        let reply = self.acp_turn(
+            &launch,
+            saved.as_deref(),
+            &pick,
+            &text,
+            Duration::from_millis(u64::try_from(agy.timeout_ms).unwrap_or(1000)),
+            !ping,
+            agy.command.as_deref().unwrap_or("agy"),
+        );
         if ping && let Err(error) = fs::remove_dir_all(&dir) {
             tracing::warn!(channel = channel_id, path = %dir.display(), %error, "agy: ping dir not removed");
         }
         let text = match reply {
-            Ok(r) => {
+            Ok(outcome) => {
                 tracing::info!(
                     channel = channel_id,
                     job = job_id,
-                    outcome = "ok",
-                    len = r.text.chars().count(),
+                    ms = started.elapsed().as_millis() as u64,
+                    outcome = if outcome.failure.is_some() { "cli failure" } else { "ok" },
+                    stop = %outcome.stop_reason,
+                    len = outcome.text.chars().count(),
                     "agy: turn done"
                 );
-                if let Some(usage) = &r.usage {
-                    self.stash_usage(
-                        channel_id,
-                        job_id,
-                        crate::turn_usage::TurnUsage::from_agy(usage),
-                    );
-                }
-                r.text
+                self.stash_usage(channel_id, job_id, outcome.usage.clone());
+                reply_text(&outcome)
             }
-            Err(e) => {
-                let text = e.to_string();
-                tracing::warn!(channel = channel_id, job = job_id, outcome = "error", error = %log_preview(&text), "agy: turn failed");
+            Err(text) => {
+                tracing::warn!(channel = channel_id, job = job_id, ms = started.elapsed().as_millis() as u64, outcome = "error", error = %log_preview(&text), "agy: turn failed");
                 text
             }
         };
         self.strip_followups(channel_id, text)
+    }
+
+    /// Spawn `agy acp`, handshake, open or reopen the session (saved when `keep`), send the pick,
+    /// one prompt; the process ends with the turn. `Err` = the owner-visible failure text.
+    #[allow(clippy::too_many_arguments)]
+    fn acp_turn(
+        &self,
+        launch: &Launch,
+        saved: Option<&str>,
+        pick: &Pick,
+        text: &str,
+        timeout: Duration,
+        keep: bool,
+        cli_path: &str,
+    ) -> Result<TurnOutcome, String> {
+        let job = launch.job_id.as_deref().unwrap_or("-");
+        let mut conn = match (self.acp_spawn)(launch, &self.d.procs) {
+            Ok(conn) => conn,
+            Err(e) => {
+                tracing::error!(job, cwd = %launch.cwd.display(), error = %e, kind = ?e.kind(), "agy: acp spawn failed");
+                return Err(if e.kind() == std::io::ErrorKind::NotFound {
+                    RunError::NotFound {
+                        display: DISPLAY_NAME.into(),
+                        path: cli_path.into(),
+                        hint: Some(install_hint().into()),
+                    }
+                    .to_string()
+                } else {
+                    RunError::Other(e.to_string()).to_string()
+                });
+            }
+        };
+        let reader = std::mem::replace(&mut conn.reader, Box::new(std::io::empty()));
+        let writer = std::mem::replace(&mut conn.writer, Box::new(std::io::sink()));
+        let mut client = AcpClient::new(reader, writer);
+        let cwd = launch.cwd.to_string_lossy().into_owned();
+        let result = (|| {
+            let guard = Watchdog::arm(conn.pid, HANDSHAKE_LIMIT);
+            client.initialize()?;
+            let session = client.open_session(&cwd, saved)?;
+            if keep && !session.reopened {
+                match acp::save_session(&launch.cwd, &session.id) {
+                    Ok(()) => tracing::info!(job, session = %session.id, "agy: acp session saved"),
+                    Err(e) => tracing::error!(
+                        job,
+                        session = %session.id,
+                        path = %launch.cwd.join(acp::SESSION_FILE).display(),
+                        error = %e,
+                        next = "next turn opens a new session (context lost)",
+                        "agy: acp session save failed"
+                    ),
+                }
+            }
+            if let Some(b) = self.d.models.backend(AGY) {
+                let offered: Vec<(String, String)> = session
+                    .models
+                    .iter()
+                    .map(|m| (m.id.clone(), m.name.clone()))
+                    .collect();
+                b.store.discovered(&offered);
+            }
+            match client.apply_pick(&session, pick.model.as_deref(), pick.effort.as_deref()) {
+                Err(e @ AcpError::AuthRequired { .. }) => return Err(e),
+                Err(e) => {
+                    tracing::warn!(job, session = %session.id, error = %e, next = "CLI default model", "agy: acp pick failed")
+                }
+                Ok(()) => {}
+            }
+            drop(guard);
+            client.prompt(&session.id, text, timeout, &mut |_| {})
+        })();
+        // Closing stdin ends `agy acp`; the tree kill follows the short grace either way.
+        drop(client);
+        let code = (conn.wait)(EXIT_GRACE);
+        (conn.kill)();
+        if let Some(pid) = conn.pid {
+            if let Some(id) = &launch.job_id {
+                self.d.procs.children.clear_job(id);
+            }
+            self.d.procs.children.discard(pid);
+        }
+        let stderr = conn.stderr_text();
+        tracing::info!(job, code = ?code, stderr_len = stderr.len(), "agy: acp process done");
+        result.map_err(|e| failure_text(&e, &stderr, job))
+    }
+}
+
+/// The reply of a finished prompt: the answer, or the CLI's own notice marked as an error.
+fn reply_text(outcome: &TurnOutcome) -> String {
+    let text = outcome.text.trim();
+    if text.is_empty() {
+        return t!(
+            th: format!("⚠️ Gemini (agy) ไม่ได้ตอบอะไร (stop: {})", outcome.stop_reason),
+            en: format!("⚠️ Gemini (agy) returned no reply (stop: {})", outcome.stop_reason)
+        );
+    }
+    if outcome.failure.is_some() && !is_error_result(text) {
+        return format!("⚠️ {text}");
+    }
+    outcome.text.clone()
+}
+
+/// The owner-visible text of a failed ACP turn; `authRequired` names the sign-in, or the network
+/// when the CLI's log says the token may still be valid.
+fn failure_text(e: &AcpError, stderr: &str, job: &str) -> String {
+    match e {
+        AcpError::AuthRequired { .. } if auth_required_maybe_network(stderr) => {
+            tracing::warn!(
+                job,
+                reason = "auth required, CLI log says network",
+                "agy: turn needs network"
+            );
+            network_text()
+        }
+        AcpError::AuthRequired { .. } => {
+            tracing::warn!(
+                job,
+                reason = "auth required",
+                next = "!agy login",
+                "agy: turn needs sign-in"
+            );
+            format!(
+                "{}\n{}",
+                t!(th: "❌ Gemini (agy) ต้อง sign in ก่อน", en: "❌ Gemini (agy) needs a sign-in"),
+                sign_in_text()
+            )
+        }
+        AcpError::Timeout { ms, .. } => t!(
+            th: format!("⏱️ Gemini (agy) ไม่ตอบภายใน {} วินาที (`AGY_TIMEOUT_MS`) — ส่ง cancel แล้วปิด process", ms / 1000),
+            en: format!("⏱️ Gemini (agy) did not answer within {} s (`AGY_TIMEOUT_MS`) — cancel sent, process ended", ms / 1000)
+        ),
+        AcpError::Closed | AcpError::Io(_) => {
+            let tail = common::text::clip_tail(stderr.trim(), 500);
+            t!(
+                th: format!("❌ Gemini (agy) ปิดไปก่อนตอบ{}", if tail.is_empty() { String::new() } else { format!(":\n{tail}") }),
+                en: format!("❌ Gemini (agy) ended before answering{}", if tail.is_empty() { String::new() } else { format!(":\n{tail}") })
+            )
+        }
+        other => t!(
+            th: format!("❌ Gemini (agy) error: {other}"),
+            en: format!("❌ Gemini (agy) error: {other}")
+        ),
     }
 }

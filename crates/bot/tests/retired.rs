@@ -4,17 +4,15 @@
 use bot::dispatch::BACKENDS;
 use bot::retired::{KEYS, reply, research};
 
-const LEFT: &str = "anvil (Recommend) / claude";
+const LEFT: &str = "anvil (Recommend) / claude / agy";
 
-/// Only the two live backends are offered.
+/// Only the three live backends are offered (Gemini back over ACP since 2026-12-05).
 #[test]
-fn only_the_two_live_backends_remain() {
-    assert_eq!(BACKENDS, ["anvil", "claude"]);
+fn only_the_three_live_backends_remain() {
+    assert_eq!(BACKENDS, ["anvil", "claude", "agy"]);
     for key in KEYS {
         assert!(!BACKENDS.contains(&key), "{key}");
     }
-    // Gemini (`agy`) retired 2026-12-02: not live, not in the retired-key table either.
-    assert!(!BACKENDS.contains(&"agy"));
     assert!(!KEYS.contains(&"agy"));
 }
 

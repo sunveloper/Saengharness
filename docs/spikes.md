@@ -1046,3 +1046,11 @@ write missing, as it once was for `Claude (Subscription)`?
   exists before M1-M6, and a proxy run of the current `agent` tool would measure a different
   prompt. Moved to the M7 smoke (the 14-step scenario on cheap real profiles logs
   `SAENGHARNESS_USAGE` per child); unblocks when M7 lands.
+
+## agy ACP (2026-12-04)
+Design: [agy-acp-backend](designs/agy-acp-backend.md) step 1. Throwaway Python driver (stdin/stdout pipes to `agy acp`, one JSON line per message).
+- CLI: `agy --version` = `1.5.24`; `agentInfo` = `{name: "Antigravity ACP Server", version: "1.5.24"}`.
+- `initialize` advertises both: `agentCapabilities.loadSession: true` (also a snake-case duplicate `load_session`) and `sessionCapabilities: {resume, close, load, list, additionalDirectories, fork}` (duplicated as `session_capabilities`); `auth: {logout: {}}`; `_meta.antigravity: {tier, systemPrompt: {append}}`; `promptCapabilities: {image: true, audio: false, embeddedContext: true}`. `authMethods` ids: `oauth-personal`, `oauth-business`, `gemini-api-key`, `agent-platform`.
+- `session/new {cwd, mcpServers: []}` answered `{"code":-32000,"message":"Authentication required"}`: the CLI on this machine was not signed in. `agy -p "..."` confirmed it: `Waiting for authentication (timeout 60s)...` then `error: authentication failed or timed out`. So no `session/prompt`, no `session/load|resume`, no model list and no update kinds were recorded.
+- Recorded: `tests/fixtures/agy_acp/init_auth_required.jsonl` (no personal data in it; the `cwd` was replaced by `C:\work\session`).
+- Unconfirmed, taken from the ACP spec and openbot's Antigravity flavor: model list shape (`configOptions` model select vs `models.availableModels`), the model-set method (`session/set_config_option` vs `session/set_model`), update kinds (`agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`, `usage_update`, `config_option_update`), `session/prompt` `usage` field names. `agy/acp.rs` reads both model shapes. Redo the spike signed in (`agy acp --login`, owner) before W2 step 4 (models).

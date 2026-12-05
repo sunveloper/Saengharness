@@ -72,6 +72,12 @@ pub trait ModelStore: Send + Sync {
     fn effort(&self, model: &str) -> Option<String>;
     /// Write the pick (`None` model clears); `Err` = a value the table rejects.
     fn set(&self, model: Option<&str>, effort: Option<&str>) -> Result<(), String>;
+    /// The backend's CLI offered these models (`(id, name)`, its order): a store that follows
+    /// the CLI makes them its [`Self::table`]. Default: ignored.
+    fn discovered(&self, offered: &[(String, String)]) {
+        // silent-ok: a fixed-table store has nothing to learn
+        let _ = offered;
+    }
 }
 
 /// One non-claude backend with a model store (agy): model + effort on a ladder, never pinned.
