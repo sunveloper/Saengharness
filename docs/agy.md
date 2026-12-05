@@ -82,7 +82,7 @@ Retired 2026-12-02, back 2026-12-05 as an ACP backend: a turn spawns the unmodif
 ## ACP client (`agy/acp.rs`)
 Design: [agy-acp-backend](designs/agy-acp-backend.md). Wired by `backends/agy_turn.rs` (below).
 - `apply_pick(session, model, effort)`: model = `session/set_config_option {sessionId, configId, value}` when the session has a model select, else `session/set_model {sessionId, modelId}`; skipped when it is `current_model` or not in a non-empty `models` list (WARN `agy: acp model not offered`). Effort only through the `configOptions` entry with `category: "thought_level"` (`AcpSession.efforts` / `effort_config_id`) when it lists the value; else nothing is sent.
-- Spawn: `real_spawn()` = `Program::Agy` + `ARGS` (`["acp"]`), piped stdio, `env_clear` + `Launch.env`, `ConsoleMode::Inherit`, a kill-on-close `JobObject`; pid on `JobProcs.children` (+ `set_job` so `!kill` reaches it). stderr drained into `Conn.stderr`. `Conn.wait(limit)` polls the exit, `Conn.kill()` = job kill + tree kill + reap (idempotent). The caller unregisters the pid. Tests inject a `Spawn` (`Backends::with_acp_spawn`).
+- Spawn: `real_spawn()` = `spawn_program(Program::Agy)` (the claude SDK transport calls `spawn_program(Program::Claude)`; log prefix `agy: acp` vs `claude: sdk` follows the program) + `ARGS` (`["acp"]`), piped stdio, `env_clear` + `Launch.env`, `ConsoleMode::Inherit`, a kill-on-close `JobObject`; pid on `JobProcs.children` (+ `set_job` so `!kill` reaches it). stderr drained into `Conn.stderr`. `Conn.wait(limit)` polls the exit, `Conn.kill()` = job kill + tree kill + reap (idempotent). The caller unregisters the pid. Tests inject a `Spawn` (`Backends::with_acp_spawn`).
 - `Watchdog::arm(pid, limit)`: tree-kills the agent when the guard is not dropped by then (`HANDSHAKE_LIMIT` 120 s over `initialize` + open + pick; requests before the prompt have no own limit).
 - `read_session(dir)` / `save_session(dir, id)`: `SESSION_FILE`, BOM-tolerant, blank = none.
 - `AcpClient<W: Write>::new(reader: impl BufRead + Send + 'static, writer)`: JSON-RPC 2.0, one JSON object per line. The reader runs on its own thread (`agy-acp-reader`) feeding an mpsc channel, so `prompt` can time out. Non-JSON lines are skipped (debug log).
@@ -109,6 +109,11 @@ Design: [agy-acp-backend](designs/agy-acp-backend.md). Wired by `backends/agy_tu
 - Thread pin: `agy_model.txt` / `agy_effort.txt` via `Models` ([claude](claude.md) `model_resolve`); old `gemini_model.txt` / `gemini_effort.txt` read only.
 - Not here: live progress from ACP `tool_call` updates (`on_progress` is a no-op).
 
+## Tool trimming
+Design CS.4 ([claude-sdk-protocol](designs/claude-sdk-protocol.md#design-tool-trimming-all-backends)): the CLI's own ACP field only.
+- `AGY_DISABLED_TOOLS` (list, default `["schedule", "run_workflow"]` = OpenBot `acp-flavor-antigravity.ts` `sessionMeta`): `agy_turn.rs` sets `AcpClient::disabled_tools`; `open_session` adds `_meta: {antigravity: {disabledTools: [...]}}` to `session/new` and to the `session/resume`/`session/load` reopen (as OpenBot). Empty list = no `_meta`.
+- Log: INFO `agy: acp tools disabled` (`tools`, comma-joined) per session open that carries it.
+
 ## Models (`agy/profile.rs` `DbStore`)
 - `DbStore::models()` / `ModelStore::table()` = the list the CLI last offered (`discovered`, cached per process in the store, CLI order), else `profile::MODELS`. An empty offer keeps the cache. One resolver: the dashboard selects, `!model`, the badge (`jobs::model_label` -> `profile::spec`) and the summary read it.
 - `discovered_specs(offered)`: a `MODELS` id keeps its own row (label, ladder, emoji); any other id is registered (append-only, leaked once) for `spec()` under the CLI's name, emoji `♊`, no effort ladder.
@@ -133,6 +138,7 @@ Prefix `agy: ` (`saengharness diag log --grep "agy: "`). Fields per [logging](lo
 - WARN `agy: stall watch tripped` (`StallHooks::on_poll`): `verdict` `deliver`|`retry`, `ms` since spawn, `preview` (reply or error detail). The run is killed next.
 - WARN `agy: reply taken from transcript` (verdict deliver), `agy: retry one effort lower` (`attempt`, new `effort`), `agy: turn gave up after stall` (`preview` of the `⚠️ Gemini error` text).
 - INFO `agy: run done`: `job`, `ms` (whole turn), `outcome` `ok`|`delivered`|`error`, `len`, `attempts`.
+- INFO `agy: acp tools disabled` (`AcpClient::with_meta`): `tools` sent as `_meta.antigravity.disabledTools` ([tool trimming](#tool-trimming)).
 - INFO `agy: command resolved` (`resolve_agy_command`): `reason` `config`|`candidate`, `path`. WARN `agy: command falls back to path`: no candidate file, spawn searches PATH.
 - INFO `agy: profile read`: `outcome` `stored` (`model`) | `default` (`reason=no row`). WARN `agy: profile read failed`: SQLite error, default used. WARN `agy: profile body invalid`: stored body not a JSON object, default used.
 - INFO `agy: profile set` (`DbStore::set`, `model`, `effort` requested); WARN `agy: profile set rejected` (`error` unknown model / bad effort); INFO `agy: profile written` (`model`, `effort`); WARN `agy: profile write failed`.

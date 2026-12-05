@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use common::process::Program;
 
+use crate::agy::acp::Launch;
 use crate::claude::run::{ClaudeSettings, CliOutput, TurnEnv, git_diff_stat, run_turn};
 use crate::ctx::{CtxSettings, ctx_env};
 use crate::hooks::{self, Hooks, MemoryMcp, Subagent};
@@ -41,6 +42,7 @@ impl Backends {
                 "claude: ping"
             );
         }
+        let settings = ClaudeSettings::from_settings(&self.d.settings);
         let mut env = ClaudeEnv {
             b: self,
             channel_id,
@@ -48,8 +50,8 @@ impl Backends {
             ping: ping.clone(),
             cwd: PathBuf::new(),
             account: String::new(),
+            sdk: settings.sdk,
         };
-        let settings = ClaudeSettings::from_settings(&self.d.settings);
         let out = run_turn(
             &self.d.models,
             &settings,
@@ -106,6 +108,8 @@ struct ClaudeEnv<'a> {
     cwd: PathBuf,
     /// The account dir of this turn (`use_account`).
     account: String,
+    /// `CLAUDE_TRANSPORT = "sdk"`: each run is an SDK-mode process (`claude_sdk.rs`).
+    sdk: bool,
 }
 
 impl ClaudeEnv<'_> {
@@ -325,12 +329,31 @@ impl TurnEnv for ClaudeEnv<'_> {
         extra.extend(read_gate::hook_env(memory_api::endpoint()));
         // Hook and MCP children log to the bot's file (`log::init_tool`).
         extra.extend(common::log::child_env());
+        let env = cli_env(std::env::vars(), &extra, "", show);
+        if self.sdk {
+            let launch = Launch {
+                inputs: self.b.inputs(),
+                args,
+                cwd: self.cwd.clone(),
+                env,
+                show_tool_consoles: show,
+                job_id: (!self.job_id.is_empty()).then(|| self.job_id.to_string()),
+            };
+            return self
+                .b
+                .run_claude_sdk(&launch, &stdin, tag)
+                .map(|out| CliOutput {
+                    stdout: out.stdout,
+                    stderr: out.stderr,
+                })
+                .map_err(|e| e.to_string());
+        }
         let spec = RunSpec {
             program: Program::Claude,
             inputs: self.b.inputs(),
             args,
             cwd: self.cwd.clone(),
-            env: cli_env(std::env::vars(), &extra, "", show),
+            env,
             stdin: Some(stdin),
             job_id: (!self.job_id.is_empty()).then(|| self.job_id.to_string()),
             // Main run: `""`, so stdout is `job_io_paths`' file the ⏳ card reads.

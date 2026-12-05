@@ -1,4 +1,7 @@
 AGY_COMMAND = ""
+# agy tools the bot drops (docs/agy.md#tool-trimming): sent as ACP `session/new`
+# `_meta.antigravity.disabledTools`. [] = trim nothing.
+AGY_DISABLED_TOOLS = ["schedule", "run_workflow"]
 AGY_MODEL = ""
 AGY_SUBAGENT_TIMEOUT_S = 180
 AGY_TIMEOUT_MS = 3600000
@@ -35,6 +38,9 @@ cache_ttl_min = 0.0
 cold_verbatim_turns = 10
 command = ""
 config_dirs = []
+# claude tools the bot drops (docs/claude.md#tool-trimming): passed as `--disallowedTools` and
+# denied on `can_use_tool`. Entry = `Tool` or `Tool(arg)`. [] = trim nothing.
+disallowed_tools = ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger", "Skill(schedule)", "Skill(loop)", "ListAgents", "Workflow", "Skill(workflow-authoring)", "ReportFindings", "DesignSync", "PushNotification", "Agent(statusline-setup)", "Agent(claude)"]
 effort = "medium"
 flags = "--dangerously-skip-permissions"
 handoff_max_chars = 16000
@@ -48,6 +54,10 @@ rollover_push_tokens = 120000
 rollover_tokens = 150000
 rollover_turns = 100
 seed_max_chars = 32000
+# How a claude turn talks to the CLI (docs/claude.md#transport): "sdk" = one stream-json SDK
+# process per run (control protocol, interrupt on timeout); "print" = the old one-shot `-p` run.
+# "" = "sdk".
+transport = "sdk"
 
 [saengharness]
 api_secret = ""

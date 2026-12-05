@@ -36,6 +36,7 @@ mod claude_account;
 mod claude_main_account;
 mod claude_profile;
 mod claude_run;
+mod claude_sdk;
 mod claude_stream;
 mod claude_usage;
 mod claude_warmup;

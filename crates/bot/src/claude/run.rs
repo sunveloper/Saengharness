@@ -126,6 +126,10 @@ pub struct ClaudeSettings {
     pub handoff_max_chars: usize,
     pub seed_max_chars: usize,
     pub limits: Limits,
+    /// `CLAUDE_TRANSPORT`: true = SDK stream-json process (`claude::sdk`), false = one-shot `-p`.
+    pub sdk: bool,
+    /// `CLAUDE_DISALLOWED_TOOLS`: `--disallowedTools` entries (`Tool` / `Tool(arg)`); empty = no flag.
+    pub disallowed_tools: Vec<String>,
 }
 
 impl Default for ClaudeSettings {
@@ -142,6 +146,25 @@ impl Default for ClaudeSettings {
                 max_tokens: keys::CLAUDE_ROLLOVER_TOKENS.default,
                 push_min_tokens: keys::CLAUDE_ROLLOVER_PUSH_TOKENS.default,
             },
+            sdk: transport_is_sdk(keys::CLAUDE_TRANSPORT.default),
+            disallowed_tools: keys::CLAUDE_DISALLOWED_TOOLS
+                .default
+                .iter()
+                .map(|t| t.to_string())
+                .collect(),
+        }
+    }
+}
+
+/// `CLAUDE_TRANSPORT`: `print` = the one-shot `-p` run; `sdk`, blank or anything else (WARN) =
+/// the SDK process.
+fn transport_is_sdk(raw: &str) -> bool {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "print" => false,
+        "" | "sdk" => true,
+        other => {
+            tracing::warn!(value = other, next = "sdk", "claude: transport unknown");
+            true
         }
     }
 }
@@ -166,6 +189,8 @@ impl ClaudeSettings {
                 max_tokens: limit(keys::CLAUDE_ROLLOVER_TOKENS),
                 push_min_tokens: limit(keys::CLAUDE_ROLLOVER_PUSH_TOKENS),
             },
+            sdk: transport_is_sdk(&s.str(keys::CLAUDE_TRANSPORT)),
+            disallowed_tools: s.list(keys::CLAUDE_DISALLOWED_TOOLS),
         }
     }
 }
@@ -233,15 +258,20 @@ pub struct TurnOutcome {
     pub pick: Pick,
 }
 
-/// Base argv: stream-json flags, model, effort, autocompact, `CLAUDE_FLAGS`.
+/// Base argv: stream-json flags (SDK or print transport), model, effort, autocompact,
+/// `--disallowedTools` (comma-joined `CLAUDE_DISALLOWED_TOOLS`), `CLAUDE_FLAGS`.
 pub fn claude_args(
     settings: &ClaudeSettings,
     model: Option<&str>,
     effort: Option<&str>,
 ) -> Vec<String> {
-    let mut args: Vec<String> = ["-p", "--output-format", "stream-json", "--verbose"]
-        .map(String::from)
-        .to_vec();
+    let mut args: Vec<String> = if settings.sdk {
+        crate::claude::sdk::SDK_ARGS.map(String::from).to_vec()
+    } else {
+        ["-p", "--output-format", "stream-json", "--verbose"]
+            .map(String::from)
+            .to_vec()
+    };
     if let Some(m) = model.filter(|m| !m.is_empty()) {
         args.extend(["--model".into(), m.into()]);
     }
@@ -250,6 +280,12 @@ pub fn claude_args(
     }
     if settings.autocompact != 0 {
         args.extend(["--autocompact".into(), settings.autocompact.to_string()]);
+    }
+    if !settings.disallowed_tools.is_empty() {
+        args.extend([
+            "--disallowedTools".into(),
+            settings.disallowed_tools.join(","),
+        ]);
     }
     args.extend(settings.flags.split_whitespace().map(String::from));
     args
@@ -840,7 +876,7 @@ fn turn(
     let last = load_state(&state_path).inject_hash;
     let (prompt, inject_hash) = dedupe_inject(prompt, &block, resumed, last.as_deref());
 
-    tracing::info!(argv = %argv_summary(&args), resumed, len = prompt.chars().count(), "claude: argv");
+    tracing::info!(argv = %argv_summary(&args), resumed, sdk = settings.sdk, len = prompt.chars().count(), "claude: argv");
     let mut out = match env.run(args.clone(), prompt, "") {
         Ok(out) => out,
         Err(e) => {

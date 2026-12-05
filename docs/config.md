@@ -205,16 +205,19 @@
 - `CLAUDE_COLD_VERBATIM_TURNS` 10 min 1: newest transcript turns kept verbatim in a cold / rollover seed.
 - `CLAUDE_COMMAND` "": claude exe path, trimmed; unset or blank = PATH search (`backends::claude_command` into `program_inputs`).
 - `CLAUDE_MODEL` (verbatim), `CLAUDE_EFFORT`: boot defaults under the dashboard profile (`profile::BootDefaults::from_settings`); example `opus` / `medium` (owner 2026-10-26); unset or `""` = `DEFAULT_CLAUDE_MODEL` `opus` / `DEFAULT_CLAUDE_EFFORT` `medium` (owner 2026-10-24); an effort not on the model's ladder falls back. A dashboard pick wins and persists per account (`sessions/_claude_profile.json`).
-- `CLAUDE_FLAGS` "": extra CLI args, whitespace-split, after `--autocompact`.
+- `CLAUDE_DISALLOWED_TOOLS` (`[claude] disallowed_tools`, list, comma-separated when set by env; `ClaudeSettings::disallowed_tools`): `--disallowedTools` on both transports + the SDK `can_use_tool` deny list; default = the OpenBot set (15 entries); `[]`/`""` = trim nothing ([claude](claude.md#tool-trimming)).
+- `CLAUDE_FLAGS` "": extra CLI args, whitespace-split, after `--autocompact` and `--disallowedTools`.
 - `CLAUDE_HANDOFF_MAX_CHARS` 16 000, `CLAUDE_SEED_MAX_CHARS` 32 000 (floor 1 000; both backends): char cap the handoff prompt asks for (`rollover::handoff_prompt`), rollover/cold seed cap (`seed_from` max_chars, `fit_seed`). Raised from fixed 4 000 / 8 000 (owner 2026-10-26: long jobs forgot context).
 - `CLAUDE_ROLLOVER_TURNS` 100, `CLAUDE_ROLLOVER_TOKENS` 150 000, `CLAUDE_ROLLOVER_PUSH_TOKENS` 120 000 (200k window) (all floor 0, 0 = that trigger off): size / push rollover limits (`rollover::should_rollover`).
-- Tests: `crates/bot/tests/claude_run.rs` `settings_clamp_autocompact_and_default`.
+- `CLAUDE_TRANSPORT` "sdk" (`ClaudeSettings::sdk`): `sdk` (or blank, or an unknown value: WARN `claude: transport unknown`) = each claude run is one SDK-mode process (`backends/claude_sdk.rs`, [claude](claude.md#transport)); `print` = the old one-shot `-p` run through `runner::run_cli`.
+- Tests: `crates/bot/tests/claude_run.rs` `settings_clamp_autocompact_and_use_defaults`.
 
 ## agy settings (`bot::agy::AgySettings::from_settings`)
 - The `[saengharness] agy_code_api` key is gone (2026-12-02, [agy-api](agy-api.md#agy-api--retired-record)): the
   `/agy/v1/*` routes are not served; repair leaves an older `agy_code_api` line untouched. The
   `agy` backend runs over ACP since 2026-12-05 ([agy](agy.md#wiring-backendsagy_turnrs)).
 - `AGY_COMMAND`: agy exe path, spawned as `agy acp` for a turn and `agy acp --login` for `!agy login`, trimmed; unset or blank = `resolve_agy_command` lookup (`<exe dir>\agy.exe`, `~\AppData\Local\agy\bin\agy.exe`, `~\.local\bin\agy.exe`, then PATH via `Program::Agy`). Set = used as-is; a dead absolute path is `ProcessError::NotFound` at spawn ([agy](agy.md)).
+- `AGY_DISABLED_TOOLS` (list) `["schedule", "run_workflow"]`: sent as ACP `_meta.antigravity.disabledTools` on `session/new` and a reopen; `[]`/`""` = no `_meta` ([agy](agy.md#tool-trimming)).
 - `AGY_MODEL`, trimmed, blank = no `--model` (agy's own `settings.json` decides): kept as the agy env default for the retained `subagent_env` seam only (2026-12-02: no turn runs agy any more).
 - `AGY_TIMEOUT_MS` 3 600 000, clamped 1000..: the limit on one ACP `session/prompt` (past it: `session/cancel`, then the process tree is killed) ([agy](agy.md)).
 - `SAENGHARNESS_GLOBAL_RULES_SYNC` (`[saengharness] global_rules_sync`), default on: on = a new agy conversation rewrites `~/.gemini/GEMINI.md` from the rules payload (`agy::sync_global_rules`); off = global files untouched.

@@ -404,9 +404,24 @@ fn argv_has_the_stream_flags_autocompact_and_strict_mcp() {
     turn(&e, &mut f, "p");
     let args = f.args(0);
     assert_eq!(
+        args[..8],
+        bot::claude::sdk::SDK_ARGS,
+        "default transport: sdk"
+    );
+    assert_eq!(flag(args, "--autocompact"), Some("160000"));
+    assert!(has(args, "--strict-mcp-config"));
+    let mut f = Fake::accepted(e.tmp.path());
+    let print = ClaudeSettings {
+        sdk: false,
+        ..settings()
+    };
+    turn_with(&e, &print, &mut f, "p");
+    let args = f.args(0);
+    assert_eq!(
         args[..4],
         ["-p", "--output-format", "stream-json", "--verbose"]
     );
+    assert!(!has(args, "--input-format"));
     assert_eq!(flag(args, "--autocompact"), Some("160000"));
     assert!(has(args, "--strict-mcp-config"));
     let mut f = Fake::accepted(e.tmp.path());
@@ -441,6 +456,15 @@ fn settings_clamp_autocompact_and_use_defaults() {
         (160_000, 0.0, 10)
     );
     assert_eq!((d.handoff_max_chars, d.seed_max_chars), (16_000, 32_000));
+    assert!(d.sdk, "CLAUDE_TRANSPORT default: sdk");
+    for (raw, sdk) in [
+        ("print", false),
+        (" PRINT ", false),
+        ("", true),
+        ("bogus", true),
+    ] {
+        assert_eq!(load(&[("CLAUDE_TRANSPORT", raw)]).sdk, sdk, "{raw:?}");
+    }
     assert_eq!(
         load(&[("CLAUDE_SEED_MAX_CHARS", "0")]).seed_max_chars,
         1_000
