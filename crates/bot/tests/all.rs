@@ -96,6 +96,7 @@ mod kanban_host;
 mod kanban_page;
 mod kanban_runner;
 mod keeper;
+mod keeper_api;
 mod key_entry;
 mod kill_job;
 mod lan;

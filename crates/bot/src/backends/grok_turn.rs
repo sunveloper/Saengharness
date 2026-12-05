@@ -80,6 +80,9 @@ impl Backends {
         };
         let mut extra = extra_env(&d.lounge_url);
         extra.extend(feature_env());
+        if !ping {
+            extra.extend(self.keep_env(channel_id, &dir));
+        }
         let launch = Launch {
             inputs: self.inputs(),
             args: turn_args(&grok.deny),

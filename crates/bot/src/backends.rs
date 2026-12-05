@@ -210,6 +210,14 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Backends {
+    /// `SAENGHARNESS_KEEP_*` for a turn of `channel_id` running in `cwd` ([`crate::keeper::api`]);
+    /// empty when the keeper is off. The thread's repo (pending repo) and its worktrees bound
+    /// where a kept process may start.
+    pub(crate) fn keep_env(&self, channel_id: u64, cwd: &Path) -> Vec<(String, String)> {
+        let repo = self.d.sessions.load_pending_repo(channel_id);
+        crate::keeper::api::turn_env(channel_id, cwd, repo.as_deref().map(Path::new), &self.d.exe)
+    }
+
     pub fn new(deps: Deps) -> Self {
         Self {
             d: deps,
