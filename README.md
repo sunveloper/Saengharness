@@ -67,7 +67,8 @@ Each page is written for the agent or developer who has to change that feature n
   [error-webhook](docs/error-webhook.md), [session](docs/session.md), [out](docs/out.md),
   [router](docs/router.md), [dispatch](docs/dispatch.md).
 - **Turns** — [runner](docs/runner.md), [jobs](docs/jobs.md), [watch](docs/watch.md),
-  [progress and sub-agent cards](docs/progress.md), [gate](docs/gate.md), [budget](docs/budget.md),
+  [progress and sub-agent cards](docs/progress.md), [gate](docs/gate.md),
+  [held-message](docs/held-message.md) (busy-thread message held behind a 3-button card), [budget](docs/budget.md),
   [verify-gate](docs/verify-gate.md), [sloppy-guard](docs/sloppy-guard.md),
   [llm-feedback](docs/llm-feedback.md) (triage of the stored rows by verdict:
   [llm-feedback-triage](docs/llm-feedback-triage.md)),

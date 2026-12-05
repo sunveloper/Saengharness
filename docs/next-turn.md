@@ -10,6 +10,7 @@ ROADMAP §5.1, owner option A (2026-11-23). One finished turn starts at most ONE
 - chain: the follow-up timer card ([jobs](jobs.md#follow-up-chain-followuprs)).
 
 ## Flow (`Jobs::run_job` finish, `jobs.rs`)
+0. `Jobs::flush_held` ([held-message](held-message.md)): this job's `Queued` held cards start one `TurnKind::Owner` job before `Facts` are read, so `queued_behind` is true and every bot driver yields to it.
 1. `Facts { error, asked_user, gate_open, queued_behind }`, read once. `gate_open` = any open gate on the thread (`GateStore::has_open`).
 2. `Jobs::propose` (read-only, writes no store) → `Wants` + `ChainPlan`:
    - goal: `next_turn::goal_wants_turn(goal, moved, stall_turns)`: the stall the turn would reach, then `goal::loop_step == Continue`.
