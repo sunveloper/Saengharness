@@ -34,6 +34,8 @@ async fn a_message_reaches_the_real_backends_spawn() {
         ("DISCORD_CHANNEL_ID", "7"),
         ("SAENGHARNESS_BACKEND", "claude"),
         ("UI_LANG", "th"),
+        // The fake `spawn` is the print run; the SDK transport has its own spawn seam.
+        ("CLAUDE_TRANSPORT", "print"),
     ];
     let settings = Arc::new(
         common::config::load(&tmp.path().join("config.toml"), move |k: &str| {

@@ -48,6 +48,10 @@ rollover_push_tokens = 120000
 rollover_tokens = 150000
 rollover_turns = 100
 seed_max_chars = 32000
+# How a claude turn talks to the CLI (docs/claude.md#transport): "sdk" = one stream-json SDK
+# process per run (control protocol, interrupt on timeout); "print" = the old one-shot `-p` run.
+# "" = "sdk".
+transport = "sdk"
 
 [saengharness]
 api_secret = ""

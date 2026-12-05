@@ -34,6 +34,26 @@ pub const SDK_ARGS: [&str; 8] = [
 /// Wait for the turn's `result` after `interrupt` before giving up.
 pub const INTERRUPT_GRACE: Duration = Duration::from_secs(5);
 
+/// Starts `claude` in SDK mode (`Launch::args` = [`SDK_ARGS`] + the turn's flags): piped stdio, a
+/// kill-on-close job, the pid on the job map so `!kill` reaches it.
+/// ponytail: reuses `agy::acp::real_spawn` with the claude path put in `agy_command`
+/// (`acp::Launch` has no program field, so the spawn logs read `agy: acp ...`); upgrade: add a
+/// `program` field to `acp::Launch`.
+pub fn real_spawn() -> std::sync::Arc<crate::agy::acp::Spawn> {
+    let spawn = crate::agy::acp::real_spawn();
+    std::sync::Arc::new(move |launch, procs| {
+        let mut launch = launch.clone();
+        launch.inputs.agy_command = Some(
+            launch
+                .inputs
+                .claude_command
+                .clone()
+                .unwrap_or_else(|| "claude".into()),
+        );
+        spawn(&launch, procs)
+    })
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum SdkError {
     /// The CLI answered our control request with `subtype: "error"`.
@@ -383,6 +403,24 @@ impl<W: Write> SdkClient<W> {
         timeout: Duration,
         on_event: &mut dyn FnMut(&Value),
     ) -> Result<TurnOutcome, SdkError> {
+        self.prompt_with(text, timeout, None, &mut |m| {
+            if let Some(m) = m {
+                on_event(m);
+            }
+            false
+        })
+    }
+
+    /// [`SdkClient::prompt`], plus: `on_event(None)` once per `tick` without a message, and an
+    /// `on_event` answer of `true` (the caller's watchdog tripped) ends the turn the way the
+    /// timeout does: `interrupt`, grace, `Err(Timeout)`.
+    pub fn prompt_with(
+        &mut self,
+        text: &str,
+        timeout: Duration,
+        tick: Option<Duration>,
+        on_event: &mut dyn FnMut(Option<&Value>) -> bool,
+    ) -> Result<TurnOutcome, SdkError> {
         let started = Instant::now();
         self.send(
             &json!({"type": "user", "session_id": "", "parent_tool_use_id": null,
@@ -392,8 +430,15 @@ impl<W: Write> SdkClient<W> {
         let mut lines: Vec<String> = Vec::new();
         let mut deadline = started + timeout;
         let mut interrupt: Option<(String, u64)> = None;
+        // A stop asked while an interrupt is already out changes nothing.
+        let stop = |stop: bool, interrupt: &Option<(String, u64)>| stop && interrupt.is_none();
         let result = loop {
-            let Some(msg) = self.recv(Some(deadline))? else {
+            let wake = tick.map_or(deadline, |t| (Instant::now() + t).min(deadline));
+            let Some(msg) = self.recv(Some(wake))? else {
+                let now = Instant::now();
+                if now < deadline && !stop(on_event(None), &interrupt) {
+                    continue;
+                }
                 if let Some((request_id, ms)) = &interrupt {
                     tracing::warn!(
                         request_id,
@@ -431,9 +476,21 @@ impl<W: Write> SdkClient<W> {
                 _ => {}
             }
             lines.push(msg.to_string());
-            on_event(&msg);
+            let halt = stop(on_event(Some(&msg)), &interrupt);
             if msg.get("type").and_then(Value::as_str) == Some("result") {
                 break msg;
+            }
+            if halt {
+                let ms = ms_since(started);
+                let request_id = self.send_request("interrupt", json!({}))?;
+                tracing::warn!(
+                    request_id,
+                    ms,
+                    reason = "caller stop",
+                    "claude: sdk turn timed out, interrupt sent"
+                );
+                interrupt = Some((request_id, ms));
+                deadline = Instant::now() + self.interrupt_grace;
             }
         };
         if let Some((request_id, ms)) = interrupt {

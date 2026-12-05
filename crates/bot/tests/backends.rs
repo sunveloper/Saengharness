@@ -149,8 +149,10 @@ fn rig_parts(
     fs::write(&config, PROFILES).unwrap();
     e.models.profiles = Some(bot::profiles::Profiles::new(&config, ""));
     let threads = e.threads.clone();
-    let map: HashMap<String, String> = pairs
+    // The fake `spawn` is the print transport; SDK-mode tests set `CLAUDE_TRANSPORT` = `sdk`.
+    let map: HashMap<String, String> = [("CLAUDE_TRANSPORT", "print")]
         .iter()
+        .chain(pairs)
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
     let deps = Deps {
@@ -2645,6 +2647,201 @@ fn a_sub_agent_head_reads_the_profile_and_the_effort_the_child_runs() {
     );
     assert!(head.meter.is_some(), "the card prices the child's tokens");
     assert!(r.backends.sub_agent_head("gone", None, CID).is_none());
+}
+
+// ── claude SDK transport (backends/claude_sdk.rs, CLAUDE_TRANSPORT = "sdk") ──────────────
+
+/// What the scripted SDK-mode `claude` answers.
+#[derive(Clone, Default)]
+struct SdkScript {
+    reply: String,
+    session: String,
+    usage: Value,
+    /// Never answer the prompt: only an `interrupt` ends the turn.
+    hang: bool,
+}
+
+/// One SDK-mode launch the fake saw and every line it read.
+type SdkLog = Arc<Mutex<Vec<(bot::agy::acp::Launch, Vec<Value>)>>>;
+
+/// The scripted CLI: answers `initialize` and `interrupt`, a `user` line with `system`/`init`,
+/// one assistant text and the `result`, on its own thread over two pipes.
+fn fake_claude_sdk(script: SdkScript, log: SdkLog) -> Arc<bot::agy::acp::Spawn> {
+    use std::io::{BufRead, BufReader, Write};
+    Arc::new(move |launch, _procs| {
+        let (client_in, mut to_client) = std::io::pipe()?;
+        let (cli_in, client_out) = std::io::pipe()?;
+        let index = {
+            let mut l = log.lock().unwrap();
+            l.push((launch.clone(), Vec::new()));
+            l.len() - 1
+        };
+        let (s, log) = (script.clone(), log.clone());
+        std::thread::spawn(move || {
+            let mut send = |v: Value| {
+                // silent-ok: the client may have closed already
+                let _ = writeln!(to_client, "{v}");
+            };
+            let result = |is_error: bool, subtype: &str| {
+                json!({"type": "result", "subtype": subtype, "is_error": is_error,
+                    "result": s.reply, "session_id": s.session, "usage": s.usage,
+                    "total_cost_usd": 0.25, "modelUsage": {"claude-haiku-5-5": {"costUSD": 0.25}}})
+            };
+            for line in BufReader::new(cli_in).lines() {
+                let Ok(msg) = serde_json::from_str::<Value>(&line.unwrap()) else {
+                    continue;
+                };
+                log.lock().unwrap()[index].1.push(msg.clone());
+                let answer = |r: Value| {
+                    json!({"type": "control_response", "response": {"subtype": "success",
+                        "request_id": msg["request_id"], "response": r}})
+                };
+                match (msg["type"].as_str(), msg["request"]["subtype"].as_str()) {
+                    (Some("control_request"), Some("initialize")) => {
+                        send(answer(json!({"models": [], "commands": []})))
+                    }
+                    (Some("control_request"), Some("interrupt")) => {
+                        send(answer(json!({"still_queued": []})));
+                        send(result(true, "error_during_execution"));
+                    }
+                    (Some("user"), _) => {
+                        send(json!({"type": "system", "subtype": "init",
+                            "session_id": s.session, "model": "claude-haiku-5-5", "tools": []}));
+                        if !s.hang {
+                            send(json!({"type": "assistant", "session_id": s.session,
+                                "message": {"content": [{"type": "text", "text": s.reply}]}}));
+                            send(result(false, "success"));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+        Ok(bot::agy::acp::Conn {
+            reader: Box::new(BufReader::new(client_in)),
+            writer: Box::new(client_out),
+            pid: None,
+            stderr: Arc::new(Mutex::new(String::new())),
+            wait: Box::new(|_| Some(0)),
+            kill: Box::new(|| {}),
+        })
+    })
+}
+
+/// A rig on `CLAUDE_TRANSPORT = "sdk"` whose claude runs talk to the scripted CLI; the print
+/// spawn is never reached (it records into `seen`).
+fn claude_sdk(pairs: &[(&str, &str)], script: SdkScript) -> (Rig, SdkLog) {
+    let pairs: Vec<(&str, &str)> = [("CLAUDE_TRANSPORT", "sdk")]
+        .into_iter()
+        .chain(pairs.iter().copied())
+        .collect();
+    let mut r = rig_with(&pairs, "", "");
+    let log = SdkLog::default();
+    r.backends = r
+        .backends
+        .with_claude_sdk_spawn(fake_claude_sdk(script, log.clone()));
+    (r, log)
+}
+
+fn sdk_ok(reply: &str, session: &str) -> SdkScript {
+    SdkScript {
+        reply: reply.into(),
+        session: session.into(),
+        usage: json!({"input_tokens": 3, "output_tokens": 40, "cache_read_input_tokens": 500}),
+        hang: false,
+    }
+}
+
+#[test]
+fn claude_sdk_turn_replies_resumes_and_saves_the_new_id() {
+    let (r, log) = claude_sdk(&[], sdk_ok("done", "cccc-dddd"));
+    r.sessions.prepare(CID).unwrap();
+    fs::write(session_file(&r), "1111-2222").unwrap();
+    let reply = r.backends.run("claude", "next step", CID, JOB);
+    assert_eq!(reply, "done");
+    assert!(r.seen.lock().unwrap().is_empty(), "no print-mode spawn");
+    let log = log.lock().unwrap();
+    assert_eq!(log.len(), 1);
+    let (launch, lines) = &log[0];
+    assert_eq!(
+        launch.args[..8],
+        bot::claude::sdk::SDK_ARGS.map(String::from)
+    );
+    assert_eq!(flag(&launch.args, "--resume"), Some("1111-2222"));
+    assert!(launch.args.iter().any(|a| a == "--strict-mcp-config"));
+    assert_eq!(launch.cwd, r.sessions.dir(CID));
+    assert_eq!(launch.job_id.as_deref(), Some(JOB));
+    assert_eq!(lines[0]["request"]["subtype"], "initialize");
+    assert_eq!(lines[1]["type"], "user");
+    assert_eq!(lines[1]["message"]["content"][0]["text"], "next step");
+    assert_eq!(fs::read_to_string(session_file(&r)).unwrap(), "cccc-dddd");
+}
+
+#[test]
+fn claude_sdk_turn_records_usage_model_and_cost() {
+    let (_l, l) = ledger();
+    let (r, _log) = claude_sdk(&[], sdk_ok("ok", "eeee-ffff"));
+    r.backends
+        .with_ledger(l.clone())
+        .run("claude", "p", CID, "sdk-1");
+    let rows = l.rows(0);
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    let c = &rows[0];
+    assert_eq!(
+        (c.backend.as_str(), c.job_id.as_str(), c.status.as_str()),
+        ("claude", "sdk-1", "ok")
+    );
+    assert_eq!(c.model.as_deref(), Some("claude-haiku-5-5"));
+    assert_eq!(
+        (c.tokens.input, c.tokens.output, c.tokens.cache_read),
+        (3, 40, 500)
+    );
+    assert_eq!(c.cost_usd, Some(0.25));
+}
+
+/// The watch cap trips on a tick: `interrupt` goes to the CLI, its error `result` ends the run,
+/// the trip is kept for the notice and the turn answers an error.
+#[test]
+fn claude_sdk_turn_past_the_watch_cap_sends_interrupt() {
+    let script = SdkScript {
+        hang: true,
+        ..sdk_ok("", "eeee-ffff")
+    };
+    // 0.0002 h = 0.72 s.
+    let (r, log) = claude_sdk(&[("SAENGHARNESS_WATCH_MAX_HOURS", "0.0002")], script);
+    let started = std::time::Instant::now();
+    let reply = r.backends.run("claude", "count", CID, JOB);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    assert!(bot::kill_job::is_error_result(&reply), "{reply}");
+    let lines = log.lock().unwrap()[0].1.clone();
+    assert!(
+        lines.iter().any(|l| l["request"]["subtype"] == "interrupt"),
+        "{lines:?}"
+    );
+    assert!(
+        r.backends.take_trip(JOB).is_some(),
+        "trip kept for the notice"
+    );
+}
+
+#[test]
+fn claude_transport_print_keeps_the_one_shot_run() {
+    let r = rig_with(
+        &[("CLAUDE_TRANSPORT", "print")],
+        &claude_ok("hi", "eeee-ffff"),
+        "",
+    );
+    let log = SdkLog::default();
+    let backends = r
+        .backends
+        .with_claude_sdk_spawn(fake_claude_sdk(sdk_ok("no", "x"), log.clone()));
+    assert_eq!(backends.run("claude", "hello", CID, JOB), "hi");
+    assert!(log.lock().unwrap().is_empty(), "no SDK spawn");
+    let seen = r.seen.lock().unwrap();
+    assert_eq!(
+        seen[0].args[..4],
+        ["-p", "--output-format", "stream-json", "--verbose"]
+    );
 }
 
 // ── claude turn env (backends/claude_env.rs): session files, rollover, retry, rate limits ──
