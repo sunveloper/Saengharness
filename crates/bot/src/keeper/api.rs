@@ -37,10 +37,17 @@ pub const URL_ENV: &str = "SAENGHARNESS_KEEP_URL";
 pub const TOKEN_ENV: &str = "SAENGHARNESS_KEEP_TOKEN";
 /// Turn env: the bot exe (`<exe> keep ...`), slashed.
 pub const EXE_ENV: &str = "SAENGHARNESS_KEEP_EXE";
+/// Turn-prompt hint (K7); English only, prompts to backends never follow the UI language.
+pub const PROMPT_LINE: &str = "[Processes you start end with this turn. To keep one running (dev server, watcher), run \"$SAENGHARNESS_KEEP_EXE\" keep start <name> -- <cmd>; read its output with keep log <name>; stop it with keep stop <name> when done.]";
 const MAX_BODY_BYTES: usize = 64 * 1024;
 const LOG_LINES_DEFAULT: usize = 50;
 const LOG_LINES_MAX: usize = 1000;
 const CLI_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The turn-prompt line when the keeper is on.
+pub fn prompt_line(enabled: bool) -> Option<&'static str> {
+    enabled.then_some(PROMPT_LINE)
+}
 
 /// The limits the `KEEP_*` settings give.
 pub fn limits_from(settings: &Settings) -> KeeperLimits {

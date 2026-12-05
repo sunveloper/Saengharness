@@ -64,7 +64,7 @@ Each page is written for the agent or developer who has to change that feature n
   [git-hooks-env](docs/git-hooks-env.md), [spikes](docs/spikes.md), [open work](TODO.md),
  [done-log](docs/done-log.md), [done 2026-11](docs/done-log-2026-11.md),
   [t3 ideas](docs/t3-ideas.md).
-- **Runtime** — [lifecycle](docs/lifecycle.md), [process](docs/process.md),
+- **Runtime** — [lifecycle](docs/lifecycle.md), [process](docs/process.md), [keeper](docs/keeper.md),
   [store](docs/store.md), [logging](docs/logging.md), [debugging](docs/debugging.md),
   [error-webhook](docs/error-webhook.md), [session](docs/session.md), [out](docs/out.md),
   [router](docs/router.md), [dispatch](docs/dispatch.md).

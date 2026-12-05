@@ -11,6 +11,7 @@
 //! not by a waiter thread, so `op=keep.exit` is logged late.
 
 pub mod api;
+pub mod ui;
 
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom, Write};

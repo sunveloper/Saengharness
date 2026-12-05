@@ -483,9 +483,9 @@ Spec (gitignored): `spikes/ts-tools-files.md`,
   `&` detached the real work, `task_output` said `exited` at once), says to poll with a short
   `wait_seconds` and post progress between polls, and
   whose last sentences say detached children (`&`, nohup, start /b) die with the turn too and
-  give the one escape for a longer run (`schtasks /create … /sc once` + `schtasks /run`, stdout
-  to a log file read next turn; feedback theme 20's S line, [llm-feedback-triage](llm-feedback-triage.md),
-  2026-11-24; test `tools_exec::the_background_start_message_names_the_schtasks_escape`, smoke S11.1). Checks the
+  give the one escape for a longer run (`"$SAENGHARNESS_KEEP_EXE" keep start <name> -- <cmd>`, then
+  `keep log|stop <name>`; [keeper](keeper.md); feedback theme 20's S line, [llm-feedback-triage](llm-feedback-triage.md),
+  2026-11-24; test `tools_exec::the_background_start_message_names_the_keep_escape`, smoke S11.1). Checks the
   [rule hook](#rule-hook) before spawning. Not implemented: terminal broker, abort messages
   (`ToolCtx` has no abort signal). Description's commit steps say no attribution trailer unless
   the repo's own rules give one (`assets/prompts/backend_rules.md`); no trailer in the example.
