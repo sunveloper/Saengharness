@@ -759,7 +759,7 @@ Snapshot 5 ids. Confirmed = read in code on `0ea15d0`.
   - #30 #39 #40 #46 #49: sync-docs guard, won't fix (owner 2026-12-04, see Not Saengharness's).
     Possible nit: the prompt names what armed it.
   - #42: a child's `git -C` into another tree is the orchestrator's by design; brief it to run
-    the cleanup itself. #11 (dev server killed at turn end): by design.
+    the cleanup itself. #11 (dev server killed at turn end): by design; escape since 2026-12-06: keeper (docs/keeper.md).
   - #14: a doc outside the write scope is a `Blocked:` report, as designed; text nit only.
   - #27: one worktree shared by three items is misuse (one item per worktree).
   - #8: suspected covered by item 2 (shell default cwd); recheck only if it recurs.

@@ -44,6 +44,9 @@
 - `ChildRegistry` poison-tolerant `Mutex` over `active: HashSet<u32>` + `jobs: HashMap<String, u32>`; `add`, `discard`, `active_pids` (sorted), `any_active`, `set_job(job_id, pid)`, `job_pid`, `clear_job`.
 - `kill_all_active` copy and clear under the lock, then `kill_process_tree` each pid in turn outside it.
 
+## Kept processes vs the turn job
+- A process a turn starts is a child of the turn job and dies at turn end, detached ones included. A process started through `keep start` is spawned by the bot with its own `JobObject` outside any turn job and lives until `keep stop`, idle TTL, thread close or bot exit (it stays in the bot job). See [keeper](keeper.md).
+
 ## Bot job
 - Owner, 2026-10-24: every process the bot spawns dies with the bot, however the bot ends (crash, Task Manager, `taskkill /F`, restart).
 - `join_bot_job() -> bool`: `src/main.rs` calls it right after `boot` (bot path) and in `tray_host`. New job `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK`, `AssignProcessToJobObject(GetCurrentProcess())`; handle kept in `static BOT_JOB` (never closed: the OS closes it at exit, killing every member). Every later child (backend CLIs, REA `McpClient`, ctx `capture`, git helpers, per-job `JobObject`s nested inside) inherits it. Once per process; a second call returns `true`.

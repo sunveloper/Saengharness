@@ -183,6 +183,9 @@ pub struct Backends {
     /// The last ChatGPT 5h/7d windows and when they were read (`chatgpt_api::fetch_limits`, a
     /// minute's cache; `None` inside = no usable answer).
     chatgpt_limits: Mutex<Option<(std::time::Instant, Option<crate::claude::usage::Limits>)>>,
+    /// The last agy `/usage` answer per quota group (key = Claude/GPT group) and when it was
+    /// read (`agy::usage::probe`, a minute's cache; `None` inside = no usable answer).
+    agy_limits: Mutex<HashMap<bool, (std::time::Instant, Option<crate::claude::usage::Limits>)>>,
     /// Where the main harness turn's `approval_request` lines go (`approval_card::run_loop`);
     /// unset = no card, the harness times the request out.
     approvals:
@@ -207,6 +210,14 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Backends {
+    /// `SAENGHARNESS_KEEP_*` for a turn of `channel_id` running in `cwd` ([`crate::keeper::api`]);
+    /// empty when the keeper is off. The thread's repo (pending repo) and its worktrees bound
+    /// where a kept process may start.
+    pub(crate) fn keep_env(&self, channel_id: u64, cwd: &Path) -> Vec<(String, String)> {
+        let repo = self.d.sessions.load_pending_repo(channel_id);
+        crate::keeper::api::turn_env(channel_id, cwd, repo.as_deref().map(Path::new), &self.d.exe)
+    }
+
     pub fn new(deps: Deps) -> Self {
         Self {
             d: deps,
@@ -238,6 +249,7 @@ impl Backends {
             opencode_windows: Mutex::default(),
             grok_weekly: Mutex::default(),
             chatgpt_limits: Mutex::default(),
+            agy_limits: Mutex::default(),
             approvals: std::sync::OnceLock::new(),
             acp_spawn: crate::agy::acp::real_spawn(),
             grok_spawn: crate::agy::acp::spawn_program(common::process::Program::Grok),
@@ -911,6 +923,7 @@ impl Backends {
             .opencode_limits(backend, channel_id)
             .or_else(|| self.grok_limits(backend, channel_id))
             .or_else(|| self.chatgpt_limits(backend, channel_id))
+            .or_else(|| self.agy_limits(backend, channel_id))
             .or_else(|| self.codex_limits(backend));
         let usage: Arc<dyn Fn() -> Option<crate::claude::usage::Limits> + Send + Sync> =
             Arc::new(move || {
@@ -1113,6 +1126,34 @@ impl Backends {
         }
     }
 
+    /// The agy thread's 5h / 7d bars from `agy -p /usage` ([`crate::agy::usage`]). `None` = not
+    /// an agy thread, probing stopped, or no usable answer. Blocking (the probe waits up to 30 s),
+    /// cached for [`OPENCODE_PROBE_TTL`]; never runs for another backend.
+    pub fn agy_limits(
+        &self,
+        backend: &str,
+        channel_id: u64,
+    ) -> Option<crate::claude::usage::Limits> {
+        if backend != crate::model_resolve::AGY {
+            return None;
+        }
+        let model = self
+            .d
+            .models
+            .resolve(backend, channel_id, false, None)
+            .model;
+        let third_party = crate::agy::usage::is_third_party(model.as_deref());
+        if let Some((at, limits)) = lock(&self.agy_limits).get(&third_party)
+            && at.elapsed() < OPENCODE_PROBE_TTL
+        {
+            return limits.clone();
+        }
+        let command = self.inputs().agy_command.unwrap_or_else(|| "agy".into());
+        let limits = crate::agy::usage::probe(std::path::Path::new(&command), third_party);
+        lock(&self.agy_limits).insert(third_party, (std::time::Instant::now(), limits.clone()));
+        limits
+    }
+
     /// `work` on a plain thread with the current runtime's handle (the async usage fetchers need
     /// the reactor and this path already runs off it). No runtime = `None` with an INFO line.
     fn off_reactor<T: Send + 'static>(
@@ -1165,6 +1206,10 @@ impl Backends {
         }
         // A ChatGPT (Subscription) thread: the plan's 5h + 7d windows (owner 2026-11-19).
         if let Some(limits) = self.chatgpt_limits(backend, channel_id) {
+            return Some(limits);
+        }
+        // An agy thread: the CLI's own `/usage` quota (docs/agy.md).
+        if let Some(limits) = self.agy_limits(backend, channel_id) {
             return Some(limits);
         }
         // A ChatGPT (`codex` backend) thread: the CLI's last `account/rateLimits/read`.

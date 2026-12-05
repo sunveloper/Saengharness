@@ -10,6 +10,7 @@ pub mod login;
 pub mod profile;
 pub mod run;
 pub mod stream;
+pub mod usage;
 pub mod watch;
 
 use common::config::Settings;

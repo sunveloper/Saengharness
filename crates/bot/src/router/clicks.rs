@@ -346,6 +346,38 @@ impl Router {
         self.queue.respond_edit(&mut click.interaction, edit).await;
     }
 
+    /// A `!kept` stop click (`keeper::ui`): stop the thread's process, the card becomes the
+    /// refreshed list; another thread's name answers not found.
+    pub(super) async fn kept(&self, mut click: Click) {
+        let Some(channel) = channel_of(&click) else {
+            tracing::warn!(custom_id = %click.custom_id, reason = "channel missing", "router: kept click skipped");
+            self.ack(&click.interaction).await;
+            return;
+        };
+        let (thread, id) = (channel.get(), click.custom_id.clone());
+        let done = tokio::task::spawn_blocking(move || crate::keeper::ui::click(thread, &id)).await;
+        match done {
+            Ok(Some(Ok(card))) => {
+                let edit = Edit {
+                    embeds: Some(card.embeds),
+                    components: Some(card.components),
+                    delete_button: out::DeleteButton::Never,
+                    ..Edit::default()
+                };
+                self.queue.respond_edit(&mut click.interaction, edit).await;
+            }
+            Ok(Some(Err(text))) => {
+                self.ack(&click.interaction).await;
+                self.say(channel, text).await;
+            }
+            Ok(None) => self.ack(&click.interaction).await,
+            Err(error) => {
+                tracing::error!(%error, "router: kept click task failed");
+                self.ack(&click.interaction).await;
+            }
+        }
+    }
+
     /// `saengharness:eval:*`: the `!eval` card, picker and 🧪 dashboard button.
     pub(super) async fn eval(&self, mut click: Click) {
         let ui = self.commands.as_ref().and_then(|c| c.eval.clone());

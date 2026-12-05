@@ -1843,6 +1843,12 @@ impl Jobs {
             }
             None => prompt,
         };
+        // Keeper hint (design agy-usage K7): every backend, repo-bound or not.
+        let prompt = match crate::keeper::api::prompt_line(crate::keeper::api::service().is_some())
+        {
+            Some(line) => format!("{prompt}\n\n{line}"),
+            None => prompt,
+        };
         // `SAENGHARNESS_OUTPUT` schema (t3-3): a thread with one gets the structured-output block
         // riding with the turn, like the other injected blocks.
         let prompt = {
@@ -2567,7 +2573,7 @@ impl Jobs {
                 tracing::warn!(job = %id, %error, reason = "summary without limits", "job: usage limits task failed");
                 None
             });
-        let summary = summary::summary_embed(&summary::Summary {
+        let mut summary = summary::summary_embed(&summary::Summary {
             error,
             secs,
             limits,
@@ -2575,6 +2581,7 @@ impl Jobs {
             output_keys,
             ..head
         });
+        crate::keeper::ui::add_summary_line(&mut summary, cid);
         let text = body;
         let delivery = send_job_result(&self.p.queue, ch, text, card, None, Some(summary)).await;
         let unsent = delivery.unsent().len();

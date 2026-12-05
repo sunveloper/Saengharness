@@ -57,6 +57,9 @@ it does not use Google's `gemini-cli`:
   `v1internal`) call; quota via the CLI's headless `agy -p /usage --output-format json` with
   `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, `AGY_CLI_DISABLE_AUTO_UPDATE=true`, stops if the answer has
   `num_turns > 0` or a `conversation_id` (billed prompt) (`src/backend/antigravity-usage.ts`).
+  Saengharness now uses this path ([agy quota bars](agy.md#quota-bars-agyusagers-design-agy-usage-part-1)):
+  argument list only; a shell string under Git Bash/MSYS rewrites `/usage` to a path and the CLI bills it
+  as a prompt.
 - Multi-account = one `GEMINI_HOME` per account; never an automatic account pool/rotation (Google may suspend).
 
 Saengharness against it: the retained `agy` CLI backend ([agy](agy.md): `agy --input-format stream-json

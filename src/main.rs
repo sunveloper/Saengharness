@@ -61,6 +61,12 @@ enum Command {
         #[command(subcommand)]
         command: CtxCommand,
     },
+    /// Kept processes: named background processes the bot owns, alive across turns
+    /// (docs/designs/agy-usage.md Part 2). Needs the `SAENGHARNESS_KEEP_*` turn env.
+    Keep {
+        #[command(subcommand)]
+        command: KeepCommand,
+    },
     /// Claude CLI hook commands (`--settings`); fail-open, always exit 0.
     Hook {
         #[command(subcommand)]
@@ -138,6 +144,29 @@ enum CtxCommand {
         /// Only this source id.
         #[arg(long)]
         source: Option<i64>,
+    },
+}
+
+#[derive(Subcommand)]
+enum KeepCommand {
+    /// Start `<program> [args...]` as `<name>`: `keep start web --cwd app -- npm run dev`.
+    Start {
+        name: String,
+        /// Working dir inside the thread's repo or a worktree (default: the turn cwd).
+        #[arg(long)]
+        cwd: Option<String>,
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    /// This thread's kept processes.
+    List,
+    /// Stop `<name>` and forget it.
+    Stop { name: String },
+    /// The last lines of `<name>`'s log.
+    Log {
+        name: String,
+        #[arg(long, default_value_t = 50)]
+        tail: usize,
     },
 }
 
@@ -349,11 +378,12 @@ fn tool(command: Option<&Command>) -> Option<i32> {
     let command = command.filter(|command| {
         matches!(
             command,
-            Command::Ctx { .. } | Command::Hook { .. } | Command::Mcp { .. }
+            Command::Ctx { .. } | Command::Keep { .. } | Command::Hook { .. } | Command::Mcp { .. }
         )
     })?;
     let role = match command {
         Command::Ctx { .. } => "ctx",
+        Command::Keep { .. } => "keep",
         Command::Hook { .. } => "hook",
         _ => "mcp",
     };
@@ -388,6 +418,29 @@ fn tool(command: Option<&Command>) -> Option<i32> {
                 CtxCommand::Search { queries, source } => ctx::search(&env, queries, *source),
             };
             print(&ctx::finish(&text));
+            code
+        }
+        Command::Keep { command } => {
+            use bot::keeper::api::{CliOp, cli};
+            let op = match command {
+                KeepCommand::Start { name, cwd, command } => CliOp::Start {
+                    name: name.clone(),
+                    cwd: cwd.clone(),
+                    command: command.clone(),
+                },
+                KeepCommand::List => CliOp::List,
+                KeepCommand::Stop { name } => CliOp::Stop(name.clone()),
+                KeepCommand::Log { name, tail } => CliOp::Log {
+                    name: name.clone(),
+                    tail: *tail,
+                },
+            };
+            let (code, text) = cli(&|key| std::env::var(key).ok(), &op);
+            if code == 0 {
+                print(&ctx::finish(&text));
+            } else {
+                eprintln!("{text}");
+            }
             code
         }
         Command::Hook { command } => {
@@ -537,6 +590,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         // Handled by `main` / `tool` before config resolution.
         Some(
             Command::Ctx { .. }
+            | Command::Keep { .. }
             | Command::Hook { .. }
             | Command::Mcp { .. }
             | Command::TrayHost { .. }

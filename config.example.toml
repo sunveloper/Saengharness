@@ -338,6 +338,14 @@ poll_s = 20
 start_delay_s = 180.0
 timeout_min = 120
 
+# Kept processes (`saengharness keep ...`): named background processes that outlive a turn.
+[keep]
+enabled = true
+max_per_thread = 3
+max_total = 10
+idle_ttl_min = 240
+log_max_mb = 20
+
 [llamacpp]
 base_url = ""
 

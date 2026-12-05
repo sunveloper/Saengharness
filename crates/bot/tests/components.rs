@@ -151,6 +151,19 @@ fn pin_owner_emails_card() {
 }
 
 #[test]
+fn pin_kept_card() {
+    let _th = i18n::scoped(Lang::Th);
+    let rows = [bot::keeper::KeptInfo {
+        name: "dev".into(),
+        pid: 1,
+        state: bot::keeper::KeptState::Running,
+        started: std::time::SystemTime::now(),
+        log: "x.log".into(),
+    }];
+    pin("kept", &bot::keeper::ui::card(&rows).components, &[]);
+}
+
+#[test]
 fn pin_account_cards() {
     use bot::claude::account::{AccountHooks, AccountSettings, Accounts};
     use bot::claude::account_ui;
