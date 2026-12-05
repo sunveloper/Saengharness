@@ -595,12 +595,24 @@ pub(crate) fn prepare_root(root: &Path, dry_run: bool) -> Result<(), String> {
 /// copy can stay in `OUT_DIR`) or no release build exists, so the caller touches `build.rs`.
 fn last_embedded(root: &Path) -> Option<Vec<u8>> {
     let build = test_bot::target_dir(root).join("release").join("build");
-    let (_, out) = std::fs::read_dir(build)
-        .ok()? // silent-ok: no readable copy = touch build.rs (safe rebuild)
-        .filter_map(Result::ok) // silent-ok: no readable copy = touch build.rs (safe rebuild)
+    let dirs = |p: &Path| {
+        std::fs::read_dir(p)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok) // silent-ok: no readable copy = touch build.rs (safe rebuild)
+            .collect::<Vec<_>>()
+    };
+    // Old cargo layout `build/common-<hash>/out`, new layout (1.100) `build/common/<hash>/out`.
+    let mut cands: Vec<PathBuf> = dirs(&build)
+        .into_iter()
         .filter(|e| e.file_name().to_string_lossy().starts_with("common-"))
-        .filter_map(|e| {
-            let out = e.path().join("out");
+        .map(|e| e.path())
+        .collect();
+    cands.extend(dirs(&build.join("common")).into_iter().map(|e| e.path()));
+    let (_, out) = cands
+        .into_iter()
+        .filter_map(|dir| {
+            let out = dir.join("out");
             let time = std::fs::metadata(out.join("embedded_config.rs"))
                 .ok()? // silent-ok: no readable copy = touch build.rs (safe rebuild)
                 .modified()
@@ -1108,6 +1120,16 @@ mod tests {
             std::fs::write(&config, format!("{repaired}NEW = 1\n")).unwrap();
             prepare_root(&root, false).unwrap();
             assert!(touched(), "changed config not embedded");
+
+            // New cargo layout `build/common/<hash>/out` counts the same.
+            std::fs::remove_dir_all(&out).unwrap();
+            let new_out = test_bot::target_dir(&root).join("release/build/common/ab12/out");
+            std::fs::create_dir_all(&new_out).unwrap();
+            std::fs::write(new_out.join(CONFIG), std::fs::read(&config).unwrap()).unwrap();
+            std::fs::write(new_out.join("embedded_config.rs"), some).unwrap();
+            set_old();
+            prepare_root(&root, false).unwrap();
+            assert!(!touched(), "new-layout unchanged config touched build.rs");
         }
 
         std::fs::write(&config, "TOP = \n").unwrap();

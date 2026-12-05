@@ -1016,3 +1016,10 @@ this page is only for what bites every task. Append; correct a fact only with "(
 - Root cause (suspected): the write-scope guard matches globs, so a bare directory path with a trailing `/` matches no file inside it.
 - Fix: none yet; the recordings stay inline (deviation in `docs/designs/grok-cli-backend.md`).
 - Lesson: give a coder a glob (`tests/fixtures/<dir>/**`), never a bare directory, in `files.write`.
+
+## install: `last_embedded` blind to cargo 1.100 build layout (2026-12-06)
+
+- Symptom: every `cargo xtask install` logged `embed: touched ...crates\common\build.rs so the build embeds the root config` and rebuilt common, bot, memory, harness, saengharness (~2 min), config unchanged.
+- Root cause (confirmed): `last_embedded` (`xtask/src/install.rs`) only scanned `target/release/build/common-<hash>/out`; cargo 1.100 writes `target/release/build/common/<hash>/out`, so it always returned `None`.
+- Fix: scan both layouts, newest `embedded_config.rs` wins; test `prepare_root` covers the new layout.
+- Lesson: a toolchain bump can move `target/` internals; path scans of cargo's build dir must accept every layout and be tested against the pinned toolchain's real one.
