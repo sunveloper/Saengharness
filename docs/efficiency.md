@@ -69,7 +69,7 @@ sees the previous text. Each kept stage adds a `StageReport` (`Stage::Filter(lab
     (`FAIL src/a.test.js`), `fatal:`, `npm ERR!`, `assertion .. failed`; word-boundary matched,
     so `thiserror` and `error_handler.rs` are not needles.
   - Marker: `[elided N lines, M tokens; full output: <stash_dir>/<hash12>.log; read it with read_files offset/limit or code_search]`;
-    for `git diff` / `git show` (`filters::is_diff_or_show`) `; page: git diff --stat, then git diff <range> -- <path>` follows `code_search`;
+    for any command with a `git diff` / `git show` segment, also chained (`&&`, `;`) or piped (`| head`), incl. `git -C x diff` (`filters::has_diff_or_show`; filters still use the single-command `is_diff_or_show`) `; page: git diff --stat, then git diff <range> -- <path>` follows `code_search`;
     when middle needles past the cap were dropped the tail before `]` reads `; K more error lines in the stash`.
   - `needles_survive`: every needle line of the stage input is in the output, or the marker's K
     covers every missing one.

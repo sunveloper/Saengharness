@@ -1641,4 +1641,16 @@ fn git_diff_elision_marker_names_the_paging_form() {
     assert!(marker_of("git diff").contains(hint));
     assert!(marker_of("git show HEAD").contains(hint));
     assert!(!marker_of("git log").contains("page:"));
+    for cmd in [
+        "cd x && git diff",
+        "git status; git show HEAD",
+        "git diff | head -n 500",
+        "git -C x diff",
+        "git --no-pager show HEAD",
+        "git --no-pager diff HEAD~1 | cat",
+    ] {
+        assert!(marker_of(cmd).contains(hint), "{cmd}");
+    }
+    assert!(!marker_of("git log | head -n 500").contains("page:"));
+    assert!(!marker_of("echo git diff && ls").contains("page:"));
 }

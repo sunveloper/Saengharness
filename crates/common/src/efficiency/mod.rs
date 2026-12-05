@@ -228,7 +228,8 @@ pub fn compact(input: &Input, cfg: &Config, tokens: &dyn Fn(&str) -> usize) -> O
         let hash = hash12(input.text);
         // D3 holds whatever `cfg.filters` is: read the raw command, not the filter gate.
         let vcs = class == ToolClass::Exec && input.command.is_some_and(filters::is_vcs);
-        let paged = class == ToolClass::Exec && input.command.is_some_and(filters::is_diff_or_show);
+        let paged =
+            class == ToolClass::Exec && input.command.is_some_and(filters::has_diff_or_show);
         if let Some(cand) = elide::elide(&text, class, vcs, paged, cfg, dir, &hash, tokens) {
             let ok = never_worse(&text, &cand, tokens)
                 && pays(tokens(&text), tokens(&cand))
