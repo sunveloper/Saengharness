@@ -16,6 +16,7 @@ mod agy_rename;
 mod agy_run;
 mod agy_stream;
 mod agy_turn;
+mod agy_usage;
 mod agy_watch;
 mod anvil_rename;
 mod approval_card;
