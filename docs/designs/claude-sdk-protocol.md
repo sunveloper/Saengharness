@@ -85,6 +85,18 @@ patching, no prompt-injection to suppress tools, no proxying.
 - The SDK control protocol is not a published spec; flag and subtype names come from the SDK and can change
   with a CLI release. Mitigation: spike fixtures + `CLAUDE_TRANSPORT = "print"` fallback.
 
+## Deviations (drift review 2026-12-05)
+- G3 partial: `initialize` is sent with no hooks/MCP/system-prompt extras; `set_model` and `set_permission_mode`
+  exist in `claude/sdk.rs` but have no caller, and the init model list is not used for the dashboard. Reason:
+  one process per turn, so the model and effort still go in argv (`--model`, `--effort`) as before.
+  Unblock: a long-lived process or a dashboard model list from the CLI.
+- `SdkClient<W>` takes the reader per call instead of `SdkClient<R, W>`: same seam for tests.
+- Permission policy = allow all + deny list; no "ask the owner" mode yet (G2 later step).
+- Default `CLAUDE_DISALLOWED_TOOLS` = OpenBot's set minus `Agent(claude-code-guide)` (absent from the recorded
+  CLI 2.1.334 init lists).
+- Log fields differ slightly between lines (`docs/claude.md` lists the actual ones).
+- No live Discord turn on the SDK transport yet; covered by scripted-CLI tests and the recorded fixtures.
+
 ## Verification
 - `cargo test -p bot --test all claude_sdk`
 - `cargo test -p bot --test all claude` (whole claude group, both transports)
