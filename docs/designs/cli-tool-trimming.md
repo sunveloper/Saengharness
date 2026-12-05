@@ -28,10 +28,19 @@ for a live recording of their tool names (next round).
 - T3 claude MCP: tools the bot injects (`--mcp-config`, `--allowedTools mcp__...`, `hooks.rs`) keep
   working: `--tools` limits built-ins only. Verified by the recorded init `tools` list.
 - T4 codex: `CODEX_DISABLED_FEATURES` default
-  `["view_image","image_generation","browser_use","computer_use","apps","skill_search","sleep_tool","memories","hooks"]`;
-  every name must exist in `codex features list` (CLI 0.173.0); a name the CLI lacks is dropped
-  from the default with a note here. `shell_tool` and `unified_exec` never listed (they carry the
-  shell).
+  `["image_generation","browser_use","computer_use","apps","sleep_tool"]` (owner revise 2026-12-05:
+  asked what to keep; `codex features list`, CLI 0.173.0, all five `stable true`).
+  - Kept on, Anvil twins: `shell_tool` + `unified_exec` (shell; `run_terminal_command`/`task_output`),
+    `view_image` (`read_files` returns images), `skill_search` (`skill`), `multi_agent`
+    (deprecated, still `true`; `agent`, same reason claude keeps `Task`). Web search stays on
+    `CODEX_WEB_SEARCH`.
+  - Kept on, not model tools (no token saving): `hooks` (the owner's `~/.codex` hooks), `plugins`
+    (skills may ship as plugins).
+  - Already off by CLI default or by `codex/config.rs`: `memories`, `multi_agent_v2`, `goals`,
+    `tool_suggest`, `recommended_plugins`, `request_permissions_tool`, request-user-input.
+  - Dropped: `image_generation`, `browser_use` (Anvil has `browser` only on a separate agent),
+    `computer_use`, `apps` (ChatGPT connectors), `sleep_tool`.
+  - A name the CLI lacks is dropped from the default with a note in Deviations.
 
 ## Non-goals
 - grok (`--tools` on `agent stdio` unverified) and agy (`disabledTools` names unknown).
@@ -59,5 +68,5 @@ for a live recording of their tool names (next round).
 - A dropped claude built-in the owner misses: restore by editing `CLAUDE_TOOLS` in `config.toml`, no
   code change.
 - `--tools` naming an unknown tool: CLI behaviour unknown (error or silent skip); step 2 checks it.
-- codex `memories` / `hooks` off: the owner's own `~/.codex` hooks and memories stop applying to bot
-  turns.
+- codex `apps` off: ChatGPT connectors (Drive, GitHub app, ...) are unreachable from bot turns;
+  restore through `CODEX_DISABLED_FEATURES`.
