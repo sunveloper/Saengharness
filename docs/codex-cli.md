@@ -81,7 +81,7 @@ Codex CLI through its own JSON-RPC server `codex app-server` (stdio, one JSON ob
   `account` = signed in), up to `CODEX_LOGIN_TIMEOUT_S`; past it `account/login/cancel {loginId}` +
   timeout reply. The verdict posts on a spawned task. A second `!codex login` while one runs = busy.
 - Fallback: `account/login/start` answering `-32601` spawns `codex [-c ..] login --device-auth` and
-  scrapes URL + code (`grok::login::scrape`); exit 0 = signed in. Real wording unverified (no real
+  scrapes URL + code (`grok::login::scrape`); exit 0 = signed in. After an exit in the prompt loop the CLI is killed and `grok::login::drain_reader` waits up to 500 ms for the `codex-login-out` thread before the final scrape (INFO `op=login.reader_drain`). Real wording unverified (no real
   sign-in is ever run from the dev machine; tests use scripted servers only).
 - `!codex logout`: `codex [-c ..] logout`, reply done / `exit <n>` + tail.
 - Parsed ahead of the shorthand (`dispatch::COMMANDS`); bare `!codex` / `!chatgpt` = backend switch.

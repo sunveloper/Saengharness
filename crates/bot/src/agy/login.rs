@@ -331,9 +331,9 @@ fn run_flow(
                     .push_str(&String::from_utf8_lossy(&buf[..n]));
             }
         });
-    if let Err(e) = read {
-        tracing::warn!(error = %e, "agy: login output reader not started");
-    }
+    let reader_thread = read
+        .inspect_err(|e| tracing::warn!(error = %e, "agy: login output reader not started"))
+        .ok();
     let stderr = conn.stderr.clone();
     let seen = || {
         let out = output
@@ -393,6 +393,7 @@ fn run_flow(
             Ok(())
         }
         Some(c) => {
+            drain_reader(reader_thread);
             let tail = common::text::clip_chars(seen().trim(), 300).to_owned();
             tracing::warn!(op = "exit", code = c, len = tail.len(), "agy: login failed");
             Err(failed_text(&format!(
@@ -409,6 +410,22 @@ fn run_flow(
             Err(failed_text("the CLI did not finish after the code"))
         }
     }
+}
+
+/// After the CLI exited, give the `agy-login-out` thread (up to 500 ms) time to push the last bytes
+/// before the output tail is read; the kill already closed the pipe, so it ends at once.
+fn drain_reader(reader: Option<std::thread::JoinHandle<()>>) {
+    let Some(reader) = reader else { return };
+    let start = Instant::now();
+    while !reader.is_finished() && start.elapsed() < Duration::from_millis(500) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    tracing::info!(
+        op = "login.reader_drain",
+        ms = start.elapsed().as_millis() as u64,
+        finished = reader.is_finished(),
+        "agy: login output drained"
+    );
 }
 
 /// The CLI output with its links cut (a sign-in link must not land in a reply twice).

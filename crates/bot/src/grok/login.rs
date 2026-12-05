@@ -315,9 +315,9 @@ fn run_flow(
                     .push_str(&String::from_utf8_lossy(&buf[..n]));
             }
         });
-    if let Err(e) = read {
-        tracing::warn!(error = %e, "grok: login output reader not started");
-    }
+    let reader_thread = read
+        .inspect_err(|e| tracing::warn!(error = %e, "grok: login output reader not started"))
+        .ok();
     let end = Instant::now() + waits.prompt;
     let mut seen: Option<(DeviceCode, Instant)> = None;
     let mut exited = None;
@@ -338,6 +338,9 @@ fn run_flow(
     };
     let Some(device) = device else {
         (conn.kill)();
+        if exited.is_some() {
+            drain_reader(reader_thread);
+        }
         let tail = common::text::clip_chars(output.text().trim(), 300).to_owned();
         tracing::warn!(
             op = "prompt",
@@ -366,6 +369,7 @@ fn run_flow(
             Ok(())
         }
         Some(c) => {
+            drain_reader(reader_thread);
             let tail = common::text::clip_chars(output.text().trim(), 300).to_owned();
             tracing::warn!(
                 op = "exit",
@@ -388,6 +392,22 @@ fn run_flow(
             )))
         }
     }
+}
+
+/// After the CLI exited, give the `grok-login-out` thread (up to 500 ms) time to push the last
+/// bytes before the output tail is read; the kill already closed the pipe, so it ends at once.
+pub(crate) fn drain_reader(reader: Option<std::thread::JoinHandle<()>>) {
+    let Some(reader) = reader else { return };
+    let start = Instant::now();
+    while !reader.is_finished() && start.elapsed() < Duration::from_millis(500) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    tracing::info!(
+        op = "login.reader_drain",
+        ms = start.elapsed().as_millis() as u64,
+        finished = reader.is_finished(),
+        "grok: login output drained"
+    );
 }
 
 /// A failed exit, with the output's links cut (a sign-in URL must not land in a reply twice).

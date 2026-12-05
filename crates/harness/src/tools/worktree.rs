@@ -231,6 +231,42 @@ pub fn next_free_name(
     }
 }
 
+/// Max `worktree add` attempts when another thread takes the picked name in between.
+const ADD_ATTEMPTS: u32 = 5;
+
+/// [`next_free_name`] then `add(name)`; an `already exists` failure (a concurrent spawn took the
+/// name after the check) retries with the next free name strictly after it, `ADD_ATTEMPTS` tries
+/// in all. `Err((name, error))` = the last failed name and its error.
+pub fn add_free_name(
+    root: &Path,
+    start: chrono::NaiveDateTime,
+    taken: impl Fn(&str) -> bool,
+    mut add: impl FnMut(&str) -> Result<(), String>,
+) -> Result<String, (String, String)> {
+    let mut at = start;
+    let mut attempt = 1;
+    loop {
+        let name = next_free_name(root, at, &taken);
+        let e = match add(&name) {
+            Ok(()) => return Ok(name),
+            Err(e) => e,
+        };
+        let failed = chrono::NaiveDateTime::parse_from_str(&name, "%Y-%m-%d-%H%M%S");
+        match failed {
+            Ok(t) if e.contains("already exists") && attempt < ADD_ATTEMPTS => {
+                attempt += 1;
+                log(
+                    Level::Info,
+                    "agent: worktree name taken, retrying",
+                    json!({"op": "worktree.name_retry", "name": name, "attempt": attempt}),
+                );
+                at = t + chrono::Duration::seconds(1);
+            }
+            _ => return Err((name, e)),
+        }
+    }
+}
+
 /// D-W2 (docs/designs/worktree-lifecycle.md): `agent {cwd: "new"}`. Runs, from the caller's tree
 /// `caller`, `git worktree add <main>-wt/<name> -b <name> HEAD` and returns the new dir. `Err` =
 /// the refusal text (untagged): read-only child, not a git tree, or the git error tail.
@@ -244,9 +280,14 @@ pub fn new_worktree(agent: &str, caller: &Path, read_only: bool) -> Result<PathB
     }
     let main = common::worktree_gc::main_worktree(caller).ok_or_else(not_git)?;
     let root = common::worktree_gc::wt_root(&main);
-    // ponytail: name check then add is not atomic; a concurrent spawn on the same name fails at
-    // `worktree add` and is refused (retry the call). Add a retry loop if that ever bites.
-    let name = next_free_name(&root, chrono::Local::now().naive_local(), |b| {
+    let from = git(caller, &["rev-parse", "HEAD"]).unwrap_or_default(); // silent-ok: log detail only
+    let opts = common::process::GitOpts {
+        scrub_env: true,
+        timeout: Some(std::time::Duration::from_secs(60)),
+        ..Default::default()
+    };
+    // Name check then add is not atomic: `add_free_name` retries an `already exists` collision.
+    let taken = |b: &str| {
         git(
             caller,
             &[
@@ -257,25 +298,16 @@ pub fn new_worktree(agent: &str, caller: &Path, read_only: bool) -> Result<PathB
             ],
         )
         .is_some()
-    });
-    let dir = root.join(&name);
-    let from = git(caller, &["rev-parse", "HEAD"]).unwrap_or_default(); // silent-ok: log detail only
-    let opts = common::process::GitOpts {
-        scrub_env: true,
-        timeout: Some(std::time::Duration::from_secs(60)),
-        ..Default::default()
     };
-    let dir_text = dir.to_string_lossy().into_owned();
-    let args = [
-        "worktree",
-        "add",
-        dir_text.as_str(),
-        "-b",
-        name.as_str(),
-        "HEAD",
-    ];
-    match common::process::git_text(caller, &args, &opts) {
-        Ok(_) => {
+    let result = add_free_name(&root, chrono::Local::now().naive_local(), taken, |n| {
+        let dir_text = root.join(n).to_string_lossy().into_owned();
+        let args = ["worktree", "add", dir_text.as_str(), "-b", n, "HEAD"];
+        common::process::git_text(caller, &args, &opts).map(|_| ())
+    });
+    match result {
+        Ok(name) => {
+            let dir = root.join(&name);
+            let dir_text = dir.to_string_lossy().into_owned();
             log(
                 Level::Info,
                 "agent: worktree created",
@@ -283,7 +315,8 @@ pub fn new_worktree(agent: &str, caller: &Path, read_only: bool) -> Result<PathB
             );
             Ok(dir)
         }
-        Err(e) => {
+        Err((name, e)) => {
+            let dir_text = root.join(&name).to_string_lossy().into_owned();
             let lines: Vec<&str> = e.lines().filter(|l| !l.trim().is_empty()).collect();
             let tail = lines[lines.len().saturating_sub(3)..].join("\n");
             log(

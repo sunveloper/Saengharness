@@ -1,6 +1,6 @@
 # grok-cli backend
 
-Backend key `grok` (label `Grok`, emoji 🅧): the unmodified Grok Build CLI over ACP, one
+Backend key `grok` (label `Grok`, emoji 🌌): the unmodified Grok Build CLI over ACP, one
 `grok agent stdio` process per turn, driven by the shared client `crates/bot/src/agy/acp.rs` with
 `Flavor::Grok`. Since 2026-12-05. Design [grok-cli-backend](designs/grok-cli-backend.md). Not the
 Anvil provider `grok` ([grok](grok.md), `crates/bot/src/grok_api/`): that one is untouched.
@@ -64,7 +64,9 @@ Anvil provider `grok` ([grok](grok.md), `crates/bot/src/grok_api/`): that one is
   or `user_code=`/`code=` in the URL; ANSI stripped). Posts URL + code (`prompt_text`), then the
   verdict on a spawned task once the CLI exits: exit 0 = signed in; non-zero = `exit <n>` + output
   tail (links stripped); no exit within `GROK_LOGIN_TIMEOUT_S` = kill + timeout reply. A second
-  `!grok login` while one runs = busy reply. Real output wording unverified (scraper designed on a
+  `!grok login` while one runs = busy reply. After an exit, `drain_reader` waits up to 500 ms for the
+  `grok-login-out` reader thread before the tail is read (INFO `op=login.reader_drain ms finished`;
+  without it a fast error exit lost its last output). Real output wording unverified (scraper designed on a
   made-up sample; never ran a real login on the dev machine).
 - `!grok logout`: `grok --no-auto-update logout`, reply done / `exit <n>` + tail.
 - Parsed ahead of the shorthand (`dispatch::COMMANDS`); bare `!grok` stays the backend switch.
