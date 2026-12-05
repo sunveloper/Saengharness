@@ -248,7 +248,7 @@ async fn batch3_texts_render_in_english() {
         pending.title.clone().unwrap(),
         bot::retired::research().to_owned(),
         bot::retired::usage().to_owned(),
-        bot::retired::reply("codex").unwrap(),
+        bot::retired::reply("copilot").unwrap(),
         bot::memory_ui::usage().to_owned(),
         bot::memory_ui::none_pending().to_owned(),
         bot::claude::account::Reason::MainOver.text().to_owned(),

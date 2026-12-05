@@ -80,6 +80,14 @@
               },
               "label": "Grok",
               "value": "grok"
+            },
+            {
+              "default": false,
+              "emoji": {
+                "name": "🌀"
+              },
+              "label": "ChatGPT",
+              "value": "codex"
             }
           ],
           "custom_id": "saengharness:main_dashboard:backend",

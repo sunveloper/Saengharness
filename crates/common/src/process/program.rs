@@ -30,6 +30,8 @@ pub enum Program {
     Agy,
     /// The Grok Build CLI (`grok`).
     Grok,
+    /// The OpenAI Codex CLI (`codex`, run as `codex app-server`).
+    Codex,
     /// `git`.
     Git,
     /// Git-for-Windows' bundled `bash.exe`.
@@ -71,6 +73,8 @@ pub struct ProgramInputs {
     pub agy_command: Option<String>,
     /// Configured `grok` path, else PATH search (`GROK_COMMAND`).
     pub grok_command: Option<String>,
+    /// Configured `codex` path, else PATH search (`CODEX_COMMAND`).
+    pub codex_command: Option<String>,
     /// Configured `git` path, else PATH search.
     pub git_command: Option<String>,
     /// Configured Git Bash (`bash.exe` / `sh.exe` / `bash` / `sh`): wins over every search; a
@@ -102,6 +106,7 @@ impl Program {
             Program::Claude => bare(resolve_cmd(inputs.claude_command.as_deref(), "claude")?),
             Program::Agy => bare(resolve_cmd(inputs.agy_command.as_deref(), "agy")?),
             Program::Grok => bare(resolve_cmd(inputs.grok_command.as_deref(), "grok")?),
+            Program::Codex => bare(resolve_cmd(inputs.codex_command.as_deref(), "codex")?),
             Program::Git => bare(resolve_cmd(inputs.git_command.as_deref(), "git")?),
             Program::GitBash => bare(git_bash(inputs)?),
             Program::SelfExe => match &inputs.self_exe {
@@ -496,17 +501,20 @@ mod tests {
         let claude = stub(tmp.path(), "bin/claude.cmd");
         let agy = stub(tmp.path(), "bin/agy.cmd");
         let grok = stub(tmp.path(), "bin/grok.exe");
+        let codex = stub(tmp.path(), "bin/codex.cmd");
         let git = stub(tmp.path(), "bin/git.exe");
         let inputs = inputs_with(|i| {
             i.claude_command = Some(claude.to_str().unwrap().into());
             i.agy_command = Some(agy.to_str().unwrap().into());
             i.grok_command = Some(grok.to_str().unwrap().into());
+            i.codex_command = Some(codex.to_str().unwrap().into());
             i.git_command = Some(git.to_str().unwrap().into());
         });
         for (prog, want) in [
             (Program::Claude, &claude),
             (Program::Agy, &agy),
             (Program::Grok, &grok),
+            (Program::Codex, &codex),
             (Program::Git, &git),
         ] {
             let r = prog.resolve(&inputs).unwrap();

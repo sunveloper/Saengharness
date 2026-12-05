@@ -551,6 +551,62 @@ pub async fn grok_logout_command(login: Option<Arc<crate::grok::login::Login>>) 
     }
 }
 
+/// `!codex login`: starts the Codex CLI device sign-in. `Ok` = the URL + code reply and the
+/// verdict to await ([`codex_login_verdict`]); `Err` = the reply.
+pub async fn codex_login_start(
+    login: Option<Arc<crate::codex::login::Login>>,
+) -> Result<(String, crate::codex::login::Verdict), String> {
+    let Some(login) = login else {
+        return Err(codex_not_wired().to_owned());
+    };
+    match tokio::task::spawn_blocking(move || login.start()).await {
+        Ok(Ok((device, verdict))) => Ok((crate::codex::login::prompt_text(&device), verdict)),
+        Ok(Err(text)) => Err(text),
+        Err(e) => {
+            tracing::error!(error = %e, op = "start", "codex: login task failed");
+            Err(format!("❌ {e}"))
+        }
+    }
+}
+
+/// The reply once the sign-in finished (or timed out).
+pub async fn codex_login_verdict(verdict: crate::codex::login::Verdict) -> String {
+    match tokio::task::spawn_blocking(move || verdict.recv()).await {
+        Ok(Ok(Ok(()))) => crate::codex::login::signed_in_text().to_owned(),
+        Ok(Ok(Err(text))) => text,
+        Ok(Err(e)) => {
+            tracing::error!(error = %e, op = "verdict wait", "codex: login failed");
+            crate::codex::login::failed_text("no verdict from the sign-in")
+        }
+        Err(e) => {
+            tracing::error!(error = %e, op = "verdict", "codex: login task failed");
+            format!("❌ {e}")
+        }
+    }
+}
+
+/// `!codex logout`: the CLI's own `codex logout`; returns the verdict text.
+pub async fn codex_logout_command(login: Option<Arc<crate::codex::login::Login>>) -> String {
+    let Some(login) = login else {
+        return codex_not_wired().to_owned();
+    };
+    match tokio::task::spawn_blocking(move || login.logout()).await {
+        Ok(Ok(())) => crate::codex::login::signed_out_text().to_owned(),
+        Ok(Err(text)) => text,
+        Err(e) => {
+            tracing::error!(error = %e, op = "logout", "codex: logout task failed");
+            format!("❌ {e}")
+        }
+    }
+}
+
+fn codex_not_wired() -> &'static str {
+    crate::t!(
+        th: "❌ sign in ChatGPT (Codex CLI) ยังไม่ได้ต่อสาย",
+        en: "❌ ChatGPT (Codex CLI) sign-in is not wired"
+    )
+}
+
 fn grok_not_wired() -> &'static str {
     crate::t!(
         th: "❌ sign in Grok ยังไม่ได้ต่อสาย",
@@ -657,6 +713,31 @@ impl Dispatcher {
             "!grok logout" => {
                 tracing::info!(channel = cid, "cmd: grok logout");
                 let reply = grok_logout_command(crate::grok::login::installed()).await;
+                self.say(channel, &reply).await;
+            }
+            "!codex login" => {
+                tracing::info!(channel = cid, "cmd: codex login");
+                match codex_login_start(crate::codex::login::installed()).await {
+                    Ok((prompt, verdict)) => {
+                        self.say(channel, &prompt).await;
+                        // The device flow may take minutes: the verdict posts on its own task.
+                        let out = self.out.clone();
+                        tokio::spawn(async move {
+                            let reply = Message {
+                                content: codex_login_verdict(verdict).await,
+                                ..Message::default()
+                            };
+                            if let Err(error) = out.send(channel, &reply).await {
+                                tracing::warn!(channel = channel.get(), %error, "codex: login verdict not sent");
+                            }
+                        });
+                    }
+                    Err(reply) => self.say(channel, &reply).await,
+                }
+            }
+            "!codex logout" => {
+                tracing::info!(channel = cid, "cmd: codex logout");
+                let reply = codex_logout_command(crate::codex::login::installed()).await;
                 self.say(channel, &reply).await;
             }
             "!backend" => {

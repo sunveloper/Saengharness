@@ -154,8 +154,11 @@ fn run_forwards_the_prompt_to_a_real_backend_turn_and_returns_its_reply() {
 #[test]
 fn run_of_a_retired_backend_returns_the_refusal_without_spawning() {
     let r = rig("");
-    let reply = r.host.run("codex", "hi", CID, JOB);
-    assert!(reply.starts_with("❌ backend `codex` ถูกถอดออก"), "{reply}");
+    let reply = r.host.run("copilot", "hi", CID, JOB);
+    assert!(
+        reply.starts_with("❌ backend `copilot` ถูกถอดออก"),
+        "{reply}"
+    );
     assert!(r.seen.lock().unwrap().is_empty());
 }
 

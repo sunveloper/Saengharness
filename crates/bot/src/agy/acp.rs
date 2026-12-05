@@ -204,16 +204,19 @@ enum SpawnPrefix {
     Agy,
     Claude,
     Grok,
+    Codex,
 }
 
 /// One log line under the spawning backend's prefix: `agy: acp <event>` for `Program::Agy`,
 /// `claude: sdk <event>` for `Program::Claude` (the SDK transport, `claude::sdk::real_spawn`),
-/// `grok: acp <event>` for `Program::Grok` (`grok agent stdio`).
+/// `grok: acp <event>` for `Program::Grok` (`grok agent stdio`), `codex: app-server <event>` for
+/// `Program::Codex` (`codex app-server`).
 macro_rules! spawn_log {
     ($who:expr, $level:ident, $event:literal, $($field:tt)*) => {
         match $who {
             SpawnPrefix::Claude => tracing::$level!($($field)* concat!("claude: sdk ", $event)),
             SpawnPrefix::Grok => tracing::$level!($($field)* concat!("grok: acp ", $event)),
+            SpawnPrefix::Codex => tracing::$level!($($field)* concat!("codex: app-server ", $event)),
             SpawnPrefix::Agy => tracing::$level!($($field)* concat!("agy: acp ", $event)),
         }
     };
@@ -225,6 +228,7 @@ pub fn spawn_program(program: common::process::Program) -> Arc<Spawn> {
     let who = match program {
         common::process::Program::Claude => SpawnPrefix::Claude,
         common::process::Program::Grok => SpawnPrefix::Grok,
+        common::process::Program::Codex => SpawnPrefix::Codex,
         _ => SpawnPrefix::Agy,
     };
     Arc::new(move |launch, procs| {
