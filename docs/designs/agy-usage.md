@@ -52,6 +52,22 @@ card show no 5h% / 7d% for an agy thread. Root cause (scout, confirmed): `Backen
 - D6 Fixture: one recorded answer in `crates/bot/tests/fixtures/agy_usage.json` (redacted), plus
   hand-made cases: billed-prompt answer, unknown shape, untouched bucket, two buckets same window.
 
+## Spike result (2026-12-06, owner machine, agy on PATH)
+- Run from Git Bash without `MSYS_NO_PATHCONV=1`: MSYS rewrote `/usage` to
+  `C:/Program Files/Git/usage`, the CLI took it as a prompt: `num_turns: 1`, non-empty
+  `conversation_id`, 17,960 tokens billed. D2 caught exactly this shape. The bot spawns with an
+  argument list (no MSYS), so it passes `/usage` verbatim; tests must too.
+- Correct run: exit 0, ~0 s, `num_turns: 0`, `conversation_id: ""` (empty string, not absent),
+  `usage.total_tokens: 0`, `response` = tab-separated text table, `command.data.groups` = two
+  groups: `Gemini Models` (bucket ids `gemini-weekly`, `gemini-5h`) and `Claude and GPT models`
+  (`3p-weekly`, `3p-5h`). Shape matches D3.
+- Untouched bucket: `remaining_fraction: 1` (integer JSON) and `reset_time:
+  "1970-01-01T00:00:00Z"`: treat a reset at or before unix 0 as no reset.
+- Group choice refined: a thread whose agy model is a Claude/GPT model reads the group whose
+  bucket ids start with `3p-`; otherwise the group with ids starting `gemini-`; else the first
+  group with a 5h or weekly bucket.
+- Fixture: the correct run's stdout, unchanged (no email, no account id in it).
+
 ## Implementation plan
 1. Spike (orchestrator/owner machine, read-only): run the D1 command once with the owner's
    signed-in agy, confirm the JSON shape and that it reports `num_turns` 0 / no
