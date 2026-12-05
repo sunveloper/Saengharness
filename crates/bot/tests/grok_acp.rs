@@ -426,11 +426,13 @@ fn x_ai_requests_are_refused_and_retry_notice_does_not_break_the_turn() {
 
 // ---- grok_feature_env ----
 
-const ALL_OFF: [&str; 4] = [
+const ALL_OFF: [&str; 6] = [
     "GROK_FEEDBACK_ENABLED",
     "GROK_WORKFLOWS",
     "GROK_TURN_SUMMARY",
     "GROK_CLAUDE_SKILLS_ENABLED",
+    "GROK_IMAGE_GEN",
+    "GROK_VIDEO_GEN",
 ];
 
 fn vars(out: &[(String, String)]) -> Vec<&str> {
@@ -439,7 +441,7 @@ fn vars(out: &[(String, String)]) -> Vec<&str> {
 }
 
 #[test]
-fn features_unset_and_no_layer_turn_all_four_off() {
+fn features_unset_and_no_layer_turn_all_six_off() {
     let home = tempfile::tempdir().unwrap();
     assert_eq!(vars(&grok_feature_env(&|_| None, home.path())), ALL_OFF);
 }
@@ -447,13 +449,14 @@ fn features_unset_and_no_layer_turn_all_four_off() {
 #[test]
 fn features_env_set_is_left_alone() {
     let home = tempfile::tempdir().unwrap();
-    let env = |k: &str| (k == "GROK_WORKFLOWS").then(|| "1".to_string());
+    let env = |k: &str| matches!(k, "GROK_WORKFLOWS" | "GROK_IMAGE_GEN").then(|| "1".to_string());
     assert_eq!(
         vars(&grok_feature_env(&env, home.path())),
         [
             "GROK_FEEDBACK_ENABLED",
             "GROK_TURN_SUMMARY",
-            "GROK_CLAUDE_SKILLS_ENABLED"
+            "GROK_CLAUDE_SKILLS_ENABLED",
+            "GROK_VIDEO_GEN"
         ]
     );
 }
@@ -463,7 +466,7 @@ fn features_key_in_a_layer_is_left_alone() {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(
         home.path().join("config.toml"),
-        "[features]\nfeedback = true\n",
+        "[features]\nfeedback = true\nimage_gen = true\n",
     )
     .unwrap();
     let extra = home.path().join("extra.json");
@@ -471,7 +474,9 @@ fn features_key_in_a_layer_is_left_alone() {
     let extra_s = extra.to_string_lossy().to_string();
     let env = move |k: &str| match k {
         "GROK_CONFIG_PATH" => Some(extra_s.clone()),
-        "GROK_CONFIG" => Some(r#"{"workflows": {"enabled": true}}"#.to_string()),
+        "GROK_CONFIG" => Some(
+            r#"{"workflows": {"enabled": true}, "features": {"video_gen": false}}"#.to_string(),
+        ),
         _ => None,
     };
     assert_eq!(

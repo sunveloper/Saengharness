@@ -22,7 +22,8 @@ Noncommercial, so no code is copied. The Anvil provider `grok` (`[provider_grok]
   the device URL + code to Discord; the bot never opens `~/.grok/auth.json` from this backend.
 - G6 Feature switches: `GROK_FEEDBACK_ENABLED`, `GROK_WORKFLOWS`, `GROK_TURN_SUMMARY`,
   `GROK_CLAUDE_SKILLS_ENABLED` set to `0` in the child env unless the owner set the env var or the
-  matching key exists in a Grok config layer (openbot `grokFeatureEnvironment`).
+  matching key exists in a Grok config layer (openbot `grokFeatureEnvironment`). 2 more added
+  2026-12-05 by [cli-tool-trimming](cli-tool-trimming.md): `GROK_IMAGE_GEN`, `GROK_VIDEO_GEN`.
 - G7 Terms guard: unmodified CLI, its supported stdio agent mode, its own sign-in, no token read or copy
   by this backend, no direct `cli-chat-proxy.grok.com` call, no account pool or rotation, never exposed
   as an OpenAI-compatible endpoint.
@@ -106,7 +107,8 @@ Noncommercial, so no code is copied. The Anvil provider `grok` (`[provider_grok]
 - Feature env (G6), `crates/bot/src/grok/features.rs` `grok_feature_env(env, grok_home) ->
   Vec<(String, String)>`: switches `features.feedback` / `GROK_FEEDBACK_ENABLED`, `workflows.enabled` /
   `GROK_WORKFLOWS`, `features.turn_summary` / `GROK_TURN_SUMMARY`, `compat.claude.skills` /
-  `GROK_CLAUDE_SKILLS_ENABLED`. Layers read: `<grok_home>/managed_config.toml`,
+  `GROK_CLAUDE_SKILLS_ENABLED`, `features.image_gen` / `GROK_IMAGE_GEN`, `features.video_gen` /
+  `GROK_VIDEO_GEN` (last two from cli-tool-trimming). Layers read: `<grok_home>/managed_config.toml`,
   `<grok_home>/config.toml`, env `GROK_CONFIG_PATH` (TOML, or JSON when it ends `.json`), env
   `GROK_CONFIG` (inline JSON). These are CLI settings files, not credentials (`auth.json` is never
   read). A switch gets `"0"` when its env var is unset/blank AND no layer has the dotted key. A layer
