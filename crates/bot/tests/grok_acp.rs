@@ -81,126 +81,31 @@ fn no_progress() -> impl FnMut(&Progress) {
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(10);
 
 // ---- recorded exchanges (grok 1.0.97, signed in, redacted) ----
-// Lines `{"dir":"out"|"in","msg"}` as in `tests/fixtures/agy_acp/`. Kept inline: the coder's
-// write guard refused `tests/fixtures/grok_acp/` (brief GK1); moving them there is a caller task.
+// `tests/fixtures/grok_acp/*.jsonl`, lines `{"dir":"out"|"in","msg"}` as in `tests/fixtures/agy_acp/`.
 // Noise trimmed: `_x.ai/session/setup`, `_x.ai/models|announcements|settings/update`,
 // `_x.ai/queue|sessions/changed`, `available_commands_update`, tool `rawInput`/`content`.
 
 const REC_CWD: &str = "C:/example/work";
 const REC_SESSION: &str = "00000000-0000-4000-8000-000000000004";
-const OUT_INIT: &str = r#"{"dir":"out","msg":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientInfo":{"name":"saengharness","version":"0.1.0"},"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}}}}"#;
-const IN_INIT_SIGNED_IN: &str = r#"{"dir":"in","msg":{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"audio":false,"embeddedContext":true},"mcpCapabilities":{"http":true,"sse":true},"sessionCapabilities":{"list":{},"resume":{},"close":{}},"auth":{}},"authMethods":[{"id":"cached_token","name":"cached_token","description":"Cached token from ~/.grok/auth.json"},{"id":"grok.com","name":"Grok","description":"Sign in with Grok"}],"_meta":{"currentWorkingDirectory":"C:/example/work","agentVersion":"1.0.97","agentId":"00000000-0000-4000-8000-000000000001","agentInstanceId":"00000000-0000-4000-8000-000000000002","hostname":"example-host","metadata":null,"grokShell":true,"defaultAuthMethodId":"cached_token","x.ai/mcp/sdk":true,"x.ai/pluginDirs":true,"modelState":{"currentModelId":"grok-4.7","availableModels":[{"modelId":"grok-4.7","name":"Grok 4.7"},{"modelId":"grok-4.7-build-fast","name":"Grok 4.7 Fast"},{"modelId":"grok-4.6","name":"Grok 4.6"},{"modelId":"grok-4.5","name":"Grok 4.5"}]},"mcpServers":[],"mcpApps":false,"cancelRewind":true,"sessionRecap":true,"feedbackTraceOffer":false,"voiceMode":true}}}}"#;
-const AUTH_CACHED: &str = r#"{"dir":"out","msg":{"jsonrpc":"2.0","id":2,"method":"authenticate","params":{"methodId":"cached_token"}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","id":2,"result":{"_meta":{"email":"user@example.com","auth_mode":"Oidc","team_id":"00000000-0000-4000-8000-000000000003","is_team_principal":false,"is_organization_principal":false,"team_name":null,"is_zdr":false,"team_role":null,"coding_data_retention_opt_out":true,"can_administer_team":null,"coding_data_team":"personal","show_resolved_model":false,"gate":null,"subscription_tier":"SuperGrok Plus","feedback_trace_offer":false,"backend_billed":false}}}}"#;
-const CONFIG_OPTIONS: &str = r#"[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"grok-4.7","options":[{"value":"grok-4.7","name":"Grok 4.7"},{"value":"grok-4.7-build-fast","name":"Grok 4.7 Fast"},{"value":"grok-4.6","name":"Grok 4.6"},{"value":"grok-4.5","name":"Grok 4.5"}]},{"id":"reasoning_effort","name":"Reasoning Effort","category":"thought_level","type":"select","currentValue":"xhigh","options":[{"value":"xhigh","name":"Extra High"},{"value":"high","name":"High"},{"value":"medium","name":"Medium"},{"value":"low","name":"Low"}]}]"#;
-const MODELS: &str = r#"{"currentModelId":"grok-4.7","availableModels":[{"modelId":"grok-4.7","name":"Grok 4.7","_meta":{"reasoningEfforts":["xhigh","high","medium","low"]}},{"modelId":"grok-4.7-build-fast","name":"Grok 4.7 Fast","_meta":{"reasoningEfforts":["xhigh","high","medium","low"]}},{"modelId":"grok-4.6","name":"Grok 4.6","_meta":{"reasoningEfforts":["xhigh","high","medium","low"]}},{"modelId":"grok-4.5","name":"Grok 4.5","_meta":{"reasoningEfforts":["high","medium","low"]}}]}"#;
+// `signed_in_new_prompt`: initialize, authenticate, session/new, set model, PONG prompt.
+// `signed_in_resume_tool`: a second process resumes the session; the prompt writes a file (one
+// `session/request_permission`), then answers DONE. Two model calls.
+// `signed_in_resume_gone`: resume of an id the CLI no longer has.
+// `auth_required`: `GROK_HOME` = an empty dir; `cached_token` is not advertised.
 
-/// `signed_in_new_prompt`: initialize, authenticate, session/new, set model, PONG prompt.
-fn rec_new_prompt() -> String {
-    let rest = r#"{"dir":"out","msg":{"jsonrpc":"2.0","id":3,"method":"session/new","params":{"cwd":"C:/example/work","mcpServers":[]}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","method":"_x.ai/mcp/servers_updated","params":{"mcpServers":[]}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","method":"_x.ai/mcp_initialized","params":{"sessionId":"00000000-0000-4000-8000-000000000004","mcpToolCount":0,"elapsedMs":0}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","id":3,"result":{"sessionId":"00000000-0000-4000-8000-000000000004","models":@MODELS@,"configOptions":@CONFIG@,"_meta":{"currentWorkingDirectory":"C:/example/work","isGitRepo":false,"gitRoot":null,"showNonGitWarning":false,"feedbackEnabled":true,"codebaseIndexed":[],"x.ai/sessionDetail":{"sessionId":"00000000-0000-4000-8000-000000000004","kind":"build","cwd":"C:/example/work","currentModelId":"grok-4.7"},"x.ai/memoryNotesWritable":false}}}}
-{"dir":"out","msg":{"jsonrpc":"2.0","id":4,"method":"session/set_config_option","params":{"sessionId":"00000000-0000-4000-8000-000000000004","configId":"model","value":"grok-4.7-build-fast"}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"00000000-0000-4000-8000-000000000004","update":{"sessionUpdate":"model_changed","model_id":"grok-4.7-build-fast","reasoning_effort":"xhigh"}}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","id":4,"result":{"configOptions":@CONFIG@}}}
-{"dir":"out","msg":{"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"00000000-0000-4000-8000-000000000004","prompt":[{"type":"text","text":"Reply with exactly the word PONG and nothing else."}]}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000004","update":{"sessionUpdate":"session_info_update","title":"Reply with exactly PONG only"}}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000004","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"P"}}}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000004","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ONG"}}}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"00000000-0000-4000-8000-000000000004","update":{"sessionUpdate":"response_completed","usage":{"input_tokens":16877,"output_tokens":32,"cache_read_input_tokens":1664,"cache_creation_input_tokens":0,"reasoning_tokens":30}}}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"00000000-0000-4000-8000-000000000004","update":{"sessionUpdate":"turn_completed","prompt_id":"00000000-0000-4000-8000-000000000005","stop_reason":"end_turn","usage":{"inputTokens":18541,"outputTokens":32,"totalTokens":18573,"cachedReadTokens":1664,"cacheCreationTokens":0,"reasoningTokens":30,"modelCalls":1,"apiDurationMs":35590,"costUsdTicks":695560000,"numTurns":1},"elapsed_ms":35727}}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","method":"_x.ai/session/prompt_complete","params":{"sessionId":"00000000-0000-4000-8000-000000000004","promptId":"00000000-0000-4000-8000-000000000005","stopReason":"end_turn","agentResult":null}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn","_meta":{"sessionId":"00000000-0000-4000-8000-000000000004","requestId":"00000000-0000-4000-8000-000000000005","promptId":"00000000-0000-4000-8000-000000000005","totalTokens":18582,"modelId":"grok-4.7-build-fast","inputTokens":18541,"outputTokens":32,"cachedReadTokens":1664,"reasoningTokens":30,"usage":{"inputTokens":18541,"outputTokens":32,"totalTokens":18573,"cachedReadTokens":1664,"cacheCreationTokens":0,"reasoningTokens":30,"modelCalls":1,"apiDurationMs":35590,"costUsdTicks":695560000,"numTurns":1}}}}}"#
-        .replace("@MODELS@", MODELS)
-        .replace("@CONFIG@", CONFIG_OPTIONS);
-    [OUT_INIT, IN_INIT_SIGNED_IN, AUTH_CACHED, &rest].join("\n")
-}
-
-/// `signed_in_resume_tool`: a second process resumes the session; the prompt writes a file (one
-/// `session/request_permission`), then answers DONE. Two model calls.
-fn rec_resume_tool() -> String {
-    let chunk = |t: &str| {
-        format!(
-            r#"{{"dir":"in","msg":{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{REC_SESSION}","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"{t}"}}}}}}}}}}"#
-        )
-    };
-    let words = [
-        "I'll",
-        " create",
-        " `",
-        "hello",
-        ".txt",
-        "`",
-        " with",
-        " the",
-        " text",
-        " `",
-        "hi",
-        "`",
-        " in",
-        " the",
-        " current",
-        " directory",
-        ".",
-    ];
-    let chunks: Vec<String> = words.iter().map(|w| chunk(w)).collect();
-    let head = r#"{"dir":"out","msg":{"jsonrpc":"2.0","id":3,"method":"session/resume","params":{"sessionId":"00000000-0000-4000-8000-000000000004","cwd":"C:/example/work","mcpServers":[]}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","method":"_x.ai/mcp/servers_updated","params":{"mcpServers":[]}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","method":"_x.ai/mcp_initialized","params":{"sessionId":"00000000-0000-4000-8000-000000000004","mcpToolCount":0,"elapsedMs":0}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"00000000-0000-4000-8000-000000000004","update":{"sessionUpdate":"model_changed","model_id":"grok-4.7-build-fast","reasoning_effort":"xhigh"}}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","id":3,"result":{"models":@MODELS@,"configOptions":@CONFIG@,"_meta":{"sessionId":"00000000-0000-4000-8000-000000000004","codebaseIndexed":[],"x.ai/sessionDetail":{"sessionId":"00000000-0000-4000-8000-000000000004","kind":"build","cwd":"C:/example/work","currentModelId":"grok-4.7-build-fast","title":"Reply with exactly PONG only"},"x.ai/memoryNotesWritable":false,"x.ai/session/turnCount":1}}}}
-{"dir":"out","msg":{"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"00000000-0000-4000-8000-000000000004","prompt":[{"type":"text","text":"Use your file write tool to create a file named hello.txt containing the text hi in the current directory, then reply DONE."}]}}}"#
-        .replace("@MODELS@", &MODELS.replace(r#""currentModelId":"grok-4.7""#, r#""currentModelId":"grok-4.7-build-fast""#))
-        .replace("@CONFIG@", &CONFIG_OPTIONS.replacen(r#""currentValue":"grok-4.7""#, r#""currentValue":"grok-4.7-build-fast""#, 1));
-    let tail = r#"{"dir":"in","msg":{"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"00000000-0000-4000-8000-000000000004","update":{"sessionUpdate":"response_completed","usage":{"input_tokens":187,"output_tokens":97,"cache_read_input_tokens":18432,"cache_creation_input_tokens":0,"reasoning_tokens":33}}}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000004","update":{"sessionUpdate":"tool_call","toolCallId":"call-00000000-0000-4000-8000-000000000008-0","title":"write"}}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"00000000-0000-4000-8000-000000000004","update":{"sessionUpdate":"pending_interaction","tool_call_id":"call-00000000-0000-4000-8000-000000000008-0","kind":"permission"}}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000004","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-00000000-0000-4000-8000-000000000008-0","kind":"edit","title":"Write `C:/example/work\\hello.txt`"}}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"00000000-0000-4000-8000-000000000004","toolCall":{"toolCallId":"call-00000000-0000-4000-8000-000000000008-0","kind":"edit","title":"Write `C:/example/work\\hello.txt`"},"options":[{"optionId":"allow-edits-session","name":"Yes, allow edits in work/ and memory for this session","kind":"allow_always"},{"optionId":"allow-once","name":"Yes","kind":"allow_once"},{"optionId":"reject-once","name":"No, and tell Grok what to do differently","kind":"reject_once"}]}}}
-{"dir":"out","msg":{"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected","optionId":"allow-once"}}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"00000000-0000-4000-8000-000000000004","update":{"sessionUpdate":"interaction_resolved","tool_call_id":"call-00000000-0000-4000-8000-000000000008-0"}}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000004","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-00000000-0000-4000-8000-000000000008-0","status":"completed"}}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000004","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"DONE"}}}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"00000000-0000-4000-8000-000000000004","update":{"sessionUpdate":"response_completed","usage":{"input_tokens":17102,"output_tokens":15,"cache_read_input_tokens":1664,"cache_creation_input_tokens":0,"reasoning_tokens":14}}}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"00000000-0000-4000-8000-000000000004","update":{"sessionUpdate":"turn_completed","prompt_id":"00000000-0000-4000-8000-000000000007","stop_reason":"end_turn","usage":{"inputTokens":37385,"outputTokens":112,"totalTokens":37497,"cachedReadTokens":20096,"cacheCreationTokens":0,"reasoningTokens":47,"modelCalls":2,"apiDurationMs":6475,"costUsdTicks":905960000,"numTurns":2},"elapsed_ms":6610}}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","method":"_x.ai/session/prompt_complete","params":{"sessionId":"00000000-0000-4000-8000-000000000004","promptId":"00000000-0000-4000-8000-000000000007","stopReason":"end_turn","agentResult":null}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn","_meta":{"sessionId":"00000000-0000-4000-8000-000000000004","requestId":"00000000-0000-4000-8000-000000000007","promptId":"00000000-0000-4000-8000-000000000007","totalTokens":18788,"modelId":"grok-4.7-build-fast","inputTokens":18766,"outputTokens":15,"cachedReadTokens":1664,"reasoningTokens":14,"usage":{"inputTokens":37385,"outputTokens":112,"totalTokens":37497,"cachedReadTokens":20096,"cacheCreationTokens":0,"reasoningTokens":47,"modelCalls":2,"apiDurationMs":6475,"costUsdTicks":905960000,"numTurns":2}}}}}"#;
-    [
-        OUT_INIT,
-        IN_INIT_SIGNED_IN,
-        AUTH_CACHED,
-        &head,
-        &chunks.join("\n"),
-        tail,
-    ]
-    .join("\n")
-}
-
-/// `signed_in_resume_gone`: resume of an id the CLI no longer has.
-fn rec_resume_gone() -> String {
-    let rest = r#"{"dir":"out","msg":{"jsonrpc":"2.0","id":3,"method":"session/resume","params":{"sessionId":"00000000-0000-4000-8000-000000000010","cwd":"C:/example/work","mcpServers":[]}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","method":"_x.ai/mcp/servers_updated","params":{"mcpServers":[]}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"Path not found.","data":{"detail":"The system cannot find the path specified. (os error 3)","code":"FS_NOT_FOUND"}}}}"#;
-    [OUT_INIT, IN_INIT_SIGNED_IN, AUTH_CACHED, rest].join("\n")
-}
-
-/// `auth_required`: `GROK_HOME` = an empty dir; `cached_token` is not advertised.
-const REC_AUTH_REQUIRED: &str = r#"{"dir":"out","msg":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientInfo":{"name":"saengharness","version":"0.1.0"},"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"audio":false,"embeddedContext":true},"mcpCapabilities":{"http":true,"sse":true},"sessionCapabilities":{"list":{},"resume":{},"close":{}},"auth":{}},"authMethods":[{"id":"grok.com","name":"Grok","description":"Sign in with Grok"}],"_meta":{"currentWorkingDirectory":"C:/example/work","agentVersion":"1.0.97","agentId":"00000000-0000-4000-8000-000000000001","agentInstanceId":"00000000-0000-4000-8000-000000000011","hostname":"example-host","metadata":null,"grokShell":true,"defaultAuthMethodId":null,"x.ai/mcp/sdk":true,"x.ai/pluginDirs":true,"modelState":{"currentModelId":"grok-4.6","availableModels":[{"modelId":"grok-4.6","name":"Grok 4.6"},{"modelId":"grok-4.5","name":"Grok 4.5"}]},"mcpServers":[],"mcpApps":false,"cancelRewind":true,"sessionRecap":true,"feedbackTraceOffer":false,"voiceMode":true}}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","method":"_x.ai/mcp/servers_updated","params":{"mcpServers":[]}}}
-{"dir":"out","msg":{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"C:/example/work","mcpServers":[]}}}
-{"dir":"in","msg":{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required","data":"no auth method id provided"}}}"#;
-
-/// Replay a recording: each client line must match the recorded request's method and params
-/// (initialize: method only); the recorded agent lines up to the next request are sent back.
-/// `tail` runs after the recording (scripted continuation).
-fn replay_then<F>(rec: &str, tail: F) -> (Client, JoinHandle<Vec<Value>>)
+/// Replay `tests/fixtures/grok_acp/<name>`: each client line must match the recorded request's
+/// method and params (initialize: method only); the recorded agent lines up to the next request
+/// are sent back. `tail` runs after the recording (scripted continuation).
+fn replay_then<F>(name: &str, tail: F) -> (Client, JoinHandle<Vec<Value>>)
 where
     F: FnOnce(&mut Agent, &mut Vec<Value>) + Send + 'static,
 {
+    let path = format!(
+        "{}/../../tests/fixtures/grok_acp/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
     let mut steps: Vec<(Value, Vec<Value>)> = Vec::new();
-    for line in rec.lines() {
+    for line in std::fs::read_to_string(&path).unwrap().lines() {
         let v: Value =
             serde_json::from_str(line).unwrap_or_else(|e| panic!("bad fixture {line}: {e}"));
         if v["dir"] == "out" {
@@ -227,13 +132,13 @@ where
     })
 }
 
-fn replay(rec: &str) -> (Client, JoinHandle<Vec<Value>>) {
-    replay_then(rec, |_, _| {})
+fn replay(name: &str) -> (Client, JoinHandle<Vec<Value>>) {
+    replay_then(name, |_, _| {})
 }
 
 #[test]
 fn recorded_new_session_pong_reads_usage_from_meta() {
-    let (mut c, agent) = replay(&rec_new_prompt());
+    let (mut c, agent) = replay("signed_in_new_prompt.jsonl");
     let init = c.initialize().unwrap().clone();
     assert!(init.load_session && init.resume);
     assert_eq!(init.auth_methods, [GROK_AUTH_CACHED, "grok.com"]);
@@ -279,7 +184,7 @@ fn recorded_new_session_pong_reads_usage_from_meta() {
 
 #[test]
 fn recorded_resume_tool_turn_answers_permission_and_counts_two_calls() {
-    let (mut c, agent) = replay(&rec_resume_tool());
+    let (mut c, agent) = replay("signed_in_resume_tool.jsonl");
     c.initialize().unwrap();
     let s = c.open_session(REC_CWD, Some(REC_SESSION)).unwrap();
     assert_eq!((s.id.as_str(), s.reopened), (REC_SESSION, true));
@@ -312,7 +217,7 @@ fn recorded_resume_tool_turn_answers_permission_and_counts_two_calls() {
 
 #[test]
 fn recorded_fs_not_found_reopen_falls_back_to_session_new() {
-    let (mut c, agent) = replay_then(&rec_resume_gone(), |a, seen| {
+    let (mut c, agent) = replay_then("signed_in_resume_gone.jsonl", |a, seen| {
         let new = a.recv();
         a.reply(&new, json!({"sessionId": "s-new"}));
         seen.push(new);
@@ -329,7 +234,7 @@ fn recorded_fs_not_found_reopen_falls_back_to_session_new() {
 
 #[test]
 fn recorded_auth_required_skips_authenticate_and_reports_signed_out() {
-    let (mut c, agent) = replay(REC_AUTH_REQUIRED);
+    let (mut c, agent) = replay("auth_required.jsonl");
     let init = c.initialize().unwrap().clone();
     assert_eq!(init.auth_methods, ["grok.com"]);
     assert_eq!(init.agent_version.as_deref(), Some("1.0.97"));
