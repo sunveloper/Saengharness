@@ -878,6 +878,70 @@ async fn a_conflict_resolution_the_child_authored_is_refused_and_undone() {
 }
 
 #[tokio::test]
+async fn a_refused_orchestrator_merge_leaves_no_merge_head_and_a_clean_index() {
+    let r = repo();
+    with_other(&r);
+    let pre = git(&r.root, &["rev-parse", "HEAD"]);
+    // `$g` hides the merge from layer 3, so layers 4-5 judge what it left (HEAD unmoved).
+    let command = format!(
+        "g=git; $g -c user.name=t -c user.email=t@example.invalid merge --no-ff --no-commit other"
+    );
+    let out = orchestrator_run(&r, &command).await;
+    assert_restored(&out.expect("merge judged"), 4, &["src/lib.rs"]);
+    assert!(!r.root.join(".git/MERGE_HEAD").exists(), "MERGE_HEAD left");
+    assert_eq!(git(&r.root, &["status", "--porcelain"]), "");
+    assert_eq!(git(&r.root, &["rev-parse", "HEAD"]), pre);
+    assert_eq!(r.read("src/lib.rs").unwrap(), LIB);
+}
+
+const REBASE_ORIGIN: &str = "git -c user.name=t -c user.email=t@example.invalid rebase origin/main";
+
+/// `feat` (own commit) behind `origin/main`, which holds `OTHER_LIB`.
+fn behind_origin(r: &Repo) {
+    with_other(r);
+    git(
+        &r.root,
+        &["update-ref", "refs/remotes/origin/main", "other"],
+    );
+    git(&r.root, &["branch", "-D", "other"]);
+    r.write("docs/a.md", "# mine\n");
+    git(&r.root, &["commit", "-qam", "feat"]);
+}
+
+#[tokio::test]
+async fn an_orchestrator_rebase_of_its_own_branch_onto_origin_main_is_allowed() {
+    let r = repo();
+    behind_origin(&r);
+    let out = orchestrator_run(&r, REBASE_ORIGIN).await;
+    assert_eq!(out, None);
+    assert_eq!(r.read("src/lib.rs").unwrap(), OTHER_LIB);
+    assert_eq!(
+        git(&r.root, &["rev-parse", "HEAD~1"]),
+        git(&r.root, &["rev-parse", "origin/main"])
+    );
+}
+
+#[tokio::test]
+async fn an_orchestrator_rebase_onto_a_child_minted_commit_is_refused() {
+    let r = repo();
+    let sha = minted(&r);
+    let mut turn = shell_guard::turn_start(Some(Role::Orchestrator), &r.ctx());
+    let command = format!("{ID} rebase {sha}");
+    let refusal = run(&mut turn, Role::Orchestrator, &r, &command).await;
+    assert!(refusal.is_err() || refusal.is_ok_and(|x| x.is_some()));
+    assert_eq!(r.read("src/lib.rs").unwrap(), LIB);
+}
+
+#[tokio::test]
+async fn an_orchestrator_rebase_while_on_main_is_refused() {
+    let r = main_with_feat();
+    git(&r.root, &["update-ref", "refs/remotes/origin/main", "feat"]);
+    let mut turn = shell_guard::turn_start(Some(Role::Orchestrator), &r.ctx());
+    let refusal = run(&mut turn, Role::Orchestrator, &r, REBASE_ORIGIN).await;
+    assert_eq!(refusal.expect_err("layer 3").layer, 3);
+}
+
+#[tokio::test]
 async fn a_rebase_onto_the_target_keeps_what_it_brought_in() {
     let r = repo();
     with_other(&r);
