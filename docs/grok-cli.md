@@ -1,6 +1,6 @@
 # grok-cli backend
 
-Backend key `grok` (label `Grok`, emoji 🅧): the unmodified Grok Build CLI over ACP, one
+Backend key `grok` (label `Grok`, emoji 🌌): the unmodified Grok Build CLI over ACP, one
 `grok agent stdio` process per turn, driven by the shared client `crates/bot/src/agy/acp.rs` with
 `Flavor::Grok`. Since 2026-12-05. Design [grok-cli-backend](designs/grok-cli-backend.md). Not the
 Anvil provider `grok` ([grok](grok.md), `crates/bot/src/grok_api/`): that one is untouched.

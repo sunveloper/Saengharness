@@ -22,7 +22,7 @@ use fake::*;
 use tempfile::TempDir;
 use tokio::sync::mpsc;
 use tokio::time::sleep;
-use twilight_model::channel::message::Component;
+use twilight_model::channel::message::{Component, EmojiReactionType};
 use twilight_model::id::Id;
 use twilight_model::id::marker::{ChannelMarker, MessageMarker};
 
@@ -861,6 +861,40 @@ async fn harness_without_a_profile_file_shows_only_the_backend_select() {
 }
 
 // ── backend / claude / agy selects (owner, 2026-10-24, gate B) ─────────
+
+/// Discord answers 50035 for an enclosed alphanumeric (U+1F100..=U+1F1E5, e.g. the old grok
+/// U+1F167) as a select-option emoji; regional indicators (U+1F1E6..) are fine.
+#[tokio::test(start_paused = true)]
+async fn no_select_option_emoji_is_an_enclosed_alphanumeric() {
+    let rig = rig();
+    rig.dashboard.update().await;
+    let state = rig.fake.lock();
+    let mut seen = 0;
+    for component in &state.sent[1].1.components {
+        let Component::ActionRow(row) = component else {
+            continue;
+        };
+        for inner in &row.components {
+            let Component::SelectMenu(menu) = inner else {
+                continue;
+            };
+            for option in menu.options.clone().unwrap_or_default() {
+                let Some(EmojiReactionType::Unicode { name }) = option.emoji else {
+                    continue;
+                };
+                seen += 1;
+                assert!(
+                    !name
+                        .chars()
+                        .any(|c| ('\u{1F100}'..='\u{1F1E5}').contains(&c)),
+                    "option {} emoji {name:?}",
+                    option.value
+                );
+            }
+        }
+    }
+    assert!(seen >= 5, "backend select options seen: {seen}");
+}
 
 #[tokio::test(start_paused = true)]
 async fn claude_embed_and_selects_agree_on_the_plan_resolved_model() {
