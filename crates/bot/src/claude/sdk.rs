@@ -34,24 +34,11 @@ pub const SDK_ARGS: [&str; 8] = [
 /// Wait for the turn's `result` after `interrupt` before giving up.
 pub const INTERRUPT_GRACE: Duration = Duration::from_secs(5);
 
-/// Starts `claude` in SDK mode (`Launch::args` = [`SDK_ARGS`] + the turn's flags): piped stdio, a
-/// kill-on-close job, the pid on the job map so `!kill` reaches it.
-/// ponytail: reuses `agy::acp::real_spawn` with the claude path put in `agy_command`
-/// (`acp::Launch` has no program field, so the spawn logs read `agy: acp ...`); upgrade: add a
-/// `program` field to `acp::Launch`.
+/// Starts `claude` (`Program::Claude`, `CLAUDE_COMMAND`) in SDK mode (`Launch::args` =
+/// [`SDK_ARGS`] + the turn's flags): piped stdio, a kill-on-close job, the pid on the job map so
+/// `!kill` reaches it; logs `claude: sdk spawned` / `claude: sdk process ended`.
 pub fn real_spawn() -> std::sync::Arc<crate::agy::acp::Spawn> {
-    let spawn = crate::agy::acp::real_spawn();
-    std::sync::Arc::new(move |launch, procs| {
-        let mut launch = launch.clone();
-        launch.inputs.agy_command = Some(
-            launch
-                .inputs
-                .claude_command
-                .clone()
-                .unwrap_or_else(|| "claude".into()),
-        );
-        spawn(&launch, procs)
-    })
+    crate::agy::acp::spawn_program(common::process::Program::Claude)
 }
 
 #[derive(Debug, Clone, PartialEq)]

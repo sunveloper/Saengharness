@@ -2659,6 +2659,8 @@ struct SdkScript {
     usage: Value,
     /// Never answer the prompt: only an `interrupt` ends the turn.
     hang: bool,
+    /// The `result` is an error (`is_error: true`) carrying `reply`.
+    error: bool,
 }
 
 /// One SDK-mode launch the fake saw and every line it read.
@@ -2710,7 +2712,11 @@ fn fake_claude_sdk(script: SdkScript, log: SdkLog) -> Arc<bot::agy::acp::Spawn> 
                         if !s.hang {
                             send(json!({"type": "assistant", "session_id": s.session,
                                 "message": {"content": [{"type": "text", "text": s.reply}]}}));
-                            send(result(false, "success"));
+                            send(if s.error {
+                                result(true, "error_during_execution")
+                            } else {
+                                result(false, "success")
+                            });
                         }
                     }
                     _ => {}
@@ -2749,7 +2755,116 @@ fn sdk_ok(reply: &str, session: &str) -> SdkScript {
         session: session.into(),
         usage: json!({"input_tokens": 3, "output_tokens": 40, "cache_read_input_tokens": 500}),
         hang: false,
+        error: false,
     }
+}
+
+/// Design G6 on the SDK path: the thread's pinned account reaches the SDK process env.
+#[test]
+fn claude_sdk_turn_runs_on_the_threads_account() {
+    let (r, log) = claude_sdk(&[], sdk_ok("hi", "eeee-ffff"));
+    let pinned = r._tmp.path().join("pinned").display().to_string();
+    r.accounts.pins.lock().unwrap().insert(CID, pinned.clone());
+    assert_eq!(r.backends.run("claude", "hello", CID, JOB), "hi");
+    let log = log.lock().unwrap();
+    let env = &log[0].0.env;
+    let config = env.iter().find(|(k, _)| k == "CLAUDE_CONFIG_DIR");
+    assert_eq!(config.map(|(_, v)| v.as_str()), Some(pinned.as_str()));
+}
+
+/// G6: the size rollover on the SDK path: a handoff process `--resume <id> --max-turns 1` asked
+/// the handoff prompt, then a fresh seeded process without `--resume`; the new id is saved.
+#[test]
+fn claude_sdk_size_rollover_runs_the_handoff_then_a_seeded_fresh_session() {
+    let (r, log) = claude_sdk(
+        &[("CLAUDE_ROLLOVER_TURNS", "1")],
+        sdk_ok("handoff-sum", "new-1111"),
+    );
+    r.sessions.prepare(CID).unwrap();
+    fs::write(session_file(&r), "1111-2222").unwrap();
+    r.sessions
+        .append_transcript(CID, "claude", "earlier question", "earlier answer");
+    let reply = r.backends.run("claude", "next step", CID, JOB);
+    assert!(reply.starts_with("🔄 session ยาวเกิน"), "{reply}");
+    let log = log.lock().unwrap();
+    assert_eq!(log.len(), 2, "handoff process + the seeded main process");
+    let prompt = |i: usize| {
+        log[i].1.iter().find(|l| l["type"] == "user").unwrap()["message"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(flag(&log[0].0.args, "--resume"), Some("1111-2222"));
+    assert_eq!(flag(&log[0].0.args, "--max-turns"), Some("1"));
+    assert_eq!(
+        prompt(0),
+        bot::claude::rollover::handoff_prompt(keys_default_handoff())
+    );
+    assert_eq!(flag(&log[1].0.args, "--resume"), None, "fresh session");
+    assert!(prompt(1).contains("handoff-sum") && prompt(1).contains("next step"));
+    assert!(
+        r.backends.take_invalidated(CID),
+        "the dropped id is reported"
+    );
+    assert_eq!(fs::read_to_string(session_file(&r)).unwrap(), "new-1111");
+}
+
+fn keys_default_handoff() -> usize {
+    common::config::keys::CLAUDE_HANDOFF_MAX_CHARS.default as usize
+}
+
+/// G6: a session-limit `result` on the SDK path stays the error reply the job reads for the
+/// limit card (`is_session_limit_error`), and the session id is still saved.
+#[test]
+fn claude_sdk_session_limit_result_is_the_limit_reply() {
+    let script = SdkScript {
+        error: true,
+        ..sdk_ok(
+            "Claude AI usage limit reached: session limit, resets 5pm",
+            "eeee-ffff",
+        )
+    };
+    let (r, _log) = claude_sdk(&[], script);
+    let reply = r.backends.run("claude", "hello", CID, JOB);
+    assert!(bot::kill_job::is_error_result(&reply), "{reply}");
+    assert!(
+        bot::claude::session_limit::is_session_limit_error(&reply),
+        "{reply}"
+    );
+    assert_eq!(fs::read_to_string(session_file(&r)).unwrap(), "eeee-ffff");
+}
+
+/// G6: the SDK argv carries `--autocompact`, `CLAUDE_FLAGS`, the granted repo and the skill dir
+/// as `--add-dir`, and the per-session `--mcp-config`.
+#[test]
+fn claude_sdk_argv_carries_autocompact_flags_add_dir_and_mcp_config() {
+    let (r, log) = claude_sdk(
+        &[
+            ("CLAUDE_FLAGS", "--foo"),
+            ("CRAFT_COMMAND", "craft-anything-cli mcp"),
+        ],
+        sdk_ok("hi", "eeee-ffff"),
+    );
+    let repo = tempfile::tempdir().unwrap();
+    r.sessions
+        .save_pending_repo(CID, &repo.path().to_string_lossy());
+    r.backends.run("claude", "hello", CID, JOB);
+    let log = log.lock().unwrap();
+    let args = &log[0].0.args;
+    assert_eq!(args[..8], bot::claude::sdk::SDK_ARGS.map(String::from));
+    assert_eq!(flag(args, "--autocompact"), Some("160000"));
+    assert!(args.iter().any(|a| a == "--foo"), "{args:?}");
+    let repo_dir = repo.path().to_string_lossy().into_owned();
+    let added: Vec<&str> = args
+        .windows(2)
+        .filter(|w| w[0] == "--add-dir")
+        .map(|w| w[1].as_str())
+        .collect();
+    assert_eq!(added.first(), Some(&repo_dir.as_str()), "{added:?}");
+    assert_eq!(added.len(), 2, "repo + the bot's skill dir: {added:?}");
+    let mcp = flag(args, "--mcp-config").expect("--mcp-config");
+    assert!(Path::new(mcp).is_file(), "{mcp}");
+    assert!(args.iter().any(|a| a == "--strict-mcp-config"));
 }
 
 #[test]
