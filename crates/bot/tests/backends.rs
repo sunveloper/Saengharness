@@ -149,6 +149,15 @@ fn rig_parts(
     fs::write(&config, PROFILES).unwrap();
     e.models.profiles = Some(bot::profiles::Profiles::new(&config, ""));
     let threads = e.threads.clone();
+    // The `codex` backend's model store (the turn refreshes it from `model/list`).
+    e.models.backends.push(bot::model_resolve::Backend {
+        key: "codex".into(),
+        env_default: String::new(),
+        store: Arc::new(bot::codex::profile::DbStore::new(
+            common::store::open(&tmp.path().join("bot.db"), &[bot::MIGRATIONS]).unwrap(),
+            "",
+        )),
+    });
     // The fake `spawn` is the print transport; SDK-mode tests set `CLAUDE_TRANSPORT` = `sdk`.
     let map: HashMap<String, String> = [("CLAUDE_TRANSPORT", "print")]
         .iter()
@@ -404,10 +413,10 @@ fn session_file(r: &Rig) -> PathBuf {
 #[test]
 fn retired_key_gets_the_retired_reply_and_never_spawns() {
     let r = rig("");
-    let reply = r.backends.run("codex", "hi", CID, JOB);
+    let reply = r.backends.run("copilot", "hi", CID, JOB);
     assert_eq!(
         reply,
-        "❌ backend `codex` ถูกถอดออกจาก Saengharness แล้ว — เหลือ anvil (Recommend) / claude / agy / grok; พิมพ์ `!backend <ชื่อ>` เลือกใหม่"
+        "❌ backend `copilot` ถูกถอดออกจาก Saengharness แล้ว — เหลือ anvil (Recommend) / claude / agy / grok / codex; พิมพ์ `!backend <ชื่อ>` เลือกใหม่"
     );
     assert!(r.seen.lock().unwrap().is_empty());
     assert_eq!(status(&r), "", "no backend call was recorded");
@@ -3674,6 +3683,422 @@ fn grok_ping_runs_in_a_throwaway_dir() {
     let seen = log.lock().unwrap();
     assert_ne!(seen[0].launch.cwd, r.sessions.dir(CID));
     assert!(!seen[0].launch.cwd.exists());
+}
+
+// ── codex (ChatGPT through `codex app-server`, docs/codex-cli.md) ─────────────
+
+/// What the scripted `codex app-server` answers.
+#[derive(Clone, Default)]
+struct CodexScript {
+    reply: String,
+    /// `thread/start` answers a sign-in error.
+    auth: bool,
+    /// `turn/start` never completes until `turn/interrupt`.
+    hang: bool,
+    /// The turn ends with a `usageLimitExceeded` error.
+    usage_limit: bool,
+    /// `account/rateLimits/read` primary / secondary `usedPercent`.
+    used: (f64, f64),
+}
+
+fn codex_ok(text: &str) -> CodexScript {
+    CodexScript {
+        reply: text.into(),
+        used: (12.4, 40.0),
+        ..CodexScript::default()
+    }
+}
+
+const CODEX_RESET_5H: i64 = 1_796_468_324;
+const CODEX_RESET_7D: i64 = 1_797_055_124;
+
+/// The scripted app-server: one JSON object per line, no `jsonrpc` field.
+fn fake_codex(script: CodexScript, log: AcpLog) -> Arc<bot::agy::acp::Spawn> {
+    use std::io::{BufRead, BufReader, Write};
+    Arc::new(move |launch, _procs| {
+        let (client_in, mut to_client) = std::io::pipe()?;
+        let (server_in, client_out) = std::io::pipe()?;
+        let index = {
+            let mut l = log.lock().unwrap();
+            l.push(AcpSeen {
+                launch: launch.clone(),
+                requests: Vec::new(),
+            });
+            l.len() - 1
+        };
+        let (s, log) = (script.clone(), log.clone());
+        std::thread::spawn(move || {
+            let mut lines = BufReader::new(server_in).lines();
+            let mut send = |v: Value| {
+                // silent-ok: the client may have closed already
+                let _ = writeln!(to_client, "{v}");
+            };
+            let done = |status: &str, error: Value| {
+                json!({"method": "turn/completed", "params": {"threadId": "th-new",
+                    "turn": {"id": "t-1", "status": status, "items": [], "error": error}}})
+            };
+            while let Some(Ok(line)) = lines.next() {
+                let req: Value = serde_json::from_str(&line).unwrap();
+                let Some(method) = req["method"].as_str().map(str::to_owned) else {
+                    continue;
+                };
+                log.lock().unwrap()[index].requests.push(req.clone());
+                if req.get("id").is_none() {
+                    continue;
+                }
+                let ok = |r: Value| json!({"id": req["id"], "result": r});
+                let err = |code: i64, m: &str| json!({"id": req["id"], "error": {"code": code, "message": m}});
+                match method.as_str() {
+                    "initialize" => send(ok(
+                        json!({"userAgent": "codex/0.173.0", "platformOs": "windows"}),
+                    )),
+                    "model/list" => send(ok(json!({"data": [
+                        {"id": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol", "isDefault": true,
+                            "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "high"}]},
+                        {"id": "gpt-9-test", "displayName": "GPT-9 Test",
+                            "supportedReasoningEfforts": [{"reasoningEffort": "low"}]}],
+                        "nextCursor": null}))),
+                    "thread/start" if s.auth => send(err(-32600, "Not logged in: run codex login")),
+                    "thread/start" => send(ok(json!({"thread": {"id": "th-new"}}))),
+                    "thread/resume" => {
+                        send(ok(json!({"thread": {"id": req["params"]["threadId"]}})))
+                    }
+                    "turn/start" => {
+                        let thread = req["params"]["threadId"].clone();
+                        send(ok(json!({"turn": {"id": "t-1", "status": "inProgress"}})));
+                        if s.hang {
+                            continue;
+                        }
+                        let note = |m: &str, p: Value| {
+                            let mut p = p;
+                            p["threadId"] = thread.clone();
+                            json!({"method": m, "params": p})
+                        };
+                        if s.usage_limit {
+                            send(note(
+                                "error",
+                                json!({"willRetry": false, "error": {
+                                "message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"}}),
+                            ));
+                        } else {
+                            send(note(
+                                "item/agentMessage/delta",
+                                json!({"itemId": "m1", "delta": s.reply}),
+                            ));
+                            send(note(
+                                "item/completed",
+                                json!({"item": {"type": "agentMessage",
+                                "id": "m1", "phase": "final_answer", "text": s.reply}}),
+                            ));
+                            send(note(
+                                "thread/tokenUsage/updated",
+                                json!({"tokenUsage": {"last": {
+                                "inputTokens": 140, "cachedInputTokens": 40, "cacheWriteInputTokens": 0,
+                                "outputTokens": 20, "reasoningOutputTokens": 5}}}),
+                            ));
+                        }
+                        let mut d = done(
+                            if s.usage_limit { "failed" } else { "completed" },
+                            Value::Null,
+                        );
+                        d["params"]["threadId"] = thread;
+                        send(d);
+                    }
+                    "turn/interrupt" => {
+                        send(ok(json!({})));
+                        send(done("interrupted", Value::Null));
+                    }
+                    "account/rateLimits/read" => send(ok(json!({"rateLimits": {
+                        "primary": {"usedPercent": s.used.0, "windowDurationMins": 300, "resetsAt": CODEX_RESET_5H},
+                        "secondary": {"usedPercent": s.used.1, "windowDurationMins": 10080, "resetsAt": CODEX_RESET_7D}}}))),
+                    _ => send(err(-32601, "Method not found")),
+                }
+            }
+        });
+        Ok(bot::agy::acp::Conn {
+            reader: Box::new(BufReader::new(client_in)),
+            writer: Box::new(client_out),
+            pid: None,
+            stderr: Arc::new(Mutex::new(String::new())),
+            wait: Box::new(|_| Some(0)),
+            kill: Box::new(|| {}),
+        })
+    })
+}
+
+fn codex_with(pairs: &[(&str, &str)], script: CodexScript) -> (Rig, AcpLog) {
+    let mut r = rig_with(pairs, "", "");
+    let log = AcpLog::default();
+    r.backends = r.backends.with_codex_spawn(fake_codex(script, log.clone()));
+    (r, log)
+}
+
+fn codex_thread_file(r: &Rig) -> PathBuf {
+    r.sessions
+        .dir(CID)
+        .join(bot::codex::app_server::THREAD_FILE)
+}
+
+fn request_of(log: &AcpLog, method: &str) -> Option<Value> {
+    log.lock().unwrap()[0]
+        .requests
+        .iter()
+        .find(|q| q["method"] == method)
+        .cloned()
+}
+
+/// Backend `codex` routes to the codex turn: `codex app-server`, handshake, `model/list`, a new
+/// thread saved, the reply, then `account/rateLimits/read` on the same process.
+#[test]
+fn codex_turn_replies_and_saves_its_thread() {
+    let (r, log) = codex_with(&[], codex_ok("สวัสดี codex"));
+    assert_eq!(r.backends.run("codex", "hi", CID, JOB), "สวัสดี codex");
+    assert_eq!(
+        methods_of(&log, 0),
+        [
+            "initialize",
+            "initialized",
+            "model/list",
+            "thread/start",
+            "turn/start",
+            "account/rateLimits/read"
+        ]
+        .map(String::from)
+    );
+    let seen = log.lock().unwrap();
+    assert_eq!(seen[0].launch.args, ["app-server"]);
+    assert_eq!(seen[0].launch.cwd, r.sessions.dir(CID));
+    assert_eq!(seen[0].launch.job_id.as_deref(), Some(JOB));
+    drop(seen);
+    assert_eq!(fs::read_to_string(codex_thread_file(&r)).unwrap(), "th-new");
+}
+
+/// The next turn resumes the saved thread; no `thread/start`, the file keeps the id.
+#[test]
+fn codex_turn_resumes_the_saved_thread() {
+    let (r, log) = codex_with(&[], codex_ok("next"));
+    r.sessions.prepare(CID).unwrap();
+    fs::write(codex_thread_file(&r), "th-old").unwrap();
+    assert_eq!(r.backends.run_codex_turn("go on", CID, JOB), "next");
+    let resume = request_of(&log, "thread/resume").expect("resume sent");
+    assert_eq!(resume["params"]["threadId"], "th-old");
+    assert!(!methods_of(&log, 0).contains(&"thread/start".to_owned()));
+    assert_eq!(
+        request_of(&log, "turn/start").unwrap()["params"]["threadId"],
+        "th-old"
+    );
+    assert_eq!(fs::read_to_string(codex_thread_file(&r)).unwrap(), "th-old");
+}
+
+/// `CODEX_CONFIG_OVERRIDES` become `-c` args before `app-server`; sandbox, approval policy, web
+/// search and disabled features reach the thread `config`; `CODEX_COMMAND` reaches the spawn.
+#[test]
+fn codex_overrides_and_thread_config_reach_the_spawn() {
+    let (r, log) = codex_with(
+        &[
+            (
+                "CODEX_CONFIG_OVERRIDES",
+                "model_verbosity=\"low\", hide_agent_reasoning=true",
+            ),
+            ("CODEX_DISABLED_FEATURES", "image_generation"),
+            ("CODEX_WEB_SEARCH", "disabled"),
+            ("CODEX_SANDBOX", "read-only"),
+            ("CODEX_COMMAND", " C:/tools/codex.cmd "),
+        ],
+        codex_ok("ok"),
+    );
+    r.backends.run_codex_turn("hi", CID, JOB);
+    let seen = log.lock().unwrap();
+    assert_eq!(
+        seen[0].launch.args,
+        [
+            "-c",
+            "model_verbosity=\"low\"",
+            "-c",
+            "hide_agent_reasoning=true",
+            "app-server"
+        ]
+    );
+    assert_eq!(
+        seen[0].launch.inputs.codex_command.as_deref(),
+        Some("C:/tools/codex.cmd")
+    );
+    drop(seen);
+    let start = request_of(&log, "thread/start").unwrap();
+    let p = &start["params"];
+    assert_eq!(p["sandbox"], "read-only");
+    assert_eq!(p["approvalPolicy"], "never");
+    assert_eq!(p["cwd"], r.sessions.dir(CID).to_string_lossy().as_ref());
+    assert_eq!(p["config"]["web_search"], "disabled");
+    assert_eq!(p["config"]["features"]["image_generation"], false);
+    assert_eq!(p["config"]["features"]["goals"], false);
+}
+
+/// The child env never carries `CODEX_WINDOWS_REGISTERED_CORE` (any case); the lounge URL does.
+#[test]
+fn codex_child_env_drops_the_windows_core_var() {
+    let env = bot::codex::child_env(vec![
+        ("codex_windows_registered_core".into(), "1".into()),
+        ("CODEX_WINDOWS_REGISTERED_CORE".into(), "1".into()),
+        ("CODEX_HOME".into(), "C:/example/.codex".into()),
+    ]);
+    assert_eq!(
+        env,
+        [("CODEX_HOME".to_owned(), "C:/example/.codex".to_owned())]
+    );
+    let (r, log) = codex_with(&[], codex_ok("ok"));
+    r.backends.run_codex_turn("hi", CID, JOB);
+    let env = log.lock().unwrap()[0].launch.env.clone();
+    assert!(
+        !env.iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("CODEX_WINDOWS_REGISTERED_CORE"))
+    );
+    assert!(
+        env.iter()
+            .any(|(k, v)| k == bot::agy::LOUNGE_URL_ENV && v.ends_with("/api/lounge"))
+    );
+}
+
+/// The dashboard pick (model + listed effort) reaches `thread/start` and `turn/start`.
+#[test]
+fn codex_pick_reaches_the_thread_and_the_turn() {
+    use bot::model_resolve::ModelStore;
+    let (r, log) = codex_with(&[], codex_ok("ok"));
+    let store = bot::codex::profile::DbStore::new(
+        common::store::open(&r._tmp.path().join("bot.db"), &[bot::MIGRATIONS]).unwrap(),
+        "",
+    );
+    store.set(Some("gpt-6-luna"), Some("max")).unwrap();
+    r.backends.run_codex_turn("hi", CID, JOB);
+    assert_eq!(
+        request_of(&log, "thread/start").unwrap()["params"]["model"],
+        "gpt-6-luna"
+    );
+    let turn = request_of(&log, "turn/start").unwrap();
+    assert_eq!(turn["params"]["model"], "gpt-6-luna");
+    assert_eq!(turn["params"]["effort"], "max");
+}
+
+/// A sign-in error on `thread/start` replies with the `!codex login` hint and saves no thread.
+#[test]
+fn codex_auth_error_replies_with_the_login_hint() {
+    let (r, _) = codex_with(
+        &[],
+        CodexScript {
+            auth: true,
+            ..codex_ok("")
+        },
+    );
+    let reply = r.backends.run("codex", "hi", CID, JOB);
+    assert!(
+        reply.starts_with("❌") && reply.contains("!codex login"),
+        "{reply}"
+    );
+    assert!(!codex_thread_file(&r).exists());
+}
+
+/// Past `CODEX_TIMEOUT_MS` the turn sends `turn/interrupt` and replies with the timeout note.
+#[test]
+fn codex_timeout_interrupts_and_names_the_setting() {
+    let (r, log) = codex_with(
+        &[("CODEX_TIMEOUT_MS", "1000")],
+        CodexScript {
+            hang: true,
+            ..codex_ok("")
+        },
+    );
+    let reply = r.backends.run_codex_turn("hi", CID, JOB);
+    assert!(
+        reply.starts_with("⏱️") && reply.contains("CODEX_TIMEOUT_MS"),
+        "{reply}"
+    );
+    let interrupt = request_of(&log, "turn/interrupt").expect("interrupt sent");
+    assert_eq!(interrupt["params"]["turnId"], "t-1");
+}
+
+/// `usageLimitExceeded` is the usage-limit reply with the spent window's reset.
+#[test]
+fn codex_usage_limit_names_the_reset() {
+    let (r, _) = codex_with(
+        &[],
+        CodexScript {
+            usage_limit: true,
+            used: (100.0, 55.0),
+            ..codex_ok("")
+        },
+    );
+    let reply = r.backends.run_codex_turn("hi", CID, JOB);
+    assert!(reply.starts_with("❌"), "{reply}");
+    assert!(
+        reply.contains(&format!("<t:{CODEX_RESET_5H}:R>")),
+        "{reply}"
+    );
+}
+
+/// The usage of the turn lands on the ledger row under backend `codex`.
+#[test]
+fn codex_turn_usage_lands_on_the_ledger_row() {
+    let (_l, l) = ledger();
+    let (r, _) = codex_with(&[], codex_ok("hi"));
+    let b = r.backends.with_ledger(l.clone());
+    assert_eq!(b.run("codex", "p", CID, "c1-1"), "hi");
+    let rows = l.rows(0);
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    assert_eq!(rows[0].backend, "codex");
+    assert_eq!(
+        (
+            rows[0].tokens.input,
+            rows[0].tokens.output,
+            rows[0].tokens.cache_read
+        ),
+        (100, 20, 40)
+    );
+}
+
+/// The 5h / 7d bars of a codex thread come from the turn's `account/rateLimits/read`; the ⏳
+/// card's meter and the summary card's `usage_limits` read the same resolver.
+#[test]
+fn codex_usage_bars_agree_on_both_cards() {
+    let (r, _) = codex_with(&[], codex_ok("ok"));
+    assert_eq!(r.backends.usage_limits("codex", CID), None, "no read yet");
+    r.backends.run_codex_turn("hi", CID, JOB);
+    let want = Some(bot::claude::usage::Limits {
+        five_hour: Some(12),
+        seven_day: Some(40),
+        resets: bot::claude::usage::Resets {
+            five_hour: Some(CODEX_RESET_5H),
+            seven_day: Some(CODEX_RESET_7D),
+            month: None,
+        },
+        ..Default::default()
+    });
+    let meter = (r.backends.card_meter("codex", CID).usage)();
+    assert_eq!(meter, want, "the ⏳ card's bars");
+    assert_eq!(
+        r.backends.usage_limits("codex", CID),
+        want,
+        "the summary card's bars"
+    );
+    assert_eq!(
+        r.backends.codex_limits("agy"),
+        None,
+        "other backends get none"
+    );
+}
+
+/// A missing `codex` exe names the backend and the install hint.
+#[test]
+fn codex_spawn_not_found_names_the_install_hint() {
+    let mut r = rig("");
+    r.backends = r.backends.with_codex_spawn(Arc::new(|_launch, _procs| {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "no codex",
+        ))
+    }));
+    let reply = r.backends.run_codex_turn("hi", CID, JOB);
+    assert!(reply.contains("CODEX_COMMAND"), "{reply}");
+    assert!(!codex_thread_file(&r).exists());
 }
 
 /// A ping dir that is already gone when the turn ends is only a warning: the reply stands.

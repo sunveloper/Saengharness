@@ -165,6 +165,18 @@ PolyForm Noncommercial, so no code is copied. The Anvil provider `chatgpt` (`[pr
    `assets/help.md` + `assets/help.en.md` (`!codex`, `!codex login`), `config.example.toml`, `TODO.md`
    section.
 
+## Deviations (drift review 2026-12-05)
+- No `account/read` pre-check before a turn: a signed-out CLI is caught by the auth error on
+  `thread/start` / `turn/start`, whose failure text names `!codex login` (`backends/codex_turn.rs`).
+  Saves one round trip per turn; add the pre-check only if an auth error turns out unclassified.
+- Offline `codex::profile::MODELS` has 8 ids: the recorded `model/list` (fixture
+  `handshake_account_models.jsonl`) returned 8, not the 10 seen in the design spike.
+- Turn tests live in `crates/bot/tests/backends.rs` (scripted app-server), not a `codex_turn` module.
+- Recordings in `tests/fixtures/codex_app_server/` (+ trimmed `schema.json`); login and a real
+  `usageLimitExceeded` were not recorded (login forbidden on the signed-in machine, plan not spent):
+  both covered by scripted tests only.
+- `lib.rs` rename/backfill SQL had no `codex` mapping, so reviving the retired key needed no migration.
+
 ## Risks
 - `codex app-server` is marked for IDE clients; methods behind `experimentalApi` can change per release.
   The client logs unknown notifications at DEBUG and fails a turn only on a missing `turn/completed`.

@@ -7,6 +7,22 @@ AGY_SUBAGENT_TIMEOUT_S = 180
 AGY_TIMEOUT_MS = 3600000
 AUTO_FOLLOWUP = false
 CLEAR_MAIN_CHANNEL_ON_START = true
+# codex backend (docs/codex-cli.md): `codex` exe path, "" = `codex` on PATH.
+CODEX_APPROVAL_POLICY = "never"
+CODEX_COMMAND = ""
+# `-c key=value` overrides passed verbatim before `app-server`, one `-c` each.
+CODEX_CONFIG_OVERRIDES = []
+# Feature names sent as `features.<name> = false` in the thread config.
+CODEX_DISABLED_FEATURES = []
+# "" = the CLI's own default effort / model.
+CODEX_EFFORT = ""
+CODEX_LOGIN_TIMEOUT_S = 600
+CODEX_MODEL = ""
+# read-only | workspace-write | danger-full-access
+CODEX_SANDBOX = "workspace-write"
+CODEX_TIMEOUT_MS = 3600000
+# live | disabled
+CODEX_WEB_SEARCH = "live"
 DISCORD_BOT_TOKEN = ""
 DISCORD_CHANNEL_ID = ""
 DISCORD_EDIT_HTTP_TIMEOUT_S = 30.0

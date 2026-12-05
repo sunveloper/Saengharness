@@ -29,6 +29,12 @@
               "description": "`grok`",
               "label": "Grok",
               "value": "grok"
+            },
+            {
+              "default": false,
+              "description": "`codex`",
+              "label": "ChatGPT",
+              "value": "codex"
             }
           ],
           "custom_id": "saengharness:eval:target",
@@ -82,6 +88,12 @@
               "description": "`grok`",
               "label": "Grok",
               "value": "grok"
+            },
+            {
+              "default": false,
+              "description": "`codex`",
+              "label": "ChatGPT",
+              "value": "codex"
             }
           ],
           "custom_id": "saengharness:eval:judge",

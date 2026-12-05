@@ -10,6 +10,8 @@
 pub mod agy_turn;
 mod claude_env;
 mod claude_sdk;
+/// ChatGPT (`codex`) turn over `codex app-server` (one process per turn).
+pub mod codex_turn;
 pub mod grok_turn;
 mod harness_turn;
 pub use claude_env::SESSION_ID_FILE;
@@ -190,6 +192,11 @@ pub struct Backends {
     /// Starts `grok` for a Grok turn, `!grok login` and `!grok logout` (production:
     /// `spawn_program(Program::Grok)`).
     grok_spawn: Arc<crate::agy::acp::Spawn>,
+    /// Starts `codex` for a ChatGPT turn, `!codex login` and `!codex logout` (production:
+    /// `spawn_program(Program::Codex)`).
+    codex_spawn: Arc<crate::agy::acp::Spawn>,
+    /// The last `account/rateLimits/read` of a codex turn (the 5h / 7d bars of backend `codex`).
+    codex_limits: Mutex<Option<crate::codex::app_server::RateLimits>>,
     /// Starts `claude` in SDK mode (`CLAUDE_TRANSPORT = "sdk"`; production:
     /// [`crate::claude::sdk::real_spawn`]).
     claude_sdk_spawn: Arc<crate::agy::acp::Spawn>,
@@ -234,6 +241,8 @@ impl Backends {
             approvals: std::sync::OnceLock::new(),
             acp_spawn: crate::agy::acp::real_spawn(),
             grok_spawn: crate::agy::acp::spawn_program(common::process::Program::Grok),
+            codex_spawn: crate::agy::acp::spawn_program(common::process::Program::Codex),
+            codex_limits: Mutex::default(),
             claude_sdk_spawn: crate::claude::sdk::real_spawn(),
         }
     }
@@ -254,6 +263,37 @@ impl Backends {
     pub fn with_grok_spawn(mut self, spawn: Arc<crate::agy::acp::Spawn>) -> Self {
         self.grok_spawn = spawn;
         self
+    }
+
+    /// Replaces the `codex` spawn (tests drive a scripted app-server / CLI).
+    pub fn with_codex_spawn(mut self, spawn: Arc<crate::agy::acp::Spawn>) -> Self {
+        self.codex_spawn = spawn;
+        self
+    }
+
+    /// What `!codex login` / `!codex logout` launch: the same exe, `-c` overrides and env as a
+    /// turn, cwd = home.
+    pub fn codex_login(&self) -> crate::codex::login::Login {
+        let codex = crate::codex::CodexSettings::from_settings(&self.d.settings);
+        let launch = crate::agy::acp::Launch {
+            inputs: self.inputs(),
+            args: Vec::new(),
+            cwd: self.d.home.clone(),
+            env: crate::codex::child_env(crate::runner::cli_env(
+                std::env::vars(),
+                &[],
+                &crate::agy::run::tool_dirs_from_env(),
+                self.show_tool_consoles(),
+            )),
+            show_tool_consoles: self.show_tool_consoles(),
+            job_id: None,
+        };
+        crate::codex::login::Login::new(
+            launch,
+            codex.overrides,
+            self.codex_spawn.clone(),
+            crate::codex::login::Waits::new(codex.login_timeout_s),
+        )
     }
 
     /// What `!grok login` / `!grok logout` launch: the same exe and env as a turn, cwd = home.
@@ -608,6 +648,8 @@ impl Backends {
             self.run_harness(backend, profile, prompt, channel_id, job_id)
         } else if backend == crate::model_resolve::GROK {
             self.run_grok_turn(prompt, channel_id, job_id)
+        } else if backend == crate::model_resolve::CODEX {
+            self.run_codex_turn(prompt, channel_id, job_id)
         } else {
             self.run_agy(prompt, channel_id, job_id)
         };
@@ -868,7 +910,8 @@ impl Backends {
         let opencode = self
             .opencode_limits(backend, channel_id)
             .or_else(|| self.grok_limits(backend, channel_id))
-            .or_else(|| self.chatgpt_limits(backend, channel_id));
+            .or_else(|| self.chatgpt_limits(backend, channel_id))
+            .or_else(|| self.codex_limits(backend));
         let usage: Arc<dyn Fn() -> Option<crate::claude::usage::Limits> + Send + Sync> =
             Arc::new(move || {
                 if opencode.is_some() {
@@ -1122,6 +1165,10 @@ impl Backends {
         }
         // A ChatGPT (Subscription) thread: the plan's 5h + 7d windows (owner 2026-11-19).
         if let Some(limits) = self.chatgpt_limits(backend, channel_id) {
+            return Some(limits);
+        }
+        // A ChatGPT (`codex` backend) thread: the CLI's last `account/rateLimits/read`.
+        if let Some(limits) = self.codex_limits(backend) {
             return Some(limits);
         }
         let dir = if backend == crate::model_resolve::CLAUDE {
@@ -1710,7 +1757,7 @@ pub fn claude_command(settings: &Settings) -> Option<String> {
 }
 
 /// Program locations for every spawn: `CLAUDE_COMMAND`, `resolve_agy_command`, `GROK_COMMAND`,
-/// git on PATH.
+/// `CODEX_COMMAND`, git on PATH.
 pub fn program_inputs(
     settings: &Settings,
     exe_dir: Option<&Path>,
@@ -1721,6 +1768,7 @@ pub fn program_inputs(
         claude_command: claude_command(settings),
         agy_command: resolve_agy_command(agy.command.as_deref(), exe_dir, home),
         grok_command: crate::grok::GrokSettings::from_settings(settings).command,
+        codex_command: crate::codex::CodexSettings::from_settings(settings).command,
         git_command: None,
         git_bash_path: None,
         self_exe: None,

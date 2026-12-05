@@ -23,6 +23,7 @@ pub mod chatgpt_api;
 pub mod claude;
 pub mod claude_api;
 pub mod clear;
+pub mod codex;
 pub mod components;
 pub mod computer;
 pub mod craft;
@@ -374,5 +375,7 @@ pub const MIGRATIONS: common::store::Migrations = common::store::Migrations {
         crate::llm_feedback::FIX_SCHEMA,
         // Owner 2026-12-05: the `grok` backend's dashboard model/effort pick (docs/grok-cli.md).
         crate::grok::profile::SCHEMA,
+        // Owner 2026-12-05: the `codex` backend's dashboard model/effort pick (docs/codex-cli.md).
+        crate::codex::profile::SCHEMA,
     ],
 };

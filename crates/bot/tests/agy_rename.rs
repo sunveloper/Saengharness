@@ -34,7 +34,10 @@ fn the_backend_is_agy_and_still_shows_as_gemini() {
     assert_eq!(AGY, "agy");
     assert_eq!(bot::agy::OLD_KEY, "gemini");
     assert_eq!(label("agy"), "Gemini");
-    assert_eq!(bot::dispatch::BACKENDS, ["anvil", "claude", "agy", "grok"]);
+    assert_eq!(
+        bot::dispatch::BACKENDS,
+        ["anvil", "claude", "agy", "grok", "codex"]
+    );
 }
 
 #[test]
