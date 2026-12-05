@@ -5228,3 +5228,108 @@ async fn the_owners_message_resets_the_strikes_but_a_resume_turn_keeps_them() {
     settle(&r.jobs).await;
     assert!(!file.exists(), "the owner's message resets it");
 }
+
+// ---- held message cards: turn-end flush (docs/held-message.md) ----
+
+/// Three held cards on the running job `job_id`: messages 3001..3003, `No.` 1..3.
+fn held_cards(r: &Rig, job_id: &str) -> Vec<bot::held_message::Held> {
+    let cards = &r.jobs.parts().cards;
+    (1..=3u32)
+        .map(|no| {
+            let mut h = bot::held_message::Held::new(
+                Id::new(CID),
+                no,
+                &format!("held text {no}"),
+                Some(asked(800 + u64::from(no))),
+                job_id,
+            );
+            bot::held_message::insert(cards, Id::new(3000 + u64::from(no)), &mut h).unwrap();
+            h
+        })
+        .collect()
+}
+
+fn press(r: &Rig, h: &bot::held_message::Held, job_id: &str) {
+    bot::held_message::press_next(&r.jobs.parts().cards, Id::new(h.card), &h.id, Some(job_id))
+        .unwrap();
+}
+
+/// The (enabled) flags of the last edit that landed on `card`.
+fn held_row(r: &Rig, card: u64) -> Vec<bool> {
+    let state = r.fake.lock();
+    let (_, edit) = state
+        .edits
+        .iter()
+        .rev()
+        .find(|(id, _)| *id == card)
+        .expect("card repainted");
+    let Some([Component::ActionRow(row)]) = edit.components.as_deref() else {
+        panic!("one row: {edit:?}");
+    };
+    row.components
+        .iter()
+        .map(|c| matches!(c, Component::Button(b) if !b.disabled))
+        .collect()
+}
+
+#[tokio::test]
+async fn held_flush_sends_queued_cards_as_one_turn_in_press_order_and_ends_the_rest() {
+    let r = rig(&["first", "second"]);
+    *r.backend.hold.lock().unwrap() = Duration::from_millis(300);
+    let id = r.jobs.start(job("work", Some(900)), 0);
+    let cards = held_cards(&r, &id);
+    press(&r, &cards[2], &id);
+    press(&r, &cards[0], &id);
+    settle(&r.jobs).await;
+    let prompts = r.prompts();
+    assert_eq!(prompts.len(), 2, "one flushed turn: {prompts:?}");
+    let flushed = &prompts[1];
+    let (third, first) = (
+        flushed.find("held text 3").expect("card 3"),
+        flushed.find("held text 1").expect("card 1"),
+    );
+    assert!(third < first, "press order: {flushed}");
+    assert!(!flushed.contains("held text 2"), "unqueued stays held");
+    assert!(!flushed.contains(bot::held_message::GATE_NOTE));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let stored = bot::held_message::list(&r.jobs.parts().cards, Id::new(CID)).unwrap();
+    let status: Vec<_> = stored.iter().map(|h| h.status).collect();
+    use bot::held_message::Status::{Sent, Waiting};
+    assert_eq!(status, [Sent, Waiting, Sent]);
+    assert_eq!(held_row(&r, 3001), [false, false, false], "sent");
+    assert_eq!(held_row(&r, 3002), [true, false, false], "ended row");
+}
+
+#[tokio::test]
+async fn held_flush_while_a_gate_is_open_adds_the_note_and_keeps_the_gate() {
+    let gate = format!(
+        "asked\n{} {{\"question\": \"ok?\", \"options\": [\"A\", \"B\"], \"resume_when\": \"r\"}}",
+        bot::gate::MARKER
+    );
+    let r = rig(&[&gate, "second"]);
+    *r.backend.hold.lock().unwrap() = Duration::from_millis(300);
+    let gates = Arc::new(bot::gate::GateStore::new(open(r.tmp.path())));
+    *r.backend.gates.lock().unwrap() = Some(gates.clone());
+    let repo = r.tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let mut first = job("need a decision", Some(900));
+    first.repo = Some(repo.clone());
+    let id = r.jobs.start(first, 0);
+    let cards = held_cards(&r, &id);
+    press(&r, &cards[1], &id);
+    settle(&r.jobs).await;
+    let prompts = r.prompts();
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    assert!(
+        prompts[1].starts_with(bot::held_message::GATE_NOTE),
+        "{}",
+        prompts[1]
+    );
+    assert!(prompts[1].contains("held text 2"));
+    let key = tokio::task::spawn_blocking(move || {
+        bot::gate::repo_key(Some(repo.to_string_lossy().as_ref()))
+    })
+    .await
+    .unwrap();
+    assert!(gates.get_open(&key, CID).is_some(), "gate stays open");
+}
