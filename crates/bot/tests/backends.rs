@@ -3467,8 +3467,40 @@ fn grok_session_file(r: &Rig) -> PathBuf {
     r.sessions.dir(CID).join(bot::agy::acp::GROK_SESSION_FILE)
 }
 
+/// The shipped `GROK_DENY_TOOLS` default (docs/designs/cli-tool-trimming.md round 2).
+const GROK_DEFAULT_DENY: [&str; 9] = [
+    "send_feedback",
+    "scheduler_create",
+    "scheduler_delete",
+    "scheduler_list",
+    "workflow",
+    "image_gen",
+    "image_edit",
+    "image_to_video",
+    "reference_to_video",
+];
+
+/// The shipped default gives one `--deny <tool>` pair per entry, in order, all global flags
+/// before the `agent` subcommand.
+#[test]
+fn grok_default_deny_list_gives_one_deny_pair_per_tool_before_agent() {
+    let (r, log) = grok_with(&[], grok_ok("ok"));
+    r.backends.run_grok_turn("hi", CID, JOB);
+    let args = log.lock().unwrap()[0].launch.args.clone();
+    let want: Vec<String> = GROK_DEFAULT_DENY
+        .iter()
+        .flat_map(|t| ["--deny".to_owned(), (*t).to_owned()])
+        .collect();
+    assert_eq!(args[3..3 + want.len()], want[..]);
+    assert_eq!(
+        args.iter().filter(|a| *a == "--deny").count(),
+        GROK_DEFAULT_DENY.len()
+    );
+    assert_eq!(args[3 + want.len()..], ["agent", "stdio"].map(String::from));
+}
+
 /// Backend `grok` routes to the Grok turn: `grok --no-auto-update --permission-mode default
-/// --deny send_feedback agent stdio`, `authenticate` with `cached_token`, the reply, the session
+/// [--deny <tool>]... agent stdio`, `authenticate` with `cached_token`, the reply, the session
 /// saved in its own file (never agy's).
 #[test]
 fn grok_turn_spawns_the_cli_authenticates_and_saves_its_session() {
@@ -3476,18 +3508,12 @@ fn grok_turn_spawns_the_cli_authenticates_and_saves_its_session() {
     assert_eq!(r.backends.run("grok", "hi", CID, JOB), "สวัสดี grok");
     let seen = log.lock().unwrap();
     assert_eq!(seen.len(), 1);
+    let args = &seen[0].launch.args;
     assert_eq!(
-        seen[0].launch.args,
-        [
-            "--no-auto-update",
-            "--permission-mode",
-            "default",
-            "--deny",
-            "send_feedback",
-            "agent",
-            "stdio"
-        ]
+        args[..3],
+        ["--no-auto-update", "--permission-mode", "default"].map(String::from)
     );
+    assert_eq!(args[args.len() - 2..], ["agent", "stdio"].map(String::from));
     assert_eq!(seen[0].launch.cwd, r.sessions.dir(CID));
     assert_eq!(seen[0].launch.job_id.as_deref(), Some(JOB));
     let methods: Vec<_> = seen[0]

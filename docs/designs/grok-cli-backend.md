@@ -102,7 +102,7 @@ Noncommercial, so no code is copied. The Anvil provider `grok` (`[provider_grok]
 - Args: `GROK_ARGS = ["--no-auto-update", "--permission-mode", "default", "agent", "stdio"]`.
   `--permission-mode default` makes the CLI ask the bot before a tool that needs approval; the bot
   answers with `permission_answer` (same stance as agy). Tool trimming: `GROK_DENY_TOOLS` (default
-  `["send_feedback"]`) becomes one `--deny <tool>` per entry before `agent`; empty = none.
+  `["send_feedback"]`; widened to 9 entries 2026-12-05 by [cli-tool-trimming](cli-tool-trimming.md)) becomes one `--deny <tool>` per entry before `agent`; empty = none.
 - Feature env (G6), `crates/bot/src/grok/features.rs` `grok_feature_env(env, grok_home) ->
   Vec<(String, String)>`: switches `features.feedback` / `GROK_FEEDBACK_ENABLED`, `workflows.enabled` /
   `GROK_WORKFLOWS`, `features.turn_summary` / `GROK_TURN_SUMMARY`, `compat.claude.skills` /
