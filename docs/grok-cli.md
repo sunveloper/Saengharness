@@ -27,7 +27,12 @@ Anvil provider `grok` ([grok](grok.md), `crates/bot/src/grok_api/`): that one is
   removed after, no session read/saved.
 - Child env: `runner::cli_env` + `agy::extra_env` (lounge URL) + `grok::feature_env()`
   (`grok_feature_env` over `GROK_HOME` / `~/.grok`; none + WARN `grok: features env skipped`
-  without a home).
+  without a home). Switches set to `0` unless the env var is set or a config layer holds the key
+  (6): `GROK_FEEDBACK_ENABLED` (`features.feedback`), `GROK_WORKFLOWS` (`workflows.enabled`),
+  `GROK_TURN_SUMMARY` (`features.turn_summary`), `GROK_CLAUDE_SKILLS_ENABLED`
+  (`compat.claude.skills`), `GROK_IMAGE_GEN` (`features.image_gen`), `GROK_VIDEO_GEN`
+  (`features.video_gen`). The last two drop `image_gen`, `image_edit`, `image_to_video`,
+  `reference_to_video` schemas (`tool_definitions_tokens` 9661 to 7630, grok 1.0.97).
 - ACP: `initialize`, `authenticate` with `cached_token` when advertised (`grok_auth_method`),
   `session/load` of the saved id else `session/new` (no `_meta`), model/effort pick through
   config options, `session/prompt` with `GROK_TIMEOUT_MS`; past it `session/cancel`, then tree kill.
