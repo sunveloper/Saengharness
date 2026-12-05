@@ -74,8 +74,21 @@ Raw logs in `spikes/grok_tools/`, `spikes/agy_tools/` (gitignored); facts in
   `["send_feedback"]` to `["send_feedback", "scheduler_create", "scheduler_delete", "scheduler_list",
   "workflow", "image_gen", "image_edit", "image_to_video", "reference_to_video"]` (same group
   claude denies: scheduling, workflows, media). Behaviour guard only: saves no schema tokens. Keep
-  web search on (Anvil has `web_search`/`read_url`). Managed `tasks__*` MCP: no switch found;
-  check `grok mcp` / `grok inspect` next round. Implemented 2026-12-05 (GD1).
+  web search on (Anvil has `web_search`/`read_url`). Implemented 2026-12-05 (GD1).
+- Managed `tasks__*` MCP (checked 2026-12-05, 1.0.97):
+  - `grok mcp list` = `No MCP servers configured`; `grok inspect` = `MCP Servers (None)`. Nothing to
+    `grok mcp disable`: the tools come from the managed gateway, not a configured server.
+  - The binary holds env switches `GROK_MANAGED_MCPS_ENABLED`, `GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED`
+    (config keys `managed_mcps_enabled`, `managed_mcp_gateway_tools_enabled`).
+  - Re-measured with fresh `agent stdio` sessions: no `gateway tool catalog` log line, `mcp_tokens=0`,
+    `tool_count=27` and the model reports no `tasks__*` tool, with or without either switch at `0`
+    (turn `inputTokens` 18534 / 18531 / 18534). The earlier 10-tool catalog appeared once and does
+    not reproduce; the tools cost no tokens now. No change proposed.
+- Found in the same pass, real schema savings (`tool_definitions_tokens`, debug log):
+  `GROK_IMAGE_GEN=0` + `GROK_VIDEO_GEN=0` drop 9661 to 7630 (-2031, `tool_count` 27 to 24);
+  `GROK_CLAUDE_SKILLS_ENABLED=0` (already set by `grok/features.rs`) drops `skills_tokens` 4010 to
+  1969. Proposal: add `GROK_IMAGE_GEN` and `GROK_VIDEO_GEN` to `grok/features.rs` (set `0` unless
+  the owner set them), which makes the media `--deny` entries redundant but harmless.
 
 ### agy 1.5.24 (`gemini-4-carbon`)
 - Built-in tools (model self-report): `ask_question, define_subagent, edit_file, invoke_subagent,
