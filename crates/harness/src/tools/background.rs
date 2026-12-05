@@ -66,6 +66,44 @@ struct Task {
     status: watch::Receiver<Status>,
 }
 
+/// `tool_calls=N edits=M` of a running child, counted from its events file (`tool_call` lines;
+/// an edit = a `write_file`/`str_replace` result without `errorMessage`). An unreadable file
+/// counts 0 and logs a warning.
+fn progress_line(events_file: &Path) -> String {
+    let text = match std::fs::read_to_string(events_file) {
+        Ok(t) => t,
+        Err(e) => {
+            log(
+                Level::Warn,
+                "background task: events file unreadable",
+                json!({"op": "task_progress", "path": events_file.display().to_string(), "error": e.to_string()}),
+            );
+            String::new()
+        }
+    };
+    let (mut calls, mut edits) = (0, 0);
+    for line in text.lines() {
+        // silent-ok: a partial last line while the child writes
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match v["type"].as_str() {
+            Some("tool_call") => calls += 1,
+            Some("tool_result")
+                if matches!(v["toolName"].as_str(), Some("write_file" | "str_replace")) =>
+            {
+                let ok = v["output"]
+                    .as_str()
+                    .and_then(|o| serde_json::from_str::<Value>(o).ok())
+                    .is_some_and(|o| o.is_object() && o.get("errorMessage").is_none());
+                edits += usize::from(ok);
+            }
+            _ => {}
+        }
+    }
+    format!("tool_calls={calls} edits={edits}")
+}
+
 /// Closes an agent's events file with its exit, before the task reports (a foreground caller
 /// returns only after it).
 fn append_exit(path: &Path, status: Status) {
@@ -179,6 +217,7 @@ impl Task {
         match status {
             Status::Running => {
                 pairs.push(("status", Value::from("running")));
+                pairs.push(("progress", Value::String(progress_line(&agent.events_file))));
                 pairs.push(("stdout", Value::String(lock(&self.stdout).format())));
             }
             Status::Killed => {

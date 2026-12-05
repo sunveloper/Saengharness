@@ -1808,6 +1808,54 @@ async fn a_childs_compaction_carries_one_evidence_block() {
     );
 }
 
+/// Feedback #31: `task_output` of a running background child shows its tool-call and edit counts.
+#[tokio::test]
+async fn task_output_of_a_running_agent_shows_tool_call_and_edit_counts() {
+    use harness::tools::background::{AgentTask, Registry};
+    let tmp = tempfile::tempdir().unwrap();
+    let events = tmp.path().join("events.jsonl");
+    let call =
+        |n: &str| json!({"type": "tool_call", "toolCallId": n, "toolName": "x", "input": {}});
+    let res = |n: &str, tool: &str, out: &str| json!({"type": "tool_result", "toolCallId": n, "toolName": tool, "output": out});
+    let lines = [
+        call("1"),
+        res("1", "read_file", "{}"),
+        call("2"),
+        res("2", "write_file", "{\"ok\":true}"),
+        call("3"),
+        res("3", "str_replace", "{\"errorMessage\":\"no match\"}"),
+    ];
+    let body: Vec<String> = lines.iter().map(Value::to_string).collect();
+    std::fs::write(&events, body.join("\n")).unwrap();
+    let sleeper = if cfg!(windows) {
+        let mut c = tokio::process::Command::new("ping");
+        c.args(["-n", "30", "127.0.0.1"]);
+        c
+    } else {
+        let mut c = tokio::process::Command::new("sleep");
+        c.arg("30");
+        c
+    }
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped())
+    .spawn()
+    .unwrap();
+    let task = AgentTask {
+        name: "coder-1".into(),
+        session_file: tmp.path().join("main.json"),
+        events_file: events,
+        notebook: None,
+        brief: None,
+    };
+    let reg = Registry::default();
+    let id = reg.adopt("agent coder-1", sleeper, Some(task));
+    let out = reg.output(&id, std::time::Duration::ZERO).await.unwrap();
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["status"], "running", "{out}");
+    assert_eq!(v["progress"], "tool_calls=3 edits=1", "{out}");
+    reg.stop(&id).await;
+}
+
 /// Triage item 21: an orchestrator's `task_output` of a role child carries the digest, the full
 /// text sits in `agents/<name>/result-R<n>.md`; a result with no report line stays whole.
 #[tokio::test]
