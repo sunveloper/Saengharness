@@ -15,6 +15,8 @@ private email) counts as "not solo" today, so the bot and the guard refuse commi
   `assets/prompts/sub_agent_rules.md`) agrees with the guard: the turn prompt tells the model
   which emails count as the owner's.
 - `!emails` in a thread re-opens the card to change the answer.
+- A repo with more than 25 author emails (Discord's select option cap) gets no card and stays
+  not solo (owner revise 2026-12-05).
 
 ## Non-Goals
 - No change to the origin check (`OWNER_ORIGIN`).
@@ -35,8 +37,11 @@ private email) counts as "not solo" today, so the bot and the guard refuse commi
   in `seen`).
 - D2 Card: posted once per thread start where the repo binds (the shared point after
   `sessions.save_pending_repo` in `crates/bot/src/jobs.rs`), only when `needs_ask`. Select type 3,
-  `min_values 0`, `max_values n`, one option per email (most commits first, Discord cap 25; more
-  = the 25 most frequent, the card text says how many were left out), `default` = stored ones.
+  `min_values 0`, `max_values n`, one option per email (most commits first), `default` = stored
+  ones. More than 25 author emails (Discord select cap): no card; the repo is not solo by
+  default (owner revise 2026-12-05): `needs_ask` = false, INFO `op=owner_emails.too_many
+  repo=<slug> authors=N`, and the guard ignores any stored set for that repo while the author
+  count is > 25 (`not_solo_reasons` reason `ผู้เขียน N คน (เกิน 25)`).
   custom_id `saengharness:emails:pick:<repo_slug>` (pattern `goal_ui.rs`). Routed in
   `router.rs` on `KIND = "emails"`; owner-only like the other cards. Text `t!(th, en)`.
   Pick: `save`, edit the card to the confirmation reading `load` after the write (UI state rule:
@@ -59,16 +64,19 @@ private email) counts as "not solo" today, so the bot and the guard refuse commi
 - D5 Logging: INFO `op=owner_emails.ask repo=<slug> authors=N`, `op=owner_emails.save
   repo=<slug> chosen=N`; never log the addresses (personal data). ERROR on DB failure with the
   repo slug and cause; the card then says it was not saved.
-- D6 `!emails`: in a thread with a repo, posts the card again whatever `needs_ask` says.
+- D6 `!emails`: in a thread with a repo, posts the card again whatever `needs_ask` says; with
+  more than 25 authors it replies that the repo stays not solo instead of a card.
 
 ## Implementation plan
 1. W1 store + guard (common, harness, bot rule_check): D1 module and migration, D3 signature and
    all callers, D5 logs. Tests: `crates/common/tests/rule_hook.rs` (two marked emails = solo;
-   one marked + one unmarked = not solo; empty set = current behaviour), `crates/bot/tests/`
+   one marked + one unmarked = not solo; empty set = current behaviour; 26 authors with all
+   marked = not solo), `crates/bot/tests/`
    new `owner_emails.rs` (load/save/needs_ask incl. new author after an answer), harness
    `shell_guard` test that a context with the set makes a two-author repo solo.
 2. W2 card + `!emails` + prompt line (bot): D2, D4, D6. Tests: component fixture pin, router
-   click saves and confirmation reads the stored set, `needs_ask` false = no card, prompt line
+   click saves and confirmation reads the stored set, `needs_ask` false = no card, 26 authors =
+   no card, prompt line
    present only with a non-empty set. Depends on W1 (merge W1 first).
 3. Docs in the same changes: `docs/rule-check.md`, `docs/harness.md` (solo line),
    `docs/orchestrator.md` solo lines, `docs/designs/unattended-run.md` note, payload files,
