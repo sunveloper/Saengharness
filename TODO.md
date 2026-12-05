@@ -21,7 +21,7 @@ Scope: the `claude` CLI backend only, plus tool trimming for claude and agy. Anv
 
 ## Open work — codex CLI backend over `codex app-server` (owner 2026-12-05, design approved: docs/designs/codex-cli-backend.md)
 Scope: new backend `codex` (label ChatGPT, alias `!chatgpt`). Anvil provider `chatgpt` / `bot::chatgpt_api` never touched (owner 2026-12-05).
-- [ ] CX1 recordings + `codex/app_server.rs` client + `codex/config.rs` (design steps 1-2) — verify: `cargo test -p bot --test all codex_app_server`.
+- [x] CX1 recordings + `codex/app_server.rs` client + `codex/config.rs` (design steps 1-2) — verify: `cargo test -p bot --test all codex_app_server`.
 - [ ] CX2 `Program::Codex`, `backends/codex_turn.rs`, backend lists, models + usage bars, `!codex login`/`logout`, docs `docs/codex-cli.md` (design steps 3-6) — verify: `cargo test -p bot --test all codex_` + touched suites.
 
 ## Open work — grok CLI backend over ACP (owner 2026-12-05, design approved: docs/designs/grok-cli-backend.md)

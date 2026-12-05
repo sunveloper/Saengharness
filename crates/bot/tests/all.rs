@@ -41,6 +41,7 @@ mod claude_stream;
 mod claude_usage;
 mod claude_warmup;
 mod clear;
+mod codex_app_server;
 mod commands;
 mod components;
 mod ctx_cli;
