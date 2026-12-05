@@ -93,7 +93,11 @@ Codex CLI through its own JSON-RPC server `codex app-server` (stdio, one JSON ob
 - `CODEX_SANDBOX` `"workspace-write"` (`read-only|workspace-write|danger-full-access`),
   `CODEX_APPROVAL_POLICY` `"never"`: sent on `thread/start` / `thread/resume`.
 - `CODEX_WEB_SEARCH` `"live"` (`disabled`): thread `config.web_search`.
-- `CODEX_DISABLED_FEATURES` `[]`: `features.<name> = false` each in the thread `config`.
+- `CODEX_DISABLED_FEATURES` `["image_generation","browser_use","computer_use","apps","sleep_tool"]`:
+  `features.<name> = false` each in the thread `config`; `[]` = disable none. Kept on: `shell_tool`,
+  `unified_exec`, `view_image`, `skill_search`, `multi_agent`, `hooks`, `plugins` (why: design
+  [cli-tool-trimming](designs/cli-tool-trimming.md) T4). Test
+  `codex_app_server::thread_config_from_default_disabled_features_drops_the_five`.
 - `CODEX_CONFIG_OVERRIDES` `[]`: `-c key=value` each before `app-server` (also for login/logout).
 - `CODEX_LOGIN_TIMEOUT_S` 600 (10..86400): wait for the device sign-in.
 
@@ -112,6 +116,12 @@ refused|login start not served|login poll failed|login cancel failed|logout done
 `codex: profile set|profile set rejected|profile read failed|profile write failed`, plus the
 client's `codex: app-server ...` lines (CX1). Never logged: prompt text, user code (only
 `has_code`), URL query (host only).
+
+## Live status (2026-12-05)
+- No Discord smoke yet: `.dev/config.toml` absent, so `cargo xtask test-bot` cannot start. Unblock:
+  the owner copies `config.toml` to `.dev/` with the test channel set, then one `!codex` turn.
+- Feature trimming default done (2026-12-05, design [cli-tool-trimming](designs/cli-tool-trimming.md)
+  T4): `CODEX_DISABLED_FEATURES` default drops 5 features ([config keys](#config-keys)).
 
 ## Terms guard
 Unmodified CLI through its supported app-server interface and its own sign-in; the bot never reads

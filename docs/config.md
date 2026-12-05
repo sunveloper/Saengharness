@@ -206,7 +206,8 @@
 - `CLAUDE_COMMAND` "": claude exe path, trimmed; unset or blank = PATH search (`backends::claude_command` into `program_inputs`).
 - `CLAUDE_MODEL` (verbatim), `CLAUDE_EFFORT`: boot defaults under the dashboard profile (`profile::BootDefaults::from_settings`); example `opus` / `medium` (owner 2026-10-26); unset or `""` = `DEFAULT_CLAUDE_MODEL` `opus` / `DEFAULT_CLAUDE_EFFORT` `medium` (owner 2026-10-24); an effort not on the model's ladder falls back. A dashboard pick wins and persists per account (`sessions/_claude_profile.json`).
 - `CLAUDE_DISALLOWED_TOOLS` (`[claude] disallowed_tools`, list, comma-separated when set by env; `ClaudeSettings::disallowed_tools`): `--disallowedTools` on both transports + the SDK `can_use_tool` deny list; default = the OpenBot set (15 entries); `[]`/`""` = trim nothing ([claude](claude.md#tool-trimming)).
-- `CLAUDE_FLAGS` "": extra CLI args, whitespace-split, after `--autocompact` and `--disallowedTools`.
+- `CLAUDE_TOOLS` (`[claude] tools`, list; `ClaudeSettings::tools`): `--tools <comma list>` built-in allow-list on both transports (MCP tools unaffected); default = 14 entries (`Bash, Read, Edit, Write, Glob, Grep, WebSearch, Skill, Task, AskUserQuestion, TaskStop, Monitor, ToolSearch, SendMessage`); `[]` = no flag, CLI default set ([claude](claude.md#tool-trimming)).
+- `CLAUDE_FLAGS` "": extra CLI args, whitespace-split, after `--autocompact`, `--tools` and `--disallowedTools`.
 - `CLAUDE_HANDOFF_MAX_CHARS` 16 000, `CLAUDE_SEED_MAX_CHARS` 32 000 (floor 1 000; both backends): char cap the handoff prompt asks for (`rollover::handoff_prompt`), rollover/cold seed cap (`seed_from` max_chars, `fit_seed`). Raised from fixed 4 000 / 8 000 (owner 2026-10-26: long jobs forgot context).
 - `CLAUDE_ROLLOVER_TURNS` 100, `CLAUDE_ROLLOVER_TOKENS` 150 000, `CLAUDE_ROLLOVER_PUSH_TOKENS` 120 000 (200k window) (all floor 0, 0 = that trigger off): size / push rollover limits (`rollover::should_rollover`).
 - `CLAUDE_TRANSPORT` "sdk" (`ClaudeSettings::sdk`): `sdk` (or blank, or an unknown value: WARN `claude: transport unknown`) = each claude run is one SDK-mode process (`backends/claude_sdk.rs`, [claude](claude.md#transport)); `print` = the old one-shot `-p` run through `runner::run_cli`.
@@ -235,7 +236,7 @@
 - `CODEX_MODEL` "", `CODEX_EFFORT` "": env default model / effort of the `codex` model store; blank = the CLI decides; an effort the model does not list is dropped (WARN).
 - `CODEX_SANDBOX` "workspace-write" (`read-only|workspace-write|danger-full-access`), `CODEX_APPROVAL_POLICY` "never": `thread/start` / `thread/resume`; blank = these defaults.
 - `CODEX_WEB_SEARCH` "live" (`disabled`): thread `config.web_search`.
-- `CODEX_DISABLED_FEATURES` (list) `[]`: `features.<name> = false` each in the thread `config`.
+- `CODEX_DISABLED_FEATURES` (list) `["image_generation","browser_use","computer_use","apps","sleep_tool"]`: `features.<name> = false` each in the thread `config`; `[]` = disable none ([codex](codex-cli.md#config-keys)).
 - `CODEX_CONFIG_OVERRIDES` (list) `[]`: one `-c <key=value>` each before the subcommand (turn, login, logout).
 - `CODEX_LOGIN_TIMEOUT_S` 600, clamped 10..=86400: how long `!codex login` waits for the device sign-in.
 
