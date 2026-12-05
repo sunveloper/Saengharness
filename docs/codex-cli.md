@@ -113,6 +113,11 @@ refused|login start not served|login poll failed|login cancel failed|logout done
 client's `codex: app-server ...` lines (CX1). Never logged: prompt text, user code (only
 `has_code`), URL query (host only).
 
+## Live status (2026-12-05)
+- No Discord smoke yet: `.dev/config.toml` absent, so `cargo xtask test-bot` cannot start. Unblock:
+  the owner copies `config.toml` to `.dev/` with the test channel set, then one `!codex` turn.
+- Feature trimming default under design [cli-tool-trimming](designs/cli-tool-trimming.md) (T4).
+
 ## Terms guard
 Unmodified CLI through its supported app-server interface and its own sign-in; the bot never reads
 or copies `$CODEX_HOME/auth.json` from this backend, never calls `chatgpt.com/backend-api` for it,

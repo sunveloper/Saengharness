@@ -80,6 +80,14 @@ started|login done|login failed (op=spawn|prompt|exit)|login refused|logout done
 `grok: profile set|profile set rejected|profile read failed|profile write failed`. Never logged:
 prompt text, device code (only `has_code`, URL host).
 
+## Live status (2026-12-05)
+- No Discord smoke yet: `.dev/config.toml` absent in the main checkout and every worktree, so
+  `cargo xtask test-bot` cannot start. Unblock: the owner copies `config.toml` to `.dev/` with the
+  test channel set, then one `!grok` turn + `!grok login` on a signed-out machine.
+- Recordings: `tests/fixtures/grok_acp/*.jsonl` (moved out of `tests/grok_acp.rs` 2026-12-05).
+- Tool trimming beyond `--deny send_feedback`: deferred; `--tools` on `agent stdio` unverified and
+  built-in tool names not recorded ([cli-tool-trimming](designs/cli-tool-trimming.md) Non-goals).
+
 ## Terms guard
 The CLI runs as itself (own login `~/.grok/auth.json`, own updater off via `--no-auto-update`);
 the bot never reads `auth.json` and only spawns the CLI. `send_feedback` denied by default.
