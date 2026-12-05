@@ -1885,7 +1885,7 @@ fn full_gate(
     if (moved || env_redirected(prefix)) && !read_only_git(opts, sub, rest, pos) {
         return full_refused(
             &what,
-            "runs git in another repo only with `git -C <dir>` or the tool's cwd (no cd, no GIT_* env)",
+            "runs git in another repo only with `git -C <dir>` or the tool's cwd (no cd anywhere in the command line, no GIT_* env)",
         );
     }
     let mut it = opts.iter();
@@ -2008,7 +2008,11 @@ fn hit_in(command: &str, ctx: &R7Ctx, moved: bool, full: Option<SoloFn>) -> Opti
         }
         if words.first().is_some_and(|w| program(w) == "git") {
             let prefix = &s.words[..s.words.len() - words.len()];
-            if let Some(hit) = git_hit(prefix, moved, &words[1..], ctx, full) {
+            if let Some(mut hit) = git_hit(prefix, moved, &words[1..], ctx, full) {
+                // Name the tripping segment: in a chain the reason alone cannot say which one.
+                if hit.kind == Some("shell:full_shell_form") {
+                    hit.reason = format!("{} [segment: `{}`]", hit.reason, s.words.join(" "));
+                }
                 return Some(hit);
             }
             continue;
