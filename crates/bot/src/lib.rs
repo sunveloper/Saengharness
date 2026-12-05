@@ -46,6 +46,7 @@ pub mod goal_ui;
 pub mod grok;
 pub mod grok_api;
 pub mod harness;
+pub mod held_message;
 pub mod held_notice;
 pub mod hooks;
 pub mod i18n;

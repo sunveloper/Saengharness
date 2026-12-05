@@ -111,6 +111,10 @@ grok_api = true
 grok_client_version = "1.0.88"
 guard_interval_s = 600
 guard_repo = ""
+# Held message cards (docs/held-message.md): a thread message typed while a turn runs is held
+# behind a card (send now / send in next turn / cancel queue) instead of its own queued turn.
+# false = every message queues its own turn (FIFO).
+hold_busy_messages = true
 idle_restart_min = 30
 inject_max_chars = 16000
 job_memory_max_chars = 4000
