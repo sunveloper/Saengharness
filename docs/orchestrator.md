@@ -34,8 +34,10 @@ details stay in [harness](harness.md); this page owns the role model, the guards
   `path:<file>` = `path <file> (class: <c>)` (`policy_guard::class_of`) + the write and read
   answers. Hint: caller authorized = `your role may do this`; child = report blocked; orchestrator
   = `delegate: agent {agent: "<role>"...}` / `use <tool>` / owner-only capability gap. Unknown
-  action/class/role = `Invalid parameters for role_guide:` + accepted forms + every
-  `GUARD_ROUTES` kind with its `what` (`forms_with_kinds`, built from the table). Raw git words
+  action/class/role = `Invalid parameters for role_guide:` + `Did you mean: ...` (at most 3
+  nearest known kinds) + a pointer to call `role_guide` with no args for the full list; free
+  text that maps to exactly one kind through the alias table is answered for that kind directly
+  (2026-12-05, feedback triage item 32). Raw git words
   (`git checkout`, `shell:checkout`, `checkout`, `switch`, `branch`, `branch -m`, `rebase`,
   `rebase --continue`, `worktree add`, `-C`, `commit`, `push`, `merge`, `pull`) answer for the
   kinds `policy_guard::refusal_action` gives them (cpp triage item 28, W4). Tool list =
@@ -1578,7 +1580,9 @@ branch flow of [Merge and handover](#merge-and-handover) unchanged.
 - `brief::parse_report(text)`: the last `SAENGHARNESS_REPORT {json}` line (backtick fences
   stripped); `Ok(None)` = no line, `Err` names the marker. `ChildReport.present` = the keys the
   child wrote (not null): `report.required` is judged on them. Lenient on the shapes a real model
-  writes (S11.281): a one-item list as a string (`added`, `deleted`, `symbols`, `evidence`),
+  writes (S11.281): a one-item list as a string (`added`, `deleted`, `symbols`, `evidence`), an
+  evidence entry as an object (its `id`, else its JSON text) or a list mixing strings and objects
+  (2026-12-05), a parse error with serde's line/column,
   `notes` as a list (newline-joined), `lines` as a number, a defect's `evidence` as a list, a
   defect as a plain string (MM.6: text in `what`, a leading `D<digits>` as `id`, else id empty;
   `defects_lenient`); an evidence entry `E2: <text>` keeps `E2`, `E2,E3` splits; prose with no leading id stays whole

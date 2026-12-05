@@ -688,7 +688,14 @@ that cite `feedback theme N` / `L#n` point at the replaced page:
   per-entry offset/limit; suspected malformed args from the model, unconfirmed).
 
 ### 32. all-repos 2026-12-05 rows #1-#49 (build .091437) (S-M each, new 2026-12-05)
-Snapshot 5 ids. Triage only; nothing fixed yet. Confirmed = read in code on `0ea15d0`.
+Snapshot 5 ids. Confirmed = read in code on `0ea15d0`.
+- Done 2026-12-05 (branch `2026-12-05-220500`): #7 #9 #12 #13 #20 (`Scope.literals`, test
+  `common/policy`), #32 (`ASK_PROMPT` bullets, test `bot/llm_feedback`), #23
+  (`worktree::add_free_name`, 5 attempts, `op=worktree.name_retry`, test `harness/tools_worktree`),
+  #10 #29 (`on_report` keeps `accepted` when `git diff --quiet base..report_head`,
+  `op=notebook.accept_kept`, test `harness/notebook`), #28 (`one_or_many` takes objects, parse
+  error carries line/column, test `harness/brief`), #17 #43 (`role_guide` `Did you mean`, test
+  `harness/roles`). Open: #31 #25 and the trade-off / owner-call rows below.
 - Do, no downside (value order):
   - #7 #9 #12 #13 #20 (rule, highest harm: 4 agents, 3 revisions; confirmed): a `files.write`
     entry with `[..]` (Next.js `app/[id]/`) goes straight into `GlobBuilder`
