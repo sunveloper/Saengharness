@@ -125,9 +125,16 @@ queued straight to the backend.
   = no queue; restart reset row; switch off = FIFO; no ✖ on the card.
 
 ## Verification
-- `cargo test -p saengharness-bot held_message` and the touched `dispatch`/`jobs`/`router`
+- `cargo test -p bot --lib held_message`, `cargo test -p bot --test all held` and the touched `dispatch`/`jobs`/`router`
   tests (exact filters from the coder's report).
 - Optional manual Discord smoke in the test channel; a real client click stays unverified.
+
+## Implementation deviations (drift review 2026-12-05, accepted as minor)
+- No `Expired` status: an expired or unknown card click = WARN log + silent ack, no gone text.
+- Click log has no `from` field; a late button-2 press repaints without a WARN line.
+- `hold_busy_messages` is read once at boot (`BootSettings`), not per message: a change needs a restart.
+- A turn whose thread is closed returns early: no flush; its queued cards stay `Queued` until the
+  next boot resets them to `Waiting` (button 1 still sends them, no text lost).
 
 ## Owner decisions (2026-12-05)
 - D1 Card `No.` = arrival order; merge order = queue (press) order, shown as `คิว #n` on button 2.
