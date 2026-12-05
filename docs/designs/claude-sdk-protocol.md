@@ -50,7 +50,7 @@ patching, no prompt-injection to suppress tools, no proxying.
 |---|---|---|
 | claude | `--disallowedTools` / `--tools` flags (or `disallowedTools` in init), plus `can_use_tool` deny | `disallowedTools`: Cron*, ScheduleWakeup, ListAgents, Workflow, ReportFindings, DesignSync, PushNotification, `Agent(statusline-setup)` |
 | gemini (agy) | ACP `session/new` `_meta.antigravity.disabledTools` | `["schedule", "run_workflow"]` |
-| grok | env switches only (`agent stdio` ignores `--tools`): `GROK_FEEDBACK_ENABLED`, `GROK_WORKFLOWS`, `GROK_TURN_SUMMARY`, `GROK_CLAUDE_SKILLS_ENABLED`; `--deny <tool>` | set only when the user's config leaves the key unset |
+| grok | env switches only (`agent stdio` ignores `--tools`): `GROK_FEEDBACK_ENABLED`, `GROK_WORKFLOWS`, `GROK_TURN_SUMMARY`, `GROK_CLAUDE_SKILLS_ENABLED`, plus `GROK_IMAGE_GEN`, `GROK_VIDEO_GEN` (6 in `grok/features.rs`; last 2 added by [cli-tool-trimming](cli-tool-trimming.md)); `--deny <tool>` | set only when the user's config leaves the key unset |
 | codex | `codex app-server -c key=value` config overrides (e.g. web search / feature flags; exact keys by spike) | `-c` overrides |
 
 - Config keys (one per backend, `config.example.toml`, `keys::`): `CLAUDE_DISALLOWED_TOOLS`,
