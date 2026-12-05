@@ -517,15 +517,6 @@ pub(crate) fn backup(file: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Root `config.toml` before every build (owner, 2026-10-25): created from the example when
-/// missing, repaired against the example on disk (not the copy this xtask embedded), then
-/// `crates/common/build.rs` touched so the build embeds it, even when the installed config is
-/// kept (`build.rs` watches a root config only when it existed at the last build, and cargo
-/// rebuilds on mtimes only). No touch when the last release build embedded these exact bytes:
-/// a touch rebuilds `common` and every dependent (~10 min). A broken root config stops the
-/// install.
-/// The root config line after repair: `complete <file>`, else `repaired <file> (renamed <n>:
-/// <old -> new>; added <n>: <keys>)`, each part only when it has entries.
 /// Cold build takes ~10 min; with a `target/release` dir it is incremental.
 fn build_line(release_exists: bool) -> &'static str {
     if release_exists {
@@ -535,6 +526,15 @@ fn build_line(release_exists: bool) -> &'static str {
     }
 }
 
+/// Root `config.toml` before every build (owner, 2026-10-25): created from the example when
+/// missing, repaired against the example on disk (not the copy this xtask embedded), then
+/// `crates/common/build.rs` touched so the build embeds it, even when the installed config is
+/// kept (`build.rs` watches a root config only when it existed at the last build, and cargo
+/// rebuilds on mtimes only). No touch when the last release build embedded these exact bytes:
+/// a touch rebuilds `common` and every dependent (~10 min). A broken root config stops the
+/// install.
+/// The root config line after repair: `complete <file>`, else `repaired <file> (renamed <n>:
+/// <old -> new>; added <n>: <keys>)`, each part only when it has entries.
 fn repair_line(config: &Path, changes: &[String]) -> String {
     let (renamed, added): (Vec<&String>, Vec<&String>) =
         changes.iter().partition(|c| repair::is_rename(c));
