@@ -179,6 +179,10 @@ impl Backends {
         let reader = std::mem::replace(&mut conn.reader, Box::new(std::io::empty()));
         let writer = std::mem::replace(&mut conn.writer, Box::new(std::io::sink()));
         let mut client = AcpClient::new(reader, writer);
+        client.disabled_tools = self
+            .d
+            .settings
+            .list(common::config::keys::AGY_DISABLED_TOOLS);
         let cwd = launch.cwd.to_string_lossy().into_owned();
         let result = (|| {
             let guard = Watchdog::arm(conn.pid, HANDSHAKE_LIMIT);

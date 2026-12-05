@@ -128,6 +128,8 @@ pub struct ClaudeSettings {
     pub limits: Limits,
     /// `CLAUDE_TRANSPORT`: true = SDK stream-json process (`claude::sdk`), false = one-shot `-p`.
     pub sdk: bool,
+    /// `CLAUDE_DISALLOWED_TOOLS`: `--disallowedTools` entries (`Tool` / `Tool(arg)`); empty = no flag.
+    pub disallowed_tools: Vec<String>,
 }
 
 impl Default for ClaudeSettings {
@@ -145,6 +147,11 @@ impl Default for ClaudeSettings {
                 push_min_tokens: keys::CLAUDE_ROLLOVER_PUSH_TOKENS.default,
             },
             sdk: transport_is_sdk(keys::CLAUDE_TRANSPORT.default),
+            disallowed_tools: keys::CLAUDE_DISALLOWED_TOOLS
+                .default
+                .iter()
+                .map(|t| t.to_string())
+                .collect(),
         }
     }
 }
@@ -183,6 +190,7 @@ impl ClaudeSettings {
                 push_min_tokens: limit(keys::CLAUDE_ROLLOVER_PUSH_TOKENS),
             },
             sdk: transport_is_sdk(&s.str(keys::CLAUDE_TRANSPORT)),
+            disallowed_tools: s.list(keys::CLAUDE_DISALLOWED_TOOLS),
         }
     }
 }
@@ -251,7 +259,7 @@ pub struct TurnOutcome {
 }
 
 /// Base argv: stream-json flags (SDK or print transport), model, effort, autocompact,
-/// `CLAUDE_FLAGS`.
+/// `--disallowedTools` (comma-joined `CLAUDE_DISALLOWED_TOOLS`), `CLAUDE_FLAGS`.
 pub fn claude_args(
     settings: &ClaudeSettings,
     model: Option<&str>,
@@ -272,6 +280,12 @@ pub fn claude_args(
     }
     if settings.autocompact != 0 {
         args.extend(["--autocompact".into(), settings.autocompact.to_string()]);
+    }
+    if !settings.disallowed_tools.is_empty() {
+        args.extend([
+            "--disallowedTools".into(),
+            settings.disallowed_tools.join(","),
+        ]);
     }
     args.extend(settings.flags.split_whitespace().map(String::from));
     args

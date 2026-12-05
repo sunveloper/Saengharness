@@ -625,6 +625,9 @@ pub struct AcpClient<W: Write> {
     pub init: InitInfo,
     /// Wait after `session/cancel`; [`CANCEL_GRACE`] by default.
     pub cancel_grace: Duration,
+    /// `AGY_DISABLED_TOOLS`: sent as `_meta.antigravity.disabledTools` when opening a session;
+    /// empty = no `_meta`.
+    pub disabled_tools: Vec<String>,
 }
 
 /// Collects the turn while `session/prompt` waits.
@@ -666,6 +669,7 @@ impl<W: Write> AcpClient<W> {
             next_id: 1,
             init: InitInfo::default(),
             cancel_grace: CANCEL_GRACE,
+            disabled_tools: Vec::new(),
         }
     }
 
@@ -902,10 +906,8 @@ impl<W: Write> AcpClient<W> {
             None
         };
         if let (Some(id), Some(method)) = (saved.filter(|s| !s.is_empty()), reopen) {
-            match self.request(
-                method,
-                json!({"sessionId": id, "cwd": cwd, "mcpServers": []}),
-            ) {
+            let params = self.with_meta(json!({"sessionId": id, "cwd": cwd, "mcpServers": []}));
+            match self.request(method, params) {
                 Ok(r) => {
                     tracing::info!(session = id, method, "agy: acp session reopened");
                     return Ok(session_from(id.to_string(), true, &r));
@@ -916,7 +918,8 @@ impl<W: Write> AcpClient<W> {
                 }
             }
         }
-        let r = self.request("session/new", json!({"cwd": cwd, "mcpServers": []}))?;
+        let params = self.with_meta(json!({"cwd": cwd, "mcpServers": []}));
+        let r = self.request("session/new", params)?;
         let id = r
             .get("sessionId")
             .and_then(Value::as_str)
@@ -925,6 +928,16 @@ impl<W: Write> AcpClient<W> {
         let session = session_from(id, false, &r);
         tracing::info!(session = %session.id, models = session.models.len(), "agy: acp session opened");
         Ok(session)
+    }
+
+    /// `params` plus `_meta.antigravity.disabledTools` (the CLI's own session field) when
+    /// [`AcpClient::disabled_tools`] is set.
+    fn with_meta(&self, mut params: Value) -> Value {
+        if !self.disabled_tools.is_empty() {
+            tracing::info!(tools = %self.disabled_tools.join(","), "agy: acp tools disabled");
+            params["_meta"] = json!({"antigravity": {"disabledTools": self.disabled_tools}});
+        }
+        params
     }
 
     /// Send the thread's model / effort pick before the prompt. Model: `session/set_config_option`
