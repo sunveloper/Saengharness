@@ -58,6 +58,7 @@ pub mod jobs;
 pub mod kanban;
 pub mod kanban_api;
 pub mod kanban_runner;
+pub mod keeper;
 pub mod key_entry;
 pub mod kill_job;
 pub mod lan;
