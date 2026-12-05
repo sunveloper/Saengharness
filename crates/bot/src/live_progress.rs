@@ -597,7 +597,7 @@ pub fn parse_agy(tail: &str) -> Option<Activity> {
     let mut lines: Vec<(usize, String)> = Vec::new();
     let mut tools = 0;
     let mut files: HashSet<String> = HashSet::new();
-    let mut open: Option<(usize, String)> = None;
+    let mut open: Option<(usize, String, &str)> = None;
     for event in json_lines(tail) {
         match event.get("event").and_then(Value::as_str) {
             Some("init") => {
@@ -618,18 +618,23 @@ pub fn parse_agy(tail: &str) -> Option<Activity> {
             continue;
         };
         match step.get("step_type").and_then(Value::as_str) {
-            Some("agent_response") => {
+            // `thought` = the ACP turn's `agent_thought_chunk` (backends/agy_turn.rs CardFeed).
+            Some(kind @ ("agent_response" | "thought")) => {
+                let mark = if kind == "thought" { "🧠" } else { "💬" };
                 let delta = text_of(step.get("text_delta"));
+                if open.as_ref().is_some_and(|(_, _, m)| *m != mark) {
+                    open = None;
+                }
                 // The raw text accumulates: squashing each delta would drop its edge spaces.
                 match &mut open {
                     None if delta.trim().is_empty() => {}
                     None => {
-                        lines.push((TEXT_WIDTH, folded_line("💬", &squash(&delta))));
-                        open = Some((lines.len() - 1, delta));
+                        lines.push((TEXT_WIDTH, folded_line(mark, &squash(&delta))));
+                        open = Some((lines.len() - 1, delta, mark));
                     }
-                    Some((index, raw)) => {
+                    Some((index, raw, _)) => {
                         raw.push_str(&delta);
-                        lines[*index] = (TEXT_WIDTH, folded_line("💬", &squash(raw)));
+                        lines[*index] = (TEXT_WIDTH, folded_line(mark, &squash(raw)));
                     }
                 }
             }

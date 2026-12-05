@@ -424,6 +424,10 @@ pub enum Progress {
     },
     /// `usage_update`: context tokens used of `size`.
     Context { used: u64, size: u64 },
+    /// `agent_message_chunk` text delta.
+    Message(String),
+    /// `agent_thought_chunk` text delta (the model's thinking).
+    Thought(String),
 }
 
 /// Result of one `session/prompt`.
@@ -826,6 +830,14 @@ impl<W: Write> AcpClient<W> {
                     && let Some(t) = update.pointer("/content/text").and_then(Value::as_str)
                 {
                     turn.text.push_str(t);
+                    (turn.on_progress)(&Progress::Message(t.to_string()));
+                }
+            }
+            Some("agent_thought_chunk") => {
+                if update.pointer("/content/type").and_then(Value::as_str) == Some("text")
+                    && let Some(t) = update.pointer("/content/text").and_then(Value::as_str)
+                {
+                    (turn.on_progress)(&Progress::Thought(t.to_string()));
                 }
             }
             Some("tool_call" | "tool_call_update") => {
