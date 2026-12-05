@@ -22,7 +22,14 @@ Post-turn audit of the owner's rules. `crates/bot/src/rule_check.rs`; wired in
 - R3 a commit since the baseline lacks any line of the configured trailer. Off when
   `SAENGHARNESS_RULE_CHECK_TRAILER` is blank (default).
 - R4 commit since the baseline in a repo that is not solo (`rule_hook::not_solo_reasons`), unless
-  the owner asked (`rule_hook::asked_commit`).
+  the owner asked (`rule_hook::asked_commit`). Owner emails (design `docs/designs/owner-emails.md`
+  D1/D3): `owner_emails` table of bot.db (repo path -> lowercase emails, `bot::owner_emails`), read into
+  `rule_check::Baseline.owner_emails` at turn start; `not_solo_reasons(repo, owner)` counts all owner
+  emails as ONE author. More than 25 authors (`MAX_OWNER_AUTHORS`): the set is ignored, reason
+  `ผู้เขียน N คน (เกิน 25)`. `rule_hook::Context.owner_emails` (serde default empty) carries the set to the
+  hook exe and the harness; the harness (`shell_guard::solo`, `tools::merge`) reads it from the file named
+  by env `SAENGHARNESS_RULE_HOOK` (`rule_hook::env_owner_emails`; missing = empty set, WARN
+  `op=owner_emails.context_missing`). Addresses are never logged. Card, `!emails` and prompt line: step 2.
 - R5/R6 from `rule_hook::command_hits` over the trace's Bash commands: destructive git (push is
   exempt in a solo repo), full suite/build without the owner asking.
   R6 narrowing (`rule_hook::is_full_suite_or_build`): `npx tsc` with an arg equal (ASCII

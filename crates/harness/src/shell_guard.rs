@@ -158,7 +158,7 @@ fn git_subcommand(segment: &str) -> GitWord {
 /// The repo at `dir` lands main itself: `rule_hook::push_not_solo_reasons` empty (the same
 /// predicate `merge_main` uses).
 fn solo(dir: &Path) -> bool {
-    common::rule_hook::push_not_solo_reasons(dir).is_empty()
+    common::rule_hook::push_not_solo_reasons(dir, &common::rule_hook::env_owner_emails()).is_empty()
 }
 /// The tool layers 3-4 judge.
 const TERMINAL: &str = "run_terminal_command";

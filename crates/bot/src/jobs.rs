@@ -1575,6 +1575,10 @@ impl Jobs {
                 repo.as_deref(),
                 allow_suite,
                 sync_docs,
+                &repo
+                    .as_deref()
+                    .map(|r| self.p.cards.with_conn(|c| crate::owner_emails::load(c, r)))
+                    .unwrap_or_default(), // silent-ok: no repo = no owner emails
             )
             .is_none()
             {
@@ -1588,9 +1592,19 @@ impl Jobs {
             .map(PathBuf::from)
             .filter(|p| rule_trailer.is_some() && p.is_dir());
         let rule_baseline = match rule_repo.clone() {
-            Some(repo) => tokio::task::spawn_blocking(move || rule_check::Baseline::capture(&repo))
+            Some(repo) => {
+                let owner = self
+                    .p
+                    .cards
+                    .with_conn(|c| crate::owner_emails::load(c, &repo.to_string_lossy()));
+                tokio::task::spawn_blocking(move || {
+                    let mut base = rule_check::Baseline::capture(&repo);
+                    base.owner_emails = owner;
+                    base
+                })
                 .await
-                .ok(),
+                .ok()
+            }
             None => None,
         };
         let backend = job.backend.unwrap_or_else(|| self.resolve_backend(cid));

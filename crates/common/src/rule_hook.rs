@@ -22,6 +22,8 @@ pub const CONTEXT_NAME: &str = "rule_hook.json";
 /// Env the bot sets for the harness: path of this turn's context file.
 pub const ENV: &str = "SAENGHARNESS_RULE_HOOK";
 pub const OWNER_ORIGIN: &str = "github.com/sunveloper";
+/// Most author emails a repo may have for the owner set to apply (Discord select option cap).
+pub const MAX_OWNER_AUTHORS: usize = 25;
 const GIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// This turn's owner prompt and granted repo (`{"owner_prompt", "repo"}`).
@@ -41,6 +43,10 @@ pub struct Context {
     /// Turns since the last sync before the guard re-arms (`SAENGHARNESS_SYNC_DOCS_MIN_TURNS`).
     #[serde(default)]
     pub sync_docs_min_turns: u64,
+    /// Author emails (lowercase) the owner marked as theirs for `repo`; they count as ONE author
+    /// in [`not_solo_reasons`] (design owner-emails D3).
+    #[serde(default)]
+    pub owner_emails: Vec<String>,
 }
 
 fn ci(pattern: &str) -> Regex {
@@ -256,7 +262,7 @@ pub fn asked_commit(owner_prompt: &str) -> bool {
 
 /// Why the repo is not the owner's solo repo (origin on the owner's GitHub, one author);
 /// empty when it is, so commit and push are allowed.
-pub fn not_solo_reasons(repo: &Path) -> Vec<String> {
+pub fn not_solo_reasons(repo: &Path, owner: &[String]) -> Vec<String> {
     let origin = git(&["remote", "get-url", "origin"], repo)
         .trim()
         .to_string();
@@ -272,8 +278,18 @@ pub fn not_solo_reasons(repo: &Path) -> Vec<String> {
         };
         why.push(format!("origin = {shown}"));
     }
-    if authors.len() > 1 {
-        why.push(format!("ผู้เขียน {} คน", authors.len()));
+    if authors.len() > MAX_OWNER_AUTHORS {
+        // Discord's select cap: the owner set is ignored, the repo stays not solo.
+        why.push(format!(
+            "ผู้เขียน {} คน (เกิน {MAX_OWNER_AUTHORS})",
+            authors.len()
+        ));
+    } else {
+        let marked = authors.iter().filter(|a| owner.contains(a)).count();
+        let count = authors.len() - marked + usize::from(marked > 0);
+        if count > 1 {
+            why.push(format!("ผู้เขียน {count} คน"));
+        }
     }
     why
 }
@@ -281,10 +297,10 @@ pub fn not_solo_reasons(repo: &Path) -> Vec<String> {
 /// [`not_solo_reasons`] for landing or pushing main (design unattended-run D1/D4): a repo with no
 /// remote at all ignores its missing origin (nothing can be pushed; two authors still count).
 /// `harness::tools::merge` and `harness::shell_guard` call this fn.
-pub fn push_not_solo_reasons(repo: &Path) -> Vec<String> {
+pub fn push_not_solo_reasons(repo: &Path, owner: &[String]) -> Vec<String> {
     let no_remote = !git(&["rev-parse", "--git-dir"], repo).trim().is_empty()
         && git(&["remote"], repo).trim().is_empty();
-    not_solo_reasons(repo)
+    not_solo_reasons(repo, owner)
         .into_iter()
         .filter(|why| !(no_remote && why.starts_with("origin = ")))
         .collect()
@@ -442,12 +458,14 @@ pub fn command_hits(
     owner_prompt: &str,
     repo: &str,
     allow_suite: bool,
+    owner: &[String],
 ) -> Vec<(&'static str, Vec<String>)> {
     let repo_path = Path::new(repo);
     let has_repo = !repo.is_empty() && repo_path.is_dir();
     let mut solo_cache: Option<bool> = None;
-    let mut solo =
-        || *solo_cache.get_or_insert_with(|| has_repo && not_solo_reasons(repo_path).is_empty());
+    let mut solo = || {
+        *solo_cache.get_or_insert_with(|| has_repo && not_solo_reasons(repo_path, owner).is_empty())
+    };
     let mut hits = Vec::new();
     if !ASKED_COMMIT.is_match(owner_prompt)
         && has_repo
@@ -501,7 +519,13 @@ pub fn deny_reason(command: &str, ctx: &Context) -> Option<String> {
     if let Some(reason) = sync_docs::check(command, ctx) {
         return Some(reason);
     }
-    let mut hits = command_hits(&[command], &ctx.owner_prompt, &ctx.repo, ctx.allow_suite);
+    let mut hits = command_hits(
+        &[command],
+        &ctx.owner_prompt,
+        &ctx.repo,
+        ctx.allow_suite,
+        &ctx.owner_emails,
+    );
     if full_shell_role() && hits.iter().any(|(rule, _)| *rule != "R6") {
         hits.retain(|(rule, _)| *rule == "R6");
         let (cmd, _) = crate::redact::scrub(&crate::redact::global().redact(command));
@@ -556,6 +580,28 @@ pub fn decide(payload: &Value, ctx: &Context) -> Option<Value> {
 pub fn load_context(path: &Path) -> Result<Context, String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     serde_json::from_str(&text).map_err(|e| e.to_string())
+}
+
+/// The owner emails of this turn's context file (env [`ENV`]); a missing or unreadable file =
+/// empty set (fail closed: the one-author rule) with a WARN. Never logs the addresses.
+pub fn env_owner_emails() -> Vec<String> {
+    let Some(path) = std::env::var_os(ENV).filter(|p| !p.is_empty()) else {
+        tracing::warn!(
+            op = "owner_emails.context_missing",
+            env = ENV,
+            reason = "env unset",
+            next = "empty set",
+            "owner emails: no context"
+        );
+        return Vec::new();
+    };
+    match load_context(Path::new(&path)) {
+        Ok(ctx) => ctx.owner_emails,
+        Err(error) => {
+            tracing::warn!(op = "owner_emails.context_missing", path = %Path::new(&path).display(), %error, next = "empty set", "owner emails: context unreadable");
+            Vec::new()
+        }
+    }
 }
 
 /// Deny reason using the context file at `path`; any failure = `None` (fail open).
@@ -615,7 +661,7 @@ pub fn write_context_with(
     repo: Option<&str>,
     allow_suite: bool,
 ) -> Option<PathBuf> {
-    write_context_full(session_dir, owner_prompt, repo, allow_suite, None)
+    write_context_full(session_dir, owner_prompt, repo, allow_suite, None, &[])
 }
 
 /// [`write_context_with`] plus the sync-docs guard: `sync_docs` = `Some(min_turns)` turns it on
@@ -626,6 +672,7 @@ pub fn write_context_full(
     repo: Option<&str>,
     allow_suite: bool,
     sync_docs: Option<u64>,
+    owner_emails: &[String],
 ) -> Option<PathBuf> {
     let path = session_dir.join(CONTEXT_NAME);
     let ctx = Context {
@@ -639,6 +686,7 @@ pub fn write_context_full(
                 .into_owned()
         }),
         sync_docs_min_turns: sync_docs.unwrap_or_default(), // silent-ok: guard off = no min turns
+        owner_emails: owner_emails.to_vec(),
     };
     let text = serde_json::to_string(&ctx).ok()?; // silent-ok: Context is plain strings, serialization cannot fail
     std::fs::write(&path, text)
