@@ -126,6 +126,7 @@ mod smoke_harness_strict_keys;
 mod smoke_harness_unsupported;
 mod smoke_harness_worktree_guard;
 mod smoke_health_report;
+mod smoke_held_message;
 mod smoke_held_notice;
 mod smoke_hidden_start;
 mod smoke_idle_restart;
