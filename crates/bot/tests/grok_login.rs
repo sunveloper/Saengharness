@@ -166,9 +166,7 @@ fn grok_login_exit_before_a_link_is_the_reply() {
         fake_cli(
             "error: network unreachable\n",
             Some(1),
-            // Not ZERO: `run_flow` scrapes once more after the exit and the reader thread
-            // must have pushed the output by then (flaked under a loaded full run).
-            Duration::from_millis(100),
+            Duration::ZERO,
             Default::default(),
         ),
         waits(5_000),
