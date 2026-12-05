@@ -973,6 +973,10 @@ relayed through the orchestrator (a role child refuses a free `send_message`).
   `task_output stop`, a violation stop, the turn's end); `send_message` -> `on_message`
   (`working`, event `brief`). Restart (D5): `load` reads every `working` agent this process did
   not start (`LIVE` set) as `interrupted`, and its `working` items too.
+- `task_output` of a running background agent carries `progress: "tool_calls=N edits=M"`
+  (`background::progress_line`, read from the child's events file: `tool_call` lines; an edit = a
+  `write_file`/`str_replace` result without `errorMessage`; unreadable file = 0 + WARN
+  `op=task_progress`). Feedback #31 (a coder read 90 min with zero edits). No watchdog.
 - Tool `notebook {action, item?, agent?, status?, items?, verdict?, override_reason?, text?}`
   (`NotebookTool`; `tools::all_with` registers it for `Role::Orchestrator` only; in the
   `ORCHESTRATOR_TOOLS` row). Actions:
