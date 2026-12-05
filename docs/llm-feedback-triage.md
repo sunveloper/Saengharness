@@ -25,6 +25,10 @@ that cite `feedback theme N` / `L#n` point at the replaced page:
 - Snapshot 4: `feedback-cpp-20261202-1546.md`, rows `#1`-`#5` (ids of that export), repo `cpp`,
   orchestrator, GLM-5.3-Flash (OpenCode Go), 2026-12-02 15:02, build `v2026.12.01.144112`. Code refs
   checked on `main` `e21e5aea`. Verdicts in item 29.
+- Snapshot 5: `feedback-all-20261205-2122.md`, rows `#1`-`#49` (ids of that export), repos
+  `saengharness` and `saengcloud` (Node/TypeScript), 2026-12-04 15:22 to 2026-12-05 20:25, builds
+  `v2026.12.04.123356` (#1-#6, already triaged in item 31) and `v2026.12.05.091437` (#7-#49).
+  Claude and Grok models. Code refs checked on `main` `0ea15d0`. Verdicts in item 32.
 
 ## Verdict, snapshot 2 (rows #115-#134)
 - Do (S, cheap, live): item 22 (git commit timeout), item 23 (`cd` into own worktree), item 25
@@ -682,6 +686,70 @@ that cite `feedback theme N` / `L#n` point at the replaced page:
 - Not fixed, by design: saengclaw #2 (elided output: the marker names the stash path), #4
   (one-off model JSON fault), #5 (a brief cannot grant `vcs` writes); cpp #1 (`read_files` honours
   per-entry offset/limit; suspected malformed args from the model, unconfirmed).
+
+### 32. all-repos 2026-12-05 rows #1-#49 (build .091437) (S-M each, new 2026-12-05)
+Snapshot 5 ids. Triage only; nothing fixed yet. Confirmed = read in code on `0ea15d0`.
+- Do, no downside (value order):
+  - #7 #9 #12 #13 #20 (rule, highest harm: 4 agents, 3 revisions; confirmed): a `files.write`
+    entry with `[..]` (Next.js `app/[id]/`) goes straight into `GlobBuilder`
+    (`common/src/policy/guard.rs:97` `Scope::parse`), so `[id]` is a character class and never
+    matches the literal path; `brief.rs:1695` `glob_matches` reuses it. Fix (S): a literal
+    equality match before the glob (or `globset::escape` for entries with no `*`/`?`). Test: a
+    scope `app/[id]/page.tsx` allows that path.
+  - #32 (rule, confirmed): `bot/src/llm_feedback.rs:58` `ASK_PROMPT` holds `1.`-`4.`, so
+    `multi_item::detect` counts 4 items and `jobs.rs:1805` injects the multi-item block into the
+    feedback ask. Fix (S): bullets in `ASK_PROMPT`, or skip `maybe_inject` for the ask. Test:
+    `detect(ASK_PROMPT) == None`.
+  - #23 (tool, confirmed): `harness/src/tools/worktree.rs:248` `ponytail:` says name check then
+    `worktree add` is not atomic; a concurrent spawn in another thread hit it. Fix (S): on `a
+    branch named .. already exists`, retry with the next free second (bounded, e.g. 5).
+  - #10 #29 (friction, confirmed): `tools/notebook.rs:1116` `on_report` sets `reported` on every
+    non-reviewer report, so a commit-only revision drops `accepted` and `merge_branch` refuses.
+    Fix (S-M): keep `accepted` when the report's diff against the accepted review's head is empty
+    (only the commit moved). #10's scope half needs no change: `LEASE_FREE` (`notebook.rs:38`)
+    already frees an accepted item's scope.
+  - #28 (tool): `brief.rs:251` `one_or_many` takes a string or a string list only; an object
+    fails the whole `SAENGHARNESS_REPORT` and the attestation cites zero evidence. Fix (S):
+    accept a single object / object list where evidence is read, and name the failing field.
+  - #17 #43 (tool): `role_guide` with an unknown action returns the whole guard-kind catalog.
+    Fix (S): return the nearest kind(s) (substring/edit distance), e.g. `shell:symlink` ->
+    `shell:write_class`.
+  - #31 (friction): a background coder read for 90 min with zero edits; `task_output` showed
+    nothing. Fix (S): `task_output` adds the child's tool-call and edit counts. Watchdog for zero
+    edits after N calls: M, later.
+  - #25 (rule, unconfirmed cause): an `&&` chain of two `git -C <main>` writes got
+    `full_shell_form` while the same commands alone ran. `r7.rs` `hit_in`/`full_gate` refuse on
+    `moved`/env redirect; root cause not traced. Fix (S): repro first; at least name the segment
+    that tripped in the refusal.
+- Do, with a trade-off:
+  - #2 #37 #38 #41 #44 #45 (6 rows, most frequent): `common/src/efficiency/elide.rs` keeps
+    head 40 + tail 30 lines; `PAGE_HINT` is added only when `filters::is_diff_or_show` parses a
+    single segment, so a chained or piped diff gets no paging hint. No-downside part: hint for
+    any command holding `git diff`/`git show`. A larger cap for diffs costs tokens: owner pick.
+  - #22 (rule): orchestrator `git rebase origin/main` on its own work branch refused as a code
+    write, though AGENTS.md prescribes it for a `check-push` behind. Fix: exempt a rebase of the
+    own non-main branch onto `origin/main` like the merge/reset trusted-ref exemption. Loosens
+    the guard slightly.
+  - #18 #19 (rule): a guard restore mid-merge leaves the index staged without `MERGE_HEAD`.
+    Fix (M): on a refused merge either `git merge --abort` fully or keep `MERGE_HEAD`.
+  - #15 #16 #21 #36 (friction, saengcloud): no `node_modules` in a child worktree.
+    `.worktreeinclude` entry `node_modules/` links it (`common/src/worktree_include.rs`, item 28
+    D6); that repo likely lacks the entry. Docs hint in [worktrees](worktrees.md) costs nothing;
+    auto-linking without the entry links what a repo did not ask for.
+- Owner call: #26 #34 #48 (commit order written in a brief counts as the owner's order for the
+  commit gate: saves 2 revision rounds, but lets an orchestrator claim the owner's word); #11
+  (`read_url` on loopback when the owner names the URL: SSRF surface).
+- No change:
+  - Done in item 31: #1 #3 #6. By design in item 31: #2 (marker names the stash), #4, #5.
+  - #30 #39 #40 #46 #49: sync-docs guard, won't fix (owner 2026-12-04, see Not Saengharness's).
+    Possible nit: the prompt names what armed it.
+  - #42: a child's `git -C` into another tree is the orchestrator's by design; brief it to run
+    the cleanup itself. #11 (dev server killed at turn end): by design.
+  - #14: a doc outside the write scope is a `Blocked:` report, as designed; text nit only.
+  - #27: one worktree shared by three items is misuse (one item per worktree).
+  - #8: suspected covered by item 2 (shell default cwd); recheck only if it recurs.
+  - #24: pipefail strictness is correct; the reviewer's own pipe. #33: covered by item 8.
+  - #35 #47: low value.
 
 ## Owner call
 - Item 29 #2/#4: an owner-approved one-off source write by the orchestrator (an approval-card key
