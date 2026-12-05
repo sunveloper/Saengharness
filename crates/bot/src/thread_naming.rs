@@ -23,9 +23,6 @@ pub use crate::backend_taxonomy::BACKENDS;
 /// `[Harness]`, a `backend.txt` or a transcript row from before still binds. Read only, never
 /// written.
 const ALIASES: [(&str, &str); 2] = [("harness", "anvil"), ("gemini", "agy")];
-/// Keys a stored row may still hold though no list offers them (Gemini retired 2026-12-02):
-/// they resolve, keep their display label, and a turn on them refuses (`backends::agy_turn`).
-const RETIRED_KEYS: [&str; 1] = ["agy"];
 /// Backends whose third box is the model the job ran on, never a session id.
 const MODEL_BOX: [&str; 1] = ["anvil"];
 /// The backend that never gets a session box.
@@ -37,9 +34,6 @@ pub fn label(backend: &str) -> &str {
         .iter()
         .find(|(old, _)| *old == backend)
         .map_or(backend, |(_, key)| key);
-    if RETIRED_KEYS.contains(&key) {
-        return crate::backend_taxonomy::backend_label(key);
-    }
     BACKENDS
         .iter()
         .find(|(k, _)| *k == key)
@@ -60,7 +54,6 @@ pub fn backend_from_label(text: &str) -> Option<&'static str> {
         .iter()
         .find(|(key, label)| *key == token || label.to_lowercase() == token)
         .map(|(key, _)| *key)
-        .or_else(|| RETIRED_KEYS.iter().find(|key| **key == token).copied())
         .or_else(|| {
             ALIASES
                 .iter()

@@ -1,10 +1,12 @@
 # agy backend
 
-Retired 2026-12-02: the `agy` backend is in no list, `/agy/v1` is not served and a turn on it
-refuses with `Gemini (agy) is disabled` (`crates/bot/src/backends/agy_turn.rs`). This page keeps
-the retained, unreachable code under `crates/bot/src/agy/` documented; its own tests still run.
+Retired 2026-12-02, back 2026-12-05 as an ACP backend: a turn spawns the unmodified CLI as
+`agy acp` and talks ACP over stdio ([Wiring](#wiring-backendsagy_turnrs)). Still retired: the
+`/agy/v1` proxy (`agy_api`), the Anvil `[provider_agy]` / `[profile_agy*]` provider and the
+`gemini_subagent` tool ([agy-api](agy-api.md)). The old print-mode path (`agy/run.rs`,
+`stream.rs`, `watch.rs`) stays compiled but no turn calls it.
 
-- Where: `crates/bot/src/agy.rs` + `crates/bot/src/agy/{profile,run,stream,watch}.rs` + `agy/acp.rs` (ACP client for the planned `agy acp` backend, below) (profile, watch, run loop, tool dirs, lounge context, global-rules sync for the agy target).
+- Where: `crates/bot/src/agy.rs` + `crates/bot/src/agy/{acp,login,profile,run,stream,watch}.rs` (ACP client + spawn, `!agy login`, profile, retained print-mode loop, tool dirs, lounge context, global-rules sync for the agy target).
 - Scope (M3.6): pure logic, argv/stdin/env build, the turn loop on `runner::run_cli`. No progress watchdog (M3.3), no Discord, no model resolve (caller passes flags + badge).
 - Tests: `crates/bot/tests/agy_{profile,stream,watch,run,turn}.rs` (64); fixtures `tests/fixtures/agy/{stream_turn1.txt,transcript.jsonl}`.
 
@@ -78,7 +80,11 @@ the retained, unreachable code under `crates/bot/src/agy/` documented; its own t
 - Gate off or empty payload: no write, false. Identical content (`payload + "\n"`): no rewrite, true. A file not starting with `GLOBAL_RULES_MARKER` (`<!-- PAYLOAD`) is copied to `GEMINI.md.bak` once. Write `GEMINI.md.tmp` then rename, no BOM. I/O error: false, logged at warn.
 
 ## ACP client (`agy/acp.rs`)
-Design: [agy-acp-backend](designs/agy-acp-backend.md). Not wired yet (TODO W2): no backend calls it.
+Design: [agy-acp-backend](designs/agy-acp-backend.md). Wired by `backends/agy_turn.rs` (below).
+- `apply_pick(session, model, effort)`: model = `session/set_config_option {sessionId, configId, value}` when the session has a model select, else `session/set_model {sessionId, modelId}`; skipped when it is `current_model` or not in a non-empty `models` list (WARN `agy: acp model not offered`). Effort only through the `configOptions` entry with `category: "thought_level"` (`AcpSession.efforts` / `effort_config_id`) when it lists the value; else nothing is sent.
+- Spawn: `real_spawn()` = `Program::Agy` + `ARGS` (`["acp"]`), piped stdio, `env_clear` + `Launch.env`, `ConsoleMode::Inherit`, a kill-on-close `JobObject`; pid on `JobProcs.children` (+ `set_job` so `!kill` reaches it). stderr drained into `Conn.stderr`. `Conn.wait(limit)` polls the exit, `Conn.kill()` = job kill + tree kill + reap (idempotent). The caller unregisters the pid. Tests inject a `Spawn` (`Backends::with_acp_spawn`).
+- `Watchdog::arm(pid, limit)`: tree-kills the agent when the guard is not dropped by then (`HANDSHAKE_LIMIT` 120 s over `initialize` + open + pick; requests before the prompt have no own limit).
+- `read_session(dir)` / `save_session(dir, id)`: `SESSION_FILE`, BOM-tolerant, blank = none.
 - `AcpClient<W: Write>::new(reader: impl BufRead + Send + 'static, writer)`: JSON-RPC 2.0, one JSON object per line. The reader runs on its own thread (`agy-acp-reader`) feeding an mpsc channel, so `prompt` can time out. Non-JSON lines are skipped (debug log).
 - `initialize()`: `{protocolVersion: 1, clientInfo: {name: "saengharness", version}, clientCapabilities: {fs: {readTextFile: false, writeTextFile: false}, terminal: false}}`. Fills `InitInfo {load_session (agentCapabilities.loadSession), resume (sessionCapabilities.resume present), auth_methods, agent_version}`. CLI 1.5 offers its full model list to any client that sends `clientInfo` (1.4 only to `zed`, per openbot).
 - `open_session(cwd, saved)`: saved id + `resume` advertised = `session/resume`, else `loadSession` = `session/load`; params `{sessionId, cwd, mcpServers: []}`. Any error other than `authRequired` = WARN, then `session/new {cwd, mcpServers: []}`. `AcpSession {id, reopened, models, current_model, model_config_id}`: models from the `configOptions` entry with `category: "model"` (`value`/`name`, `currentValue`, `id` = config id for `session/set_config_option`), else `models.availableModels[]` (`modelId`/`name`, `currentModelId`; set via `session/set_model`). CLI order kept (best first). `SESSION_FILE` = `agy_acp_session.txt` (W2 reads/writes it).
@@ -94,15 +100,25 @@ Design: [agy-acp-backend](designs/agy-acp-backend.md). Not wired yet (TODO W2): 
 - Gotcha: once the agent side has gone, the next request fails on the write first on Windows (`AcpError::Io("The pipe is being closed. (os error 232)")`), not with `Closed`; callers treat `Closed` and `Io` alike as "agent gone".
 
 ## Wiring (`backends/agy_turn.rs`, see [runner](runner.md#backends))
-- Builds `Turn`, calls `run_turn` with `StallHooks` + `watch::WatchHooks` joined by `backends::Both`; `RunError` Display is the reply.
-- Ping: throwaway temp dir, no conversation id read or saved on the thread.
-- New conversation: `sync_global_rules("agy", None)`; session memory (M4) skipped.
-- Not wired: `on_badge` -> job profile store and `Reply.usage` (no store yet); dashboard agy profile (flags from `Profile::from_json("{}")` + thread pick); lounge entries (`full_prompt(&[], ..)`).
-- The global `EXTRA_PATH` setting is not wired; `tool_dirs_from_env()` is the agy-relevant part.
-- Thread pin (2026-10-27): the first turn writes `agy_model.txt` / `agy_effort.txt`; later turns of that thread keep them over the dashboard ([claude](claude.md) `model_resolve`). A thread pinned before the agy rename keeps reading its `gemini_model.txt` / `gemini_effort.txt` (read only, never rewritten).
-- Dashboard model / effort selects wired (2026-10-24): `Models::new_thread_pick` (store > env default) for the embed line and `default=`, `__default__` clears ([dashboard](dashboard.md)).
-- Dashboard selects through model_pick; lounge entries from M8; session memory M4.
-- Not here: agy progress-activity parsing for live progress (M3.7).
+- `agy` is in `backend_taxonomy::BACKENDS` / `dispatch::BACKENDS` again (order Anvil, Claude, Gemini); `!agy` / `!gemini` switch to it.
+- One `agy acp` process per turn: session dir (`SessionStore::prepare`), `acp::read_session` (none = new session: `sync_global_rules("agy", None)` + memory prefix), `Models::resolve(AGY, ..)`, spawn, `initialize`, `open_session(cwd, saved)` (a failed reopen falls back to `session/new`), a new id is saved to `agy_acp_session.txt`, the CLI's model list goes to `ModelStore::discovered`, `apply_pick`, `prompt` with `AGY_TIMEOUT_MS`. Then stdin is closed, 3 s exit grace, tree kill, pid unregistered.
+- Ping (`is_ping`): throwaway dir under the temp dir, no lounge, no session read or saved, dir removed after.
+- Prompt = `full_prompt(lounge_context, prompt)` (lounge block first); env = `cli_env(vars, extra_env(lounge_url), tool_dirs_from_env(), show)`.
+- Reply: `TurnOutcome.text`; a CLI failure notice (`failure` set) is prefixed `⚠️ ` unless already an error result; empty text = `⚠️ Gemini (agy) returned no reply (stop: ..)`. Usage: `TurnOutcome.usage` -> `stash_usage` (ledger row, token record). Follow-up chips stripped as on every backend.
+- Errors: spawn `NotFound` = `RunError::NotFound` text with `install_hint`; `authRequired` = sign-in text naming `!agy login` (or, when `auth_required_maybe_network(stderr)`, a network note: no sign-in asked); `Timeout` = cancel sent + process ended; `Closed`/`Io` = ended before answering + stderr tail (500 chars). A failed pick only logs (`agy: acp pick failed`) unless it is `authRequired`.
+- Thread pin: `agy_model.txt` / `agy_effort.txt` via `Models` ([claude](claude.md) `model_resolve`); old `gemini_model.txt` / `gemini_effort.txt` read only.
+- Not here: live progress from ACP `tool_call` updates (`on_progress` is a no-op).
+
+## Models (`agy/profile.rs` `DbStore`)
+- `DbStore::models()` / `ModelStore::table()` = the list the CLI last offered (`discovered`, cached per process in the store, CLI order), else `profile::MODELS`. An empty offer keeps the cache. One resolver: the dashboard selects, `!model`, the badge (`jobs::model_label` -> `profile::spec`) and the summary read it.
+- `discovered_specs(offered)`: a `MODELS` id keeps its own row (label, ladder, emoji); any other id is registered (append-only, leaked once) for `spec()` under the CLI's name, emoji `♊`, no effort ladder.
+- The method the CLI uses for its model list is unconfirmed (W1 spike could not sign in): `acp.rs` reads both `configOptions` and `models`.
+
+## Sign-in (`agy/login.rs`, `!agy login`)
+- `!agy login` (dispatch chain entry ahead of the shorthands; `login::installed()`, set once at boot by `login::install(Backends::agy_login(..))`): spawns `agy acp --login` with `SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0` (`LINK_ONLY_ENV`: the CLI prints the link instead of opening a browser on the bot host), waits up to 30 s for the first `https://` link on stdout/stderr and posts it. A second `!agy login` while one runs reposts the link.
+- `!agy login <code>`: `clean_code` (trimmed, 1..2048 chars, no control chars) is written to the CLI's stdin + `\n`; exit 0 within 60 s = signed in, else the exit code and the output tail (links cut) are the reply. The flow expires after 10 min without a code (process killed).
+- The CLI writes its own sign-in; the bot never opens or reads the CLI's token files and never calls `authenticate` from a status probe. The link and the code are never logged.
+- Concept from nightly-labs/openbot (antigravity code sign-in, re-implemented).
 
 ## Log lines
 Prefix `agy: ` (`saengharness diag log --grep "agy: "`). Fields per [logging](logging.md#agent-log-convention-owner-2026-10-22).
@@ -122,4 +138,6 @@ Prefix `agy: ` (`saengharness diag log --grep "agy: "`). Fields per [logging](lo
 - WARN `agy: profile effort fallback` (`DbStore::effort`): stored effort off the ladder; `model`, `stored`, `effort` used.
 - INFO `agy: rules sync skipped` (`reason` `gate off`|`empty payload`), INFO `agy: rules sync done` (`outcome` `unchanged`|`written`, `path`, `len`), WARN `agy: rules file backed up` (`path`, `backup`), WARN `agy: rules sync failed` (`error`).
 - ACP (`agy/acp.rs`): INFO `agy: acp initialized` (`load`, `resume`, `version`); INFO `agy: acp request done` (`method`, `id`, `ms`, `outcome=ok`); WARN `agy: acp request failed` (`method`, `id`, `ms`, `code`+`error` | `error` | `outcome=timeout`); INFO `agy: acp session reopened` (`session`, `method`); WARN `agy: acp reopen failed` (`session`, `method`, `error`, `next=session/new`); INFO `agy: acp session opened` (`session`, `models`); INFO `agy: acp permission answered` (`id`, `option`, `tool`); WARN `agy: acp agent request refused` (`id`, `method`, `code=-32601`); WARN `agy: acp turn timed out, cancel sent` (`session`, `id`, `ms`); INFO `agy: acp cancel done` (`answered`); INFO `agy: acp turn done` (`session`, `ms`, `stop`, `len`, `failure`); ERROR `agy: acp write failed` / `agy: acp reader spawn failed`; WARN `agy: acp read failed`. Prompt text, links and tokens are never logged.
+- Turn (`backends/agy_turn.rs`): INFO `agy: turn start` (`channel`, `job`, `model`, `effort`, `source`, `ping`, `session`, `resume`, `reason`); INFO `agy: global rules sync` (`synced`); INFO `agy: acp spawned` (`pid`, `job`, `cwd`); ERROR `agy: acp spawn failed` (`cwd`, `error`, `kind`); INFO `agy: acp session saved` / ERROR `agy: acp session save failed` (`path`, `next`); INFO `agy: models discovered` (`models`, `first`); INFO `agy: acp model set` (`model`, `method`) / `agy: acp effort set`; WARN `agy: acp pick failed`; WARN `agy: acp watchdog killed the agent` (`pid`, `ms`); INFO `agy: acp process done` (`code`, `stderr_len`) / `agy: acp process ended` (`pid`); INFO `agy: turn done` (`ms`, `outcome` `ok`|`cli failure`, `stop`, `len`); WARN `agy: turn failed` (`error`); WARN `agy: turn needs sign-in` (`next=!agy login`) / `agy: turn needs network`; WARN `agy: acp session read failed`.
+- Sign-in (`agy/login.rs`): INFO `cmd: agy login` (`has_code`); INFO `agy: login started` / `agy: login link reposted`; INFO `agy: login done` (`outcome=signed in`); WARN/ERROR `agy: login failed` (`op` `spawn`|`link`|`code write`|`exit`, `code`, `len`); INFO `agy: login ended` (`outcome=expired`); INFO/WARN `agy: login code refused` (`outcome` `no flow`|`expired`).
 - Silent by design: `stream.rs` parsers, `watch.rs` (`observe` runs per poll; its trip is logged by `on_poll`), `after_run`, `build_args`, `tool_dirs`.

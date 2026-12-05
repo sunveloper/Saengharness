@@ -90,9 +90,9 @@
 ## Backend taxonomy
 - `crates/bot/src/backend_taxonomy.rs` (Anvil spec step 3, owner 2026-11-05; [spec §1](done-log-2026-11.md#spec--anvil-backend-one-taxonomy-one-set-of-display-names)): the one
   table of names and order. Array order = display order, no `sort()` by name anywhere.
-  - `BACKENDS`: anvil `Anvil`, claude `Claude` (`dispatch::BACKENDS` = its keys). Gemini `agy` is
-    retired (2026-12-02): in no list, but `backend_label`/`label` still render `Gemini` for a
-    stored key and a turn on it refuses (`Gemini (agy) is disabled`).
+  - `BACKENDS`: anvil `Anvil`, claude `Claude`, agy `Gemini` (`dispatch::BACKENDS` = its keys).
+    Gemini was retired 2026-12-02 and is back since 2026-12-05 over ACP; its model select lists
+    the CLI's discovered models (else `agy::profile::MODELS`, [agy](agy.md#models-agyprofilers-dbstore)).
   - `ANVIL_PROVIDERS`: cc `Claude (Subscription)`, claude_api `Claude (API Key)`, deepseek
     `DeepSeek`, zai `Z.ai`, opencode_go `OpenCode Go (Subscription)`, grok `Grok (Subscription)`, chatgpt `ChatGPT (Subscription)`, llamacpp
     `llama.cpp`; each with its models (wire id -> display): cc and claude_api Fable 5.2, Opus 5.5,

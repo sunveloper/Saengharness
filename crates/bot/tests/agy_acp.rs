@@ -146,6 +146,74 @@ fn model_config_option_wins_over_models_block() {
     agent.join().unwrap();
 }
 
+/// The pick reaches the CLI by the method the session offers: a `configOptions` model select
+/// takes `session/set_config_option`, the `thought_level` select the effort.
+#[test]
+fn pick_goes_through_the_offered_config_options() {
+    let (mut c, agent) = connect(|a| {
+        a.handshake(false, false);
+        let new = a.recv();
+        a.reply(
+            &new,
+            json!({"sessionId": "s-3", "configOptions": [
+                {"id": "model", "category": "model", "currentValue": "flash",
+                 "options": [{"value": "flash"}, {"value": "argon"}]},
+                {"id": "effort", "category": "thought_level", "currentValue": "medium",
+                 "options": [{"value": "low"}, {"value": "medium"}, {"value": "high"}]}]}),
+        );
+        let model = a.recv();
+        a.reply(&model, json!({}));
+        let effort = a.recv();
+        a.reply(&effort, json!({}));
+        vec![model, effort]
+    });
+    c.initialize().unwrap();
+    let s = c.open_session("C:/work", None).unwrap();
+    assert_eq!(s.efforts, ["low", "medium", "high"]);
+    assert_eq!(s.effort_config_id.as_deref(), Some("effort"));
+    c.apply_pick(&s, Some("argon"), Some("high")).unwrap();
+    let seen = agent.join().unwrap();
+    assert_eq!(seen[0]["method"], "session/set_config_option");
+    assert_eq!(
+        seen[0]["params"],
+        json!({"sessionId": "s-3", "configId": "model", "value": "argon"})
+    );
+    assert_eq!(
+        seen[1]["params"],
+        json!({"sessionId": "s-3", "configId": "effort", "value": "high"})
+    );
+}
+
+/// The `models` block shape: `session/set_model`; the current model and an unoffered effort send
+/// nothing.
+#[test]
+fn pick_falls_back_to_set_model_and_skips_what_needs_no_call() {
+    let (mut c, agent) = connect(|a| {
+        a.handshake(false, false);
+        let new = a.recv();
+        a.reply(
+            &new,
+            json!({"sessionId": "s-4", "models": {"currentModelId": "flash",
+                "availableModels": [{"modelId": "flash"}, {"modelId": "argon"}]}}),
+        );
+        let set = a.recv();
+        a.reply(&set, json!({}));
+        vec![set]
+    });
+    c.initialize().unwrap();
+    let s = c.open_session("C:/work", None).unwrap();
+    c.apply_pick(&s, Some("flash"), Some("high")).unwrap();
+    c.apply_pick(&s, Some("not-listed"), None).unwrap();
+    c.apply_pick(&s, Some("argon"), None).unwrap();
+    let seen = agent.join().unwrap();
+    assert_eq!(seen.len(), 1, "only the argon switch: {seen:?}");
+    assert_eq!(seen[0]["method"], "session/set_model");
+    assert_eq!(
+        seen[0]["params"],
+        json!({"sessionId": "s-4", "modelId": "argon"})
+    );
+}
+
 #[test]
 fn reopen_prefers_resume_and_keeps_the_id() {
     let (mut c, agent) = connect(|a| {

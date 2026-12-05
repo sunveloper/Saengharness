@@ -215,14 +215,144 @@ fn claude_ok(text: &str, session: &str) -> String {
     json!({"type": "result", "is_error": false, "result": text, "session_id": session}).to_string()
 }
 
-fn agy_ok(text: &str) -> String {
-    [
-        json!({"event": "init", "conversation_id": "conv-1"}),
-        json!({"event": "result", "result": {"conversation_id": "conv-1", "status": "SUCCESS",
-            "response": text}}),
-    ]
-    .map(|v| v.to_string())
-    .join("\n")
+/// What the scripted `agy acp` agent answers.
+#[derive(Clone, Default)]
+struct Script {
+    /// The `agent_message_chunk` text of `session/prompt`.
+    reply: String,
+    /// `session/new` answers `authRequired`.
+    auth: bool,
+    /// The agent's stderr.
+    stderr: String,
+    /// `session/load` fails (an expired id).
+    load_fails: bool,
+    /// `usage` of the prompt answer.
+    usage: Option<Value>,
+    /// Remove the launch cwd before answering (a CLI that cleans up the ping dir).
+    remove_cwd: bool,
+}
+
+fn agy_ok(text: &str) -> Script {
+    Script {
+        reply: text.into(),
+        ..Script::default()
+    }
+}
+
+/// One `agy acp` launch the fake saw and every request it read.
+#[derive(Clone, Debug)]
+struct AcpSeen {
+    launch: bot::agy::acp::Launch,
+    requests: Vec<Value>,
+}
+
+type AcpLog = Arc<Mutex<Vec<AcpSeen>>>;
+
+/// The scripted ACP agent: answers on its own thread over two pipes.
+fn fake_acp(script: Script, log: AcpLog) -> Arc<bot::agy::acp::Spawn> {
+    use std::io::{BufRead, BufReader, Write};
+    Arc::new(move |launch, _procs| {
+        let (client_in, mut to_client) = std::io::pipe()?;
+        let (agent_in, client_out) = std::io::pipe()?;
+        let index = {
+            let mut l = log.lock().unwrap();
+            l.push(AcpSeen {
+                launch: launch.clone(),
+                requests: Vec::new(),
+            });
+            l.len() - 1
+        };
+        if script.remove_cwd {
+            fs::remove_dir_all(&launch.cwd).unwrap();
+        }
+        let (s, log) = (script.clone(), log.clone());
+        std::thread::spawn(move || {
+            let mut lines = BufReader::new(agent_in).lines();
+            let mut send = |v: Value| {
+                // silent-ok: the client may have closed already
+                let _ = writeln!(to_client, "{v}");
+            };
+            while let Some(Ok(line)) = lines.next() {
+                let req: Value = serde_json::from_str(&line).unwrap();
+                let Some(method) = req["method"].as_str().map(str::to_owned) else {
+                    continue;
+                };
+                log.lock().unwrap()[index].requests.push(req.clone());
+                let ok = |r: Value| json!({"jsonrpc": "2.0", "id": req["id"], "result": r});
+                let err = |code: i64, m: &str| json!({"jsonrpc": "2.0", "id": req["id"], "error": {"code": code, "message": m}});
+                let answer = match method.as_str() {
+                    "initialize" => ok(json!({"protocolVersion": 1,
+                        "agentCapabilities": {"loadSession": true}})),
+                    "session/new" if s.auth => err(-32000, "Authentication required"),
+                    "session/new" => ok(json!({"sessionId": "acp-new", "models": {
+                        "currentModelId": "Gemini 4 Argon",
+                        "availableModels": [{"modelId": "Gemini 4 Argon", "name": "Argon"},
+                            {"modelId": "gemini-3.8-flash", "name": "Flash"},
+                            {"modelId": "gemini-9-test", "name": "Gemini 9 Test"}]}})),
+                    "session/load" if s.load_fails => err(-32602, "Session not found"),
+                    "session/load" | "session/set_model" | "session/set_config_option" => {
+                        ok(json!({}))
+                    }
+                    "session/prompt" => {
+                        send(json!({"jsonrpc": "2.0", "method": "session/update",
+                            "params": {"sessionId": req["params"]["sessionId"], "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": {"type": "text", "text": s.reply}}}}));
+                        let mut r = json!({"stopReason": "end_turn"});
+                        if let Some(u) = &s.usage {
+                            r["usage"] = u.clone();
+                        }
+                        ok(r)
+                    }
+                    _ => err(-32601, "Method not found"),
+                };
+                send(answer);
+            }
+        });
+        Ok(bot::agy::acp::Conn {
+            reader: Box::new(BufReader::new(client_in)),
+            writer: Box::new(client_out),
+            pid: None,
+            stderr: Arc::new(Mutex::new(script.stderr.clone())),
+            wait: Box::new(|_| Some(0)),
+            kill: Box::new(|| {}),
+        })
+    })
+}
+
+/// A rig whose Gemini turns talk to the scripted ACP agent.
+fn agy(script: Script) -> (Rig, AcpLog) {
+    agy_with(&[], script)
+}
+
+fn agy_with(pairs: &[(&str, &str)], script: Script) -> (Rig, AcpLog) {
+    let mut r = rig_with(pairs, "", "");
+    let log = AcpLog::default();
+    r.backends = r.backends.with_acp_spawn(fake_acp(script, log.clone()));
+    (r, log)
+}
+
+/// The `session/prompt` text of launch `i`.
+fn prompt_of(log: &AcpLog, i: usize) -> String {
+    log.lock().unwrap()[i]
+        .requests
+        .iter()
+        .find(|r| r["method"] == "session/prompt")
+        .map(|r| {
+            r["params"]["prompt"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .unwrap_or_default()
+}
+
+fn methods_of(log: &AcpLog, i: usize) -> Vec<String> {
+    log.lock().unwrap()[i]
+        .requests
+        .iter()
+        .map(|r| r["method"].as_str().unwrap().to_owned())
+        .collect()
 }
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
@@ -246,7 +376,7 @@ fn retired_key_gets_the_retired_reply_and_never_spawns() {
     let reply = r.backends.run("codex", "hi", CID, JOB);
     assert_eq!(
         reply,
-        "❌ backend `codex` ถูกถอดออกจาก Saengharness แล้ว — เหลือ anvil (Recommend) / claude; พิมพ์ `!backend <ชื่อ>` เลือกใหม่"
+        "❌ backend `codex` ถูกถอดออกจาก Saengharness แล้ว — เหลือ anvil (Recommend) / claude / agy; พิมพ์ `!backend <ชื่อ>` เลือกใหม่"
     );
     assert!(r.seen.lock().unwrap().is_empty());
     assert_eq!(status(&r), "", "no backend call was recorded");
@@ -1185,7 +1315,7 @@ const CHIPS: &str = "<raise>\n<suggest_followups>\n<followups>\n{\"prompt\":\"p1
 
 #[test]
 fn agy_reply_is_stripped_and_its_chips_stashed() {
-    let r = rig(&agy_ok(&format!("คำตอบ\n{CHIPS}")));
+    let (r, _) = agy(agy_ok(&format!("คำตอบ\n{CHIPS}")));
     let reply = r.backends.run_agy_turn("hi", CID, JOB);
     assert_eq!(reply, "คำตอบ");
     let chips = r.backends.take_followups(CID);
@@ -1202,7 +1332,7 @@ fn agy_reply_is_stripped_and_its_chips_stashed() {
 
 #[test]
 fn agy_reply_that_is_only_the_block_posts_chips_with_an_empty_text() {
-    let r = rig(&agy_ok(CHIPS));
+    let (r, _) = agy(agy_ok(CHIPS));
     assert_eq!(r.backends.run_agy_turn("hi", CID, JOB), "");
     assert_eq!(r.backends.take_followups(CID).len(), 1);
 }
@@ -1211,7 +1341,7 @@ fn agy_reply_that_is_only_the_block_posts_chips_with_an_empty_text() {
 fn an_unread_followup_block_warns_and_a_read_one_does_not() {
     let log = crate::fake::captured();
     // prose body: the parser keeps it as text and reads no chip
-    let r = rig(&agy_ok(
+    let (r, _) = agy(agy_ok(
         "answer
 <suggest_followings>run the suite</suggest_followings>",
     ));
@@ -1224,7 +1354,7 @@ fn an_unread_followup_block_warns_and_a_read_one_does_not() {
     };
     assert!(warned(&log), "{:?}", log.borrow());
     log.borrow_mut().clear();
-    let r = rig(&agy_ok(&format!(
+    let (r, _) = agy(agy_ok(&format!(
         "answer
 {CHIPS}"
     )));
@@ -1233,36 +1363,45 @@ fn an_unread_followup_block_warns_and_a_read_one_does_not() {
 }
 
 #[test]
-fn agy_stdin_carries_the_prompt_and_a_new_conversation_has_no_resume() {
-    let r = rig(&agy_ok("ok"));
-    r.backends.run_agy_turn("สวัสดี", CID, JOB);
-    let seen = r.seen.lock().unwrap();
-    assert!(seen[0].stdin.as_deref().unwrap().contains("สวัสดี"));
-    assert_eq!(flag(&seen[0].args, "--conversation"), None);
-    assert_eq!(seen[0].cwd, r.sessions.dir(CID));
+fn agy_prompt_carries_the_text_and_a_new_thread_opens_a_new_session() {
+    let (r, log) = agy(agy_ok("ok"));
+    assert_eq!(r.backends.run_agy_turn("สวัสดี", CID, JOB), "ok");
+    assert!(prompt_of(&log, 0).contains("สวัสดี"));
+    assert_eq!(
+        methods_of(&log, 0)[..2],
+        ["initialize".to_owned(), "session/new".to_owned()]
+    );
+    let seen = log.lock().unwrap();
+    assert_eq!(seen[0].launch.args, ["acp"]);
+    assert_eq!(seen[0].launch.cwd, r.sessions.dir(CID));
+    assert_eq!(seen[0].launch.job_id.as_deref(), Some(JOB));
     assert!(
         seen[0]
+            .launch
             .env
             .iter()
             .any(|(k, v)| k == bot::agy::LOUNGE_URL_ENV && v.ends_with("/api/lounge"))
+    );
+    assert_eq!(
+        fs::read_to_string(r.sessions.dir(CID).join(bot::agy::acp::SESSION_FILE)).unwrap(),
+        "acp-new"
     );
 }
 
 /// The `_recent_lounge` prefix: agy's prompt opens with the last lounge entries.
 #[test]
-fn agy_stdin_opens_with_the_recent_lounge_entries() {
-    let mut r = rig(&agy_ok("ok"));
+fn agy_prompt_opens_with_the_recent_lounge_entries() {
+    let (mut r, log) = agy(agy_ok("ok"));
     let lounge = Arc::new(bot::lounge::Lounge::open(&r._tmp.path().join("lounge.db")).unwrap());
     lounge
         .post("claude", "built the parser", None, 1.0)
         .unwrap();
     r.backends = r.backends.with_lounge(lounge);
     r.backends.run_agy_turn("next step", CID, JOB);
-    let seen = r.seen.lock().unwrap();
-    let stdin = seen[0].stdin.as_deref().unwrap();
+    let stdin = prompt_of(&log, 0);
     let block = stdin
         .find("[claude] built the parser")
-        .expect("lounge block in stdin");
+        .expect("lounge block in the prompt");
     assert!(block < stdin.find("next step").unwrap(), "{stdin}");
 }
 
@@ -1590,7 +1729,8 @@ fn ledger_records_one_row_per_turn_with_tokens_model_and_cost() {
         .with_ledger(l.clone())
         .run("anvil", "fix", CID + 1, "u4-2");
     // agy reports no usage here: the turn still counts, with zero tokens.
-    rig(&agy_ok("ok"))
+    agy(agy_ok("ok"))
+        .0
         .backends
         .with_ledger(l.clone())
         .run("agy", "p", CID, "");
@@ -1635,7 +1775,7 @@ fn ledger_records_one_row_per_turn_with_tokens_model_and_cost() {
     assert!((h.cost_usd.unwrap() - want).abs() < 1e-12, "{h:?}");
     let a = &rows[2];
     assert_eq!((a.backend.as_str(), a.job_id.as_str()), ("agy", ""));
-    assert_eq!((a.tokens, a.calls), (Tokens::default(), 0));
+    assert_eq!((a.tokens, a.calls), (Tokens::default(), 1));
 }
 
 #[test]
@@ -1722,7 +1862,8 @@ fn budget_call_that_reports_nothing_adds_nothing() {
         .backends
         .with_budget(b.clone())
         .run("claude", "p", CID, "b6-job");
-    rig(&agy_ok("ok"))
+    agy(agy_ok("ok"))
+        .0
         .backends
         .with_budget(b.clone())
         .run("agy", "p", CID, "b6-job");
@@ -2709,14 +2850,14 @@ fn claude_owner_kill_during_the_handoff_stops_the_turn_and_keeps_the_session() {
 // ── agy turn (backends/agy_turn.rs): ping dir, resume, model pick, errors, usage ──
 
 fn agy_conversation_file(r: &Rig) -> PathBuf {
-    r.sessions.dir(CID).join(bot::agy::CONVERSATION_FILE)
+    r.sessions.dir(CID).join(bot::agy::acp::SESSION_FILE)
 }
 
-/// A liveness ping runs in a throwaway dir with no lounge context and no conversation: the
-/// thread's saved conversation is neither resumed nor overwritten, and the dir is removed.
+/// A liveness ping runs in a throwaway dir with no lounge context and no saved session: the
+/// thread's saved session is neither reopened nor overwritten, and the dir is removed.
 #[test]
 fn agy_ping_runs_in_a_throwaway_dir_without_touching_the_thread_conversation() {
-    let mut r = rig(&agy_ok("pong"));
+    let (mut r, log) = agy(agy_ok("pong"));
     let lounge = Arc::new(bot::lounge::Lounge::open(&r._tmp.path().join("lounge.db")).unwrap());
     lounge
         .post("claude", "built the parser", None, 1.0)
@@ -2725,70 +2866,123 @@ fn agy_ping_runs_in_a_throwaway_dir_without_touching_the_thread_conversation() {
     r.sessions.prepare(CID).unwrap();
     fs::write(agy_conversation_file(&r), "saved-conv").unwrap();
     assert_eq!(r.backends.run_agy_turn(" ping ", CID, JOB), "pong");
-    let seen = r.seen.lock().unwrap();
-    assert_eq!(seen.len(), 1);
-    assert_ne!(seen[0].cwd, r.sessions.dir(CID), "never the thread's dir");
-    assert!(!seen[0].cwd.exists(), "ping dir removed after the turn");
-    assert_eq!(flag(&seen[0].args, "--conversation"), None);
-    let stdin = seen[0].stdin.as_deref().unwrap();
+    let stdin = prompt_of(&log, 0);
     assert!(!stdin.contains("built the parser"), "no lounge: {stdin}");
+    assert!(!methods_of(&log, 0).contains(&"session/load".to_owned()));
+    let seen = log.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_ne!(
+        seen[0].launch.cwd,
+        r.sessions.dir(CID),
+        "never the thread's dir"
+    );
+    assert!(
+        !seen[0].launch.cwd.exists(),
+        "ping dir removed after the turn"
+    );
     assert_eq!(
         fs::read_to_string(agy_conversation_file(&r)).unwrap(),
         "saved-conv",
-        "the ping's conv-1 never reaches the thread"
+        "the ping's session never reaches the thread"
     );
 }
 
 #[test]
-fn agy_old_thread_resumes_its_saved_conversation_and_saves_the_new_id() {
-    let r = rig(&agy_ok("next"));
+fn agy_old_thread_reopens_its_saved_session_and_keeps_the_id() {
+    let (r, log) = agy(agy_ok("next"));
     r.sessions.prepare(CID).unwrap();
-    fs::write(agy_conversation_file(&r), "\u{feff} old-conv \n").unwrap();
+    fs::write(agy_conversation_file(&r), "\u{feff} old-acp \n").unwrap();
     assert_eq!(r.backends.run_agy_turn("go on", CID, JOB), "next");
-    let seen = r.seen.lock().unwrap();
-    assert_eq!(flag(&seen[0].args, "--conversation"), Some("old-conv"));
-    assert!(seen[0].stdin.as_deref().unwrap().contains("go on"));
-    assert_eq!(seen[0].cwd, r.sessions.dir(CID));
+    let load = log.lock().unwrap()[0].requests[1].clone();
+    assert_eq!(load["method"], "session/load");
+    assert_eq!(load["params"]["sessionId"], "old-acp");
+    assert!(prompt_of(&log, 0).contains("go on"));
     assert_eq!(
         fs::read_to_string(agy_conversation_file(&r)).unwrap(),
-        "conv-1",
-        "the CLI's id replaces the stored one"
+        "\u{feff} old-acp \n",
+        "a reopened session keeps its file"
     );
 }
 
+/// An expired id: the reopen fails, a new session opens and its id replaces the old one.
 #[test]
-fn agy_thread_model_and_effort_pick_reach_the_cli_flags() {
-    let r = rig(&agy_ok("ok"));
+fn agy_expired_session_falls_back_to_a_new_one_and_saves_it() {
+    let (r, log) = agy(Script {
+        load_fails: true,
+        ..agy_ok("fresh")
+    });
+    r.sessions.prepare(CID).unwrap();
+    fs::write(agy_conversation_file(&r), "gone").unwrap();
+    assert_eq!(r.backends.run_agy_turn("hi", CID, JOB), "fresh");
+    assert_eq!(
+        methods_of(&log, 0)[1..3],
+        ["session/load".to_owned(), "session/new".to_owned()]
+    );
+    assert_eq!(
+        fs::read_to_string(agy_conversation_file(&r)).unwrap(),
+        "acp-new"
+    );
+}
+
+/// The thread's pick goes to the CLI (`models` block shape: `session/set_model`); the effort is
+/// not sent when the session offers no `thought_level` select.
+#[test]
+fn agy_thread_model_pick_reaches_the_session() {
+    let (r, log) = agy(agy_ok("ok"));
     r.threads.raw_write(CID, "model", "gemini-3.8-flash");
     r.threads.raw_write(CID, "effort", "high");
     r.backends.run_agy_turn("hi", CID, JOB);
-    let seen = r.seen.lock().unwrap();
-    assert_eq!(flag(&seen[0].args, "--model"), Some("gemini-3.8-flash"));
-    assert_eq!(flag(&seen[0].args, "--effort"), Some("high"));
+    let set = log.lock().unwrap()[0]
+        .requests
+        .iter()
+        .find(|q| q["method"] == "session/set_model")
+        .cloned()
+        .expect("set_model sent");
+    assert_eq!(
+        set["params"],
+        json!({"sessionId": "acp-new", "modelId": "gemini-3.8-flash"})
+    );
+    assert!(!methods_of(&log, 0).contains(&"session/set_config_option".to_owned()));
 }
 
 #[test]
-fn agy_command_setting_reaches_the_spawn_and_timeout_the_print_timeout() {
-    let r = rig_with(
-        &[
-            ("AGY_COMMAND", "  C:/tools/agy.exe "),
-            ("AGY_TIMEOUT_MS", "90000"),
-        ],
-        &agy_ok("ok"),
-        "",
-    );
+fn agy_command_setting_reaches_the_spawn() {
+    let (r, log) = agy_with(&[("AGY_COMMAND", "  C:/tools/agy.exe ")], agy_ok("ok"));
     r.backends.run_agy_turn("hi", CID, JOB);
-    let seen = r.seen.lock().unwrap();
     assert_eq!(
-        seen[0].inputs.agy_command.as_deref(),
+        log.lock().unwrap()[0].launch.inputs.agy_command.as_deref(),
         Some("C:/tools/agy.exe")
     );
-    assert_eq!(flag(&seen[0].args, "--print-timeout"), Some("90s"));
+}
+
+/// `authRequired` replies with the sign-in steps (`!agy login`) and saves no session.
+#[test]
+fn agy_auth_required_replies_with_the_sign_in_steps() {
+    let (r, _) = agy(Script {
+        auth: true,
+        ..Script::default()
+    });
+    let reply = r.backends.run("agy", "hi", CID, JOB);
+    assert!(reply.contains("!agy login"), "{reply}");
+    assert!(!agy_conversation_file(&r).exists());
+}
+
+/// `authRequired` with the CLI's own "token may still be valid" log: a network note, no sign-in.
+#[test]
+fn agy_auth_required_with_a_network_log_says_network() {
+    let (r, _) = agy(Script {
+        auth: true,
+        stderr: "refresh failed: token may still be valid".into(),
+        ..Script::default()
+    });
+    let reply = r.backends.run_agy_turn("hi", CID, JOB);
+    assert!(!reply.contains("!agy login <code>"), "{reply}");
+    assert!(reply.contains("Google"), "{reply}");
 }
 
 #[test]
 fn agy_session_dir_failure_is_the_reply_and_never_spawns() {
-    let r = rig(&agy_ok("never"));
+    let (r, log) = agy(agy_ok("never"));
     // A file where the thread's session dir must go.
     let dir = r.sessions.dir(CID);
     fs::create_dir_all(dir.parent().unwrap()).unwrap();
@@ -2798,72 +2992,57 @@ fn agy_session_dir_failure_is_the_reply_and_never_spawns() {
         reply.starts_with("❌ เกิดข้อผิดพลาดขณะสร้างโฟลเดอร์เซสชัน"),
         "{reply}"
     );
-    assert!(r.seen.lock().unwrap().is_empty());
+    assert!(log.lock().unwrap().is_empty());
 }
 
 #[test]
 fn agy_spawn_failure_is_the_reply_and_saves_no_conversation() {
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let spawn: Arc<Spawn> =
-        Arc::new(|_spec, _procs, _hooks| Err(bot::runner::RunError::Other("spawn refused".into())));
-    let r = rig_spawn(&[], seen, spawn);
+    let mut r = rig("");
+    r.backends = r.backends.with_acp_spawn(Arc::new(|_launch, _procs| {
+        Err(std::io::Error::other("spawn refused"))
+    }));
     let reply = r.backends.run_agy_turn("hi", CID, JOB);
     assert!(reply.contains("spawn refused"), "{reply}");
     assert!(!agy_conversation_file(&r).exists());
 }
 
-/// Retired 2026-12-02: an `agy` turn never runs (no spawn, no ledger tokens). The DONE-step
-/// usage sum keeps its own tests (`agy_stream`, `agy_turn`, `turn_usage`), and `run_agy_turn`
-/// still returns the reply.
+/// The prompt answer's `usage` lands on the ledger row and the turn's token record.
 #[test]
 fn agy_turn_usage_lands_on_the_ledger_row_and_the_token_record() {
     let (_l, l) = ledger();
-    let stream = [
-        json!({"event": "init", "conversation_id": "conv-1"}),
-        json!({"event": "step_update", "step_update": {"state": "DONE", "step_type": "agent_response",
-            "text_delta": "hi", "usage": {"input_tokens": 100, "output_tokens": 20,
-            "thinking_tokens": 5, "cache_read_tokens": 40, "total_tokens": 125}}}),
-        json!({"event": "result", "result": {"conversation_id": "conv-1", "response": "hi"}}),
-    ]
-    .map(|v| v.to_string())
-    .join("\n");
-    let r = rig(&stream);
+    let (r, _) = agy(Script {
+        usage: Some(
+            json!({"inputTokens": 100, "outputTokens": 20, "thoughtTokens": 5,
+            "cachedReadTokens": 40, "totalTokens": 165}),
+        ),
+        ..agy_ok("hi")
+    });
     let b = r.backends.with_ledger(l.clone());
-    assert_eq!(
-        b.run("agy", "p", CID, "a1-1"),
-        bot::backends::agy_turn::DISABLED
-    );
-    assert_eq!(
-        b.run_agy_turn("p", CID, "a1-1"),
-        "hi",
-        "the retained body still parses"
-    );
+    assert_eq!(b.run("agy", "p", CID, "a1-1"), "hi");
     let rows = l.rows(0);
-    assert_eq!(rows.len(), 1, "the refused turn still counts: {rows:#?}");
-    assert_eq!(rows[0].tokens, Tokens::default(), "no tokens: nothing ran");
+    assert_eq!(rows.len(), 1, "{rows:#?}");
     assert_eq!(
-        b.take_turn_tokens("a1-1"),
-        json!({"badge": null, "billed": 0}),
-        "a refused turn bills nothing"
+        (
+            rows[0].tokens.input,
+            rows[0].tokens.output,
+            rows[0].tokens.cache_read
+        ),
+        (100, 20, 40)
     );
+    assert_eq!(rows[0].calls, 1);
 }
 
 /// A ping dir that is already gone when the turn ends is only a warning: the reply stands.
 #[test]
 fn agy_ping_dir_removed_by_the_cli_still_returns_the_reply() {
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let log = seen.clone();
-    let stdout = agy_ok("pong");
-    let spawn: Arc<Spawn> = Arc::new(move |spec, _procs, _hooks| {
-        log.lock().unwrap().push(spec.cwd.clone());
-        fs::remove_dir_all(&spec.cwd).unwrap();
-        Ok(out(&stdout, ""))
+    let (r, log) = agy(Script {
+        remove_cwd: true,
+        ..agy_ok("pong")
     });
-    let r = rig_spawn(&[], Arc::new(Mutex::new(Vec::new())), spawn);
     assert_eq!(r.backends.run_agy_turn("ping", CID, JOB), "pong");
-    let dirs: Vec<PathBuf> = seen.lock().unwrap().clone();
-    assert_eq!(dirs.len(), 1);
-    assert!(!dirs[0].exists());
+    let seen = log.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert!(!seen[0].launch.cwd.exists());
 }
 
 /// The job consumer reads `Backends` only through `RunBackend`: every hook delegates to the

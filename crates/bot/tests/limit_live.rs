@@ -250,8 +250,7 @@ async fn backend_options_skip_the_limited_backend_and_carry_label_and_emoji() {
         .iter()
         .map(|o| (o.value.as_str(), o.label.as_str()))
         .collect();
-    // Gemini (`agy`) retired 2026-12-02: it is in no backend list any more.
-    assert_eq!(seen, [("anvil", "Anvil (Recommend)")]);
+    assert_eq!(seen, [("anvil", "Anvil (Recommend)"), ("agy", "Gemini")]);
     assert!(
         options
             .iter()
@@ -264,7 +263,7 @@ async fn backend_options_skip_the_limited_backend_and_carry_label_and_emoji() {
             other => panic!("{other:?}"),
         })
         .collect();
-    assert_eq!(emojis, ["⚒️"]);
+    assert_eq!(emojis, ["⚒️", "✨"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -606,7 +605,7 @@ async fn a_harness_profile_is_offered_named_and_run_with_its_profile_pinned() {
     })
     .await;
     let values: Vec<&str> = options.iter().map(|o| o.value.as_str()).collect();
-    assert_eq!(values, ["anvil", "anvil:glm", "anvil:ds"]);
+    assert_eq!(values, ["anvil", "agy", "anvil:glm", "anvil:ds"]);
     assert_eq!(name, "anvil-name · glm");
     blocking(&r.live, |l| l.start_job("go", CH, Some("anvil:glm"))).await;
     assert_eq!(

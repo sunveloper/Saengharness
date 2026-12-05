@@ -212,12 +212,11 @@
 
 ## agy settings (`bot::agy::AgySettings::from_settings`)
 - The `[saengharness] agy_code_api` key is gone (2026-12-02, [agy-api](agy-api.md#agy-api--retired-record)): the
-  `/agy/v1/*` routes are not served, and a turn on the `agy` backend refuses with
-  `Gemini (agy) is disabled`. The settings below still parse (the code stays compiled and
-  unreachable); repair leaves an older `agy_code_api` line untouched.
-- `AGY_COMMAND`: agy exe path, trimmed; unset or blank = `resolve_agy_command` lookup (`<exe dir>\agy.exe`, `~\AppData\Local\agy\bin\agy.exe`, `~\.local\bin\agy.exe`, then PATH via `Program::Agy`). Set = used as-is; a dead absolute path is `ProcessError::NotFound` at spawn ([agy](agy.md)).
+  `/agy/v1/*` routes are not served; repair leaves an older `agy_code_api` line untouched. The
+  `agy` backend runs over ACP since 2026-12-05 ([agy](agy.md#wiring-backendsagy_turnrs)).
+- `AGY_COMMAND`: agy exe path, spawned as `agy acp` for a turn and `agy acp --login` for `!agy login`, trimmed; unset or blank = `resolve_agy_command` lookup (`<exe dir>\agy.exe`, `~\AppData\Local\agy\bin\agy.exe`, `~\.local\bin\agy.exe`, then PATH via `Program::Agy`). Set = used as-is; a dead absolute path is `ProcessError::NotFound` at spawn ([agy](agy.md)).
 - `AGY_MODEL`, trimmed, blank = no `--model` (agy's own `settings.json` decides): kept as the agy env default for the retained `subagent_env` seam only (2026-12-02: no turn runs agy any more).
-- `AGY_TIMEOUT_MS` 3 600 000, clamped 1000..: only feeds `--print-timeout`, capped at 600 s (`TOOL_TIMEOUT_CAP_MS`); the run itself is bounded by the progress watchdog ([agy](agy.md)).
+- `AGY_TIMEOUT_MS` 3 600 000, clamped 1000..: the limit on one ACP `session/prompt` (past it: `session/cancel`, then the process tree is killed) ([agy](agy.md)).
 - `SAENGHARNESS_GLOBAL_RULES_SYNC` (`[saengharness] global_rules_sync`), default on: on = a new agy conversation rewrites `~/.gemini/GEMINI.md` from the rules payload (`agy::sync_global_rules`); off = global files untouched.
 
 ## Progress settings (`bot::live_progress::Settings::from_settings`, `bot::bg_check::BgCheck::concurrency`)

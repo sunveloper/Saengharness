@@ -64,6 +64,14 @@
               },
               "label": "Claude",
               "value": "claude"
+            },
+            {
+              "default": false,
+              "emoji": {
+                "name": "✨"
+              },
+              "label": "Gemini",
+              "value": "agy"
             }
           ],
           "custom_id": "saengharness:main_dashboard:backend",

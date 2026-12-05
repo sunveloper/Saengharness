@@ -1,7 +1,9 @@
 # agy-api — retired record
 
-**Retired 2026-12-02: Gemini/agy can no longer be used at all.** This page records what the
-feature was and where each piece went; nothing here describes live behaviour.
+**Retired 2026-12-02.** This page records what the `/agy/v1` proxy was and where each piece
+went; nothing here describes live behaviour. Since 2026-12-05 the `agy` backend runs again, only
+through the unmodified CLI over ACP (`agy acp`, [agy](agy.md#wiring-backendsagy_turnrs)); the
+proxy, the Anvil provider and the sub-agent tool below stay retired.
 
 ## What it was
 
@@ -27,13 +29,13 @@ sending this identity from another client could get the account suspended.
 - `[provider_agy]` and the four `[profile_agy*]` blocks left `config.example.toml`.
   `dashboard::provider_options` and `profile_panel::provider_shown` hide the provider even when an
   older `config.toml` still holds it.
-- The `agy` backend left `backend_taxonomy::BACKENDS` and `dispatch::BACKENDS`; a turn on it
-  refuses with `Gemini (agy) is disabled` (`crates/bot/src/backends/agy_turn.rs`), and the
+- The `agy` backend left `backend_taxonomy::BACKENDS` and `dispatch::BACKENDS` and a turn on it
+  refused with `Gemini (agy) is disabled` (2026-12-02 to 2026-12-05; now back over ACP), and the
   Gemini sub-agent tool (`gemini_subagent`, `bot::mcp_subagent`) refuses the same way and is no
   longer registered or written into a claude `--mcp-config`.
-- The retained, unreachable code is `crates/bot/src/agy/`, `crates/bot/src/agy.rs`,
-  `crates/bot/src/backends/agy_turn.rs` and `crates/bot/src/mcp_subagent.rs`; their own unit
-  tests still cover it ([agy](agy.md)).
+- The retained, unreachable code is the print-mode loop in `crates/bot/src/agy/` (`run.rs`,
+  `stream.rs`, `watch.rs`) and `crates/bot/src/mcp_subagent.rs`; their own unit tests still
+  cover it ([agy](agy.md)).
 
 ## Terms-compliant path (study of nightly-labs/openbot, 2026-12-04)
 

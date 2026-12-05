@@ -6,8 +6,7 @@
 //! chips. Chips, watchdog trips and dropped claude sessions are stashed for the consumer
 //! ([`Backends::take_followups`], [`Backends::take_trip`], [`Backends::take_invalidated`]).
 
-/// Gemini (`agy`) turn: retired 2026-12-02 (refuses before the spawn); public so its tests keep
-/// covering the retained body (`DISABLED` is the refusal text).
+/// Gemini (`agy`) turn over ACP (`agy acp`, one process per turn).
 pub mod agy_turn;
 mod claude_env;
 mod harness_turn;
@@ -184,6 +183,8 @@ pub struct Backends {
     /// unset = no card, the harness times the request out.
     approvals:
         std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<crate::approval_card::Posting>>,
+    /// Starts `agy acp` for a Gemini turn (production: [`crate::agy::acp::real_spawn`]).
+    acp_spawn: Arc<crate::agy::acp::Spawn>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -223,7 +224,32 @@ impl Backends {
             grok_weekly: Mutex::default(),
             chatgpt_limits: Mutex::default(),
             approvals: std::sync::OnceLock::new(),
+            acp_spawn: crate::agy::acp::real_spawn(),
         }
+    }
+
+    /// Replaces the `agy acp` spawn (tests drive a scripted agent).
+    pub fn with_acp_spawn(mut self, spawn: Arc<crate::agy::acp::Spawn>) -> Self {
+        self.acp_spawn = spawn;
+        self
+    }
+
+    /// What `!agy login` launches: the same exe, env and cwd root as a turn.
+    pub fn agy_login(&self, waits: crate::agy::login::Waits) -> crate::agy::login::Login {
+        let launch = crate::agy::acp::Launch {
+            inputs: self.inputs(),
+            args: Vec::new(),
+            cwd: self.d.home.clone(),
+            env: crate::runner::cli_env(
+                std::env::vars(),
+                &[],
+                &crate::agy::run::tool_dirs_from_env(),
+                self.show_tool_consoles(),
+            ),
+            show_tool_consoles: self.show_tool_consoles(),
+            job_id: None,
+        };
+        crate::agy::login::Login::new(launch, self.acp_spawn.clone(), waits)
     }
 
     /// The approval card poster's sink (boot sets it once).
@@ -485,10 +511,7 @@ impl Backends {
         // A caller holding an old `harness` key (a row the backfill missed) runs as `anvil`.
         let canonical = crate::harness::canonical_key(backend);
         let backend = canonical.as_str();
-        if backend != crate::model_resolve::AGY
-            && !BACKENDS.contains(&backend)
-            && crate::harness::backend_profile(backend).is_none()
-        {
+        if !BACKENDS.contains(&backend) && crate::harness::backend_profile(backend).is_none() {
             tracing::warn!(
                 backend,
                 channel = channel_id,
