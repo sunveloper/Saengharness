@@ -77,6 +77,8 @@ pub fn may_write(role: Role, class: Class) -> Access {
 pub struct Scope {
     pub write: Vec<String>,
     set: GlobSet,
+    /// Raw entries (`/`-normalized): a path equal to one is allowed even where `[id]` reads as a glob class.
+    literals: Vec<String>,
 }
 
 /// The env the harness reads the scope from (set by the parent for a child, M6).
@@ -93,6 +95,7 @@ impl Scope {
         let raw: ScopeJson = serde_json::from_str(json)
             .map_err(|e| format!("scope is not {{\"write\": [..]}}: {e}"))?;
         let mut builder = GlobSetBuilder::new();
+        let literals = raw.write.iter().map(|g| g.replace('\\', "/")).collect();
         for glob in &raw.write {
             let glob = GlobBuilder::new(&glob.replace('\\', "/"))
                 .literal_separator(true)
@@ -105,12 +108,23 @@ impl Scope {
         Ok(Scope {
             write: raw.write,
             set,
+            literals,
         })
     }
 
     /// `path` (relative to `root` or absolute) is inside the root and matches a write glob.
     pub fn allows(&self, root: &Path, path: &Path) -> bool {
-        root_relative(root, path).is_some_and(|rel| !rel.is_empty() && self.set.is_match(&rel))
+        root_relative(root, path).is_some_and(|rel| {
+            !rel.is_empty()
+                && (self.set.is_match(&rel)
+                    || self.literals.iter().any(|l| {
+                        if cfg!(windows) {
+                            l.eq_ignore_ascii_case(&rel)
+                        } else {
+                            *l == rel
+                        }
+                    }))
+        })
     }
 }
 
