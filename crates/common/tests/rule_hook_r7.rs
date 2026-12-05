@@ -1324,6 +1324,35 @@ fn full_shell_dangerous_commands_name_their_kind() {
     }
 }
 
+/// Feedback #25: a chain of `git -C <dir>` writes runs like each alone; the refusal comes from a
+/// `cd` (or `GIT_DIR` env) anywhere in the line (`moved`/`env_redirected` in `full_gate`) and
+/// names the segment that tripped.
+#[test]
+fn full_shell_chain_names_the_tripping_segment() {
+    for c in [
+        "git -C F:/x/main merge --no-ff b && git -C F:/x/main push origin main",
+        "git -C ../m branch -d a && git -C ../m worktree remove ../w",
+        "git -C F:/x/main merge b; git -C F:/x/main push origin main",
+    ] {
+        assert_eq!(full_shell_hit(c, true), None, "`{c}`");
+    }
+    let hit = full_shell_hit("cd F:/x/main && git merge b && git push origin main", true)
+        .expect("cd then git write");
+    assert_eq!(hit.kind, Some("shell:full_shell_form"));
+    assert!(
+        hit.reason.contains("[segment: `git merge b`]"),
+        "{}",
+        hit.reason
+    );
+    let hit = full_shell_hit("GIT_DIR=/x/.git git -C ../m branch -d a", true).expect("env");
+    assert_eq!(hit.kind, Some("shell:full_shell_form"));
+    assert!(
+        hit.reason.contains("[segment: `GIT_DIR=/x/.git git"),
+        "{}",
+        hit.reason
+    );
+}
+
 #[test]
 fn unquoted_heredoc_body_is_still_scanned() {
     let r = |c: &str| hit(Role::Coder, c, &[]);

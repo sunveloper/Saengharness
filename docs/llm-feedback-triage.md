@@ -695,7 +695,14 @@ Snapshot 5 ids. Confirmed = read in code on `0ea15d0`.
   #10 #29 (`on_report` keeps `accepted` when `git diff --quiet base..report_head`,
   `op=notebook.accept_kept`, test `harness/notebook`), #28 (`one_or_many` takes objects, parse
   error carries line/column, test `harness/brief`), #17 #43 (`role_guide` `Did you mean`, test
-  `harness/roles`). Open: #31 #25 and the trade-off / owner-call rows below.
+  `harness/roles`). Fixed 2026-12-05 (second batch): #31 (`task_output` `progress:
+  tool_calls=N edits=M`, test `harness/agent_loop`); #25 (cause confirmed: a `&&` chain of
+  `git -C` writes is NOT refused; a `cd`/`pushd` anywhere in the line (`changes_dir`) or a `GIT_*`
+  env prefix refuses every git write segment; the refusal now ends `[segment: ...]`, guard
+  unchanged, test `common/rule_hook_r7::full_shell_chain_names_the_tripping_segment`); diff page
+  hint for chained/piped `git diff`/`show` (`filters::has_diff_or_show`, caps unchanged); #18 #19
+  (refused merge runs `git merge --abort`, no staged leftovers); #22 (own non-main branch rebase
+  onto a trusted ref exempt); node_modules docs hint. Open: owner-call rows below.
 - Do, no downside (value order):
   - #7 #9 #12 #13 #20 (rule, highest harm: 4 agents, 3 revisions; confirmed): a `files.write`
     entry with `[..]` (Next.js `app/[id]/`) goes straight into `GlobBuilder`
@@ -742,7 +749,8 @@ Snapshot 5 ids. Confirmed = read in code on `0ea15d0`.
   - #15 #16 #21 #36 (friction, saengcloud): no `node_modules` in a child worktree.
     `.worktreeinclude` entry `node_modules/` links it (`common/src/worktree_include.rs`, item 28
     D6); that repo likely lacks the entry. Docs hint in [worktrees](worktrees.md) costs nothing;
-    auto-linking without the entry links what a repo did not ask for.
+    auto-linking without the entry links what a repo did not ask for. Docs hint done
+    (2026-12-05, [worktrees](worktrees.md#dev-in-a-worktree)).
 - Owner call: #26 #34 #48 (commit order written in a brief counts as the owner's order for the
   commit gate: saves 2 revision rounds, but lets an orchestrator claim the owner's word); #11
   (`read_url` on loopback when the owner names the URL: SSRF surface).

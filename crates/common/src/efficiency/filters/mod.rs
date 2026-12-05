@@ -255,6 +255,26 @@ pub fn is_diff_or_show(command: &str) -> bool {
         .is_some_and(|c| c.program == "git" && matches!(c.sub.as_deref(), Some("diff" | "show")))
 }
 
+/// Any `;` / `&&` / `|` segment of the command is `git diff` or `git show`: gates only the elision
+/// paging hint, never a filter (`is_diff_or_show` keeps the single-command rule).
+pub fn has_diff_or_show(command: &str) -> bool {
+    let Some(pieces) = tokenize(command) else {
+        return false;
+    };
+    let mut segs: Vec<Vec<(String, bool)>> = vec![Vec::new()];
+    for piece in pieces {
+        match piece {
+            Piece::Pipe | Piece::Sep => segs.push(Vec::new()),
+            Piece::Word(w, q) => segs.last_mut().unwrap().push((w, q)),
+        }
+    }
+    segs.into_iter().filter(|s| !s.is_empty()).any(|s| {
+        parse_segment(s).is_some_and(|c| {
+            c.program == "git" && matches!(c.sub.as_deref(), Some("diff" | "show"))
+        })
+    })
+}
+
 /// Filtered lines plus a note for the marker (empty = none), or `None` when the text is not the
 /// shape the filter knows.
 type Apply = fn(&[&str]) -> Option<(Vec<String>, String)>;
