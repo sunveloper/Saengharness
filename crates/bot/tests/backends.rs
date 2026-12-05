@@ -4145,7 +4145,9 @@ fn agy_ping_dir_removed_by_the_cli_still_returns_the_reply() {
 #[test]
 fn the_run_backend_trait_delegates_to_backends() {
     use bot::jobs::RunBackend;
-    let r = rig("");
+    // A dead agy path: the agy usage probe must find no CLI (never the machine's real one).
+    let dead = std::env::temp_dir().join("no-such-dir").join("agy");
+    let r = rig_with(&[("AGY_COMMAND", dead.to_str().unwrap())], "", "");
     let b: &dyn RunBackend = &r.backends;
     assert!(!b.take_invalidated(CID));
     assert_eq!(b.rules_text(), r.backends.rules_text());
@@ -4758,4 +4760,28 @@ fn a_normal_turn_drops_a_violation_nobody_took() {
         r.backends.take_violation(CID).is_none(),
         "stale violation kept"
     );
+}
+
+#[test]
+fn agy_thread_limits_come_from_the_usage_probe_and_are_cached() {
+    let dir = tempfile::tempdir().unwrap();
+    let cli = crate::agy_usage::fake_cli(dir.path(), "ok");
+    let r = rig_with(&[("AGY_COMMAND", cli.to_str().unwrap())], "", "");
+    let limits = r.backends.usage_limits("agy", CID).expect("agy limits");
+    assert_eq!((limits.five_hour, limits.seven_day), (Some(1), Some(10)));
+    // Second read inside OPENCODE_PROBE_TTL: no second CLI run.
+    assert_eq!(r.backends.usage_limits("agy", CID), Some(limits));
+    let runs = fs::read_to_string(dir.path().join("calls")).unwrap();
+    assert_eq!(runs.lines().count(), 1);
+}
+
+#[test]
+fn a_non_agy_thread_never_runs_the_agy_probe() {
+    let dir = tempfile::tempdir().unwrap();
+    let cli = crate::agy_usage::fake_cli(dir.path(), "ok");
+    let r = rig_with(&[("AGY_COMMAND", cli.to_str().unwrap())], "", "");
+    assert!(r.backends.agy_limits("claude", CID).is_none());
+    let _ = r.backends.usage_limits("claude", CID);
+    let _ = r.backends.card_meter("claude", CID);
+    assert!(!dir.path().join("calls").exists());
 }
