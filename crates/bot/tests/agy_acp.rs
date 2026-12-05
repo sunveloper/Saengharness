@@ -453,7 +453,7 @@ fn prompt_collects_text_tools_usage_and_answers_agent_requests() {
         a.update(
             "s-1",
             json!({"sessionUpdate": "agent_thought_chunk",
-            "content": {"type": "text", "text": "hidden"}}),
+            "content": {"type": "text", "text": "pondering"}}),
         );
         a.update(
             "s-1",
@@ -524,6 +524,7 @@ fn prompt_collects_text_tools_usage_and_answers_agent_requests() {
     assert_eq!(
         progress,
         vec![
+            Progress::Thought("pondering".into()),
             Progress::Tool {
                 id: "t1".into(),
                 title: "Read file".into(),
@@ -534,6 +535,8 @@ fn prompt_collects_text_tools_usage_and_answers_agent_requests() {
                 title: String::new(),
                 status: "completed".into()
             },
+            Progress::Message("PO".into()),
+            Progress::Message("NG".into()),
             Progress::Context {
                 used: 1200,
                 size: 1_000_000

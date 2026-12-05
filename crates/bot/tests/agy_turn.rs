@@ -694,3 +694,41 @@ fn real_spawn_through_the_runner() {
     assert_eq!(reply.text, "--input-format ok");
     assert_eq!(read_conversation_id(dir.path()).as_deref(), Some("c-real"));
 }
+
+#[test]
+fn acp_card_feed_reaches_the_card_activity() {
+    use bot::agy::acp::{Launch, Progress};
+    use bot::backends::agy_turn::CardFeed;
+    use bot::live_progress::{Parser, activity};
+    let dir = tempfile::tempdir().unwrap();
+    let launch = Launch {
+        inputs: Default::default(),
+        args: vec![],
+        cwd: dir.path().to_path_buf(),
+        env: vec![],
+        show_tool_consoles: false,
+        job_id: Some("j1".into()),
+    };
+    let mut feed = CardFeed::open(&launch);
+    let tool = |status: &str| Progress::Tool {
+        id: "t1".into(),
+        title: "view_file".into(),
+        status: status.into(),
+    };
+    feed.push(&Progress::Thought("weighing ".into()));
+    feed.push(&Progress::Thought("options".into()));
+    feed.push(&tool("pending"));
+    feed.push(&tool("completed"));
+    feed.push(&Progress::Message("done".into()));
+    let (stdout, _) = bot::session::job_io_paths(dir.path(), "j1");
+    let act = activity(Some(Parser::Agy), Some(&stdout)).expect("card parses the feed");
+    let text = format!("{act:?}");
+    assert!(text.contains("🧠 weighing options"), "{text}");
+    assert!(text.contains("view_file"), "{text}");
+    assert!(text.contains("💬 done"), "{text}");
+    assert_eq!(
+        text.matches("view_file").count(),
+        1,
+        "update not repeated: {text}"
+    );
+}

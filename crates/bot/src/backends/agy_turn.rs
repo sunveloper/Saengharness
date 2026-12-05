@@ -217,7 +217,17 @@ impl Backends {
                 Ok(()) => {}
             }
             drop(guard);
-            client.prompt(&session.id, text, timeout, &mut |_| {})
+            let mut feed = CardFeed::open(launch);
+            let out = client.prompt(&session.id, text, timeout, &mut |p| feed.push(p));
+            tracing::info!(
+                job,
+                events = feed.events,
+                thoughts = feed.thoughts,
+                tools = feed.seen.len(),
+                failed = feed.failed,
+                "agy: card feed done"
+            );
+            out
         })();
         // Closing stdin ends `agy acp`; the tree kill follows the short grace either way.
         drop(client);
@@ -232,6 +242,73 @@ impl Backends {
         let stderr = conn.stderr_text();
         tracing::info!(job, code = ?code, stderr_len = stderr.len(), "agy: acp process done");
         result.map_err(|e| failure_text(&e, &stderr, job))
+    }
+}
+
+/// Appends the turn's progress to the job's `.job_<id>.stdout` as agy `step_update` NDJSON, the
+/// file the progress card tails ([`crate::live_progress::parse_agy`]); the ACP process has no
+/// stdout of its own to give it. No job id (side turn, ping) = no file, no card.
+pub struct CardFeed {
+    file: Option<fs::File>,
+    path: std::path::PathBuf,
+    /// Tool call ids already written (an update repeats the call; the card shows it once).
+    seen: std::collections::HashSet<String>,
+    events: usize,
+    thoughts: usize,
+    failed: bool,
+}
+
+impl CardFeed {
+    pub fn open(launch: &Launch) -> Self {
+        let path = match &launch.job_id {
+            Some(id) => crate::session::job_io_paths(&launch.cwd, id).0,
+            None => std::path::PathBuf::new(),
+        };
+        let file = launch.job_id.as_ref().and_then(|id| {
+            match fs::OpenOptions::new().create(true).append(true).open(&path) {
+                Ok(f) => Some(f),
+                Err(e) => {
+                    tracing::warn!(job = %id, path = %path.display(), error = %e, next = "card shows no progress", "agy: card feed not opened");
+                    None
+                }
+            }
+        });
+        Self {
+            file,
+            path,
+            seen: Default::default(),
+            events: 0,
+            thoughts: 0,
+            failed: false,
+        }
+    }
+
+    pub fn push(&mut self, p: &acp::Progress) {
+        let step = match p {
+            acp::Progress::Message(t) => {
+                serde_json::json!({"step_type": "agent_response", "text_delta": t})
+            }
+            acp::Progress::Thought(t) => {
+                self.thoughts += 1;
+                serde_json::json!({"step_type": "thought", "text_delta": t})
+            }
+            acp::Progress::Tool { id, title, .. } if self.seen.insert(id.clone()) => {
+                serde_json::json!({"step_type": "tool", "state": "ACTIVE", "tool_name": title})
+            }
+            _ => return,
+        };
+        let Some(file) = self.file.as_mut() else {
+            return;
+        };
+        use std::io::Write;
+        let line = serde_json::json!({"event": "step_update", "step_update": step});
+        if let Err(e) = writeln!(file, "{line}") {
+            tracing::error!(path = %self.path.display(), error = %e, next = "card feed stops for this turn", "agy: card feed write failed");
+            self.file = None;
+            self.failed = true;
+            return;
+        }
+        self.events += 1;
     }
 }
 
