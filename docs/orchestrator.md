@@ -607,7 +607,10 @@ role can still write any file through `run_terminal_command` (documented ceiling
   --hard` main, `filter-branch`, `branch -D`, the deploy xtask) run with no card; the prompt says
   run them only on the owner's order. Children unchanged (still class-judged). Off (`false`):
   today's guards (the layer 3-5 refusals and restores above). Tests `rule_hook_r7::full_shell_*`,
-  `shell_guard::full_shell_*`, `harness --test rule_hook`.
+  `shell_guard::full_shell_*`, `harness --test rule_hook`. Both INFO lines are harness logs: grep
+  `<data>/sessions/<cid>/.job_<id>.stderr`, not `logs/saengharness.log`. The d-word false
+  positive (`r7::DEPLOY_WORD` matches anywhere in the text) still logs `kind=shell:deploy` for a
+  harmless `echo`/grep; the command runs.
 - Scratch dir (triage item 5, 2026-11-30): every `run_terminal_command` shell gets env
   `SAENGHARNESS_SCRATCH` = `terminal::scratch_dir(ctx.session_dir)` = `<temp>/saengharness-scratch/<first 12
   hex of sha256 over the normalized, Windows-lower-cased session dir>` (forward slashes, created by
