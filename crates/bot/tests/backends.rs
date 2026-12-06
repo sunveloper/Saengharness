@@ -4642,7 +4642,7 @@ fn the_agent_flag_the_job_card_and_the_dashboard_line_agree_on_the_resolved_mode
     );
     assert_eq!(
         dashboard_line(true, "anvil", true).as_deref(),
-        Some("🎼 Mode: **Orchestrator**")
+        Some("🎼 New thread mode: **Orchestrator**")
     );
 
     // Unset = the shipped default (on since O.M7d): the orchestrator.
@@ -4667,7 +4667,7 @@ fn the_agent_flag_the_job_card_and_the_dashboard_line_agree_on_the_resolved_mode
     assert!(!card(&r, CID).contains("🎼"));
     assert_eq!(
         dashboard_line(false, "anvil", true).as_deref(),
-        Some("🎼 Mode: **Direct**")
+        Some("🎼 New thread mode: **Direct**")
     );
 }
 
@@ -4696,12 +4696,52 @@ fn an_opted_out_profile_resolves_direct_in_agent_mode_and_the_dashboard_line() {
         .orchestrator;
     assert_eq!(
         dashboard_line(true, "anvil", !opted_out).as_deref(),
-        Some(format!("🎼 Mode: **{}**", mode.label()).as_str())
+        Some(format!("🎼 New thread mode: **{}**", mode.label()).as_str())
     );
     r.backends.run("anvil", "fix it", CID, JOB);
     assert_eq!(
         flag(&r.seen.lock().unwrap()[0].args, "--agent"),
         Some("base3")
+    );
+}
+
+/// AGENTS.md "UI state comes from one source" (thread-settings D2): the thread's stored pick
+/// `direct` differs from config `[orchestrator] enabled = true`; the job card label and the
+/// harness `--agent` both read the resolver and say Direct, the settings card shows Direct too,
+/// and another thread keeps the config's Orchestrator.
+#[test]
+fn thread_settings_stored_direct_reaches_the_job_card_and_the_agent_flag() {
+    use bot::orchestrator::Mode;
+    let _en = bot::i18n::scoped(bot::i18n::Lang::En);
+    let r = rig_with(
+        &[KEY, ("ORCHESTRATOR_ENABLED", "true")],
+        &harness_ok("ok"),
+        "",
+    );
+    r.sessions
+        .with_db(|c| bot::thread_settings::save(c, CID, bot::thread_settings::Choice::Direct))
+        .unwrap();
+    assert_eq!(r.backends.agent_mode("anvil", CID), Mode::Direct);
+    assert_eq!(r.backends.agent_mode("anvil", CID + 1), Mode::Orchestrator);
+    assert_eq!(r.backends.mode_lock("anvil", CID), None);
+    let head = bot::jobs::summary::head_lines(&bot::jobs::job_head(&r.backends, JOB, "anvil", CID))
+        [0]
+    .clone();
+    assert!(!head.contains("🎼"), "direct shows no mode: {head}");
+    r.backends.run("anvil", "fix it", CID, JOB);
+    assert_eq!(
+        flag(&r.seen.lock().unwrap()[0].args, "--agent"),
+        Some(Mode::Direct.agent())
+    );
+    // Config off: the card's select is locked to Direct with the reason.
+    let off = rig_with(
+        &[KEY, ("ORCHESTRATOR_ENABLED", "false")],
+        &harness_ok("ok"),
+        "",
+    );
+    assert_eq!(
+        off.backends.mode_lock("anvil", CID),
+        Some(bot::thread_settings::Lock::ConfigOff)
     );
 }
 

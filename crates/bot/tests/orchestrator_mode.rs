@@ -58,17 +58,17 @@ fn the_dashboard_line_names_the_mode_of_an_anvil_backend_only() {
     let _en = bot::i18n::scoped(bot::i18n::Lang::En);
     assert_eq!(
         dashboard_line(true, "anvil", true).as_deref(),
-        Some("🎼 Mode: **Orchestrator**")
+        Some("🎼 New thread mode: **Orchestrator**")
     );
     assert_eq!(
         dashboard_line(false, "anvil:glm53flash", true).as_deref(),
-        Some("🎼 Mode: **Direct**")
+        Some("🎼 New thread mode: **Direct**")
     );
     assert_eq!(dashboard_line(true, "claude", true), None);
     assert_eq!(dashboard_line(true, "agy", true), None);
     let _th = bot::i18n::scoped(bot::i18n::Lang::Th);
     assert_eq!(
         dashboard_line(true, "anvil", true).as_deref(),
-        Some("🎼 โหมด: **Orchestrator**")
+        Some("🎼 โหมด thread ใหม่: **Orchestrator**")
     );
 }

@@ -346,6 +346,56 @@ impl Router {
         self.queue.respond_edit(&mut click.interaction, edit).await;
     }
 
+    /// A thread settings card click (`thread_settings`, design D3): the Mode select saves, Start
+    /// starts the thread and re-queues its parked first turn; the card is redrawn from the
+    /// resolver after the write. A card id of another channel is ignored.
+    pub(super) async fn thread_settings(&self, mut click: Click) {
+        use crate::thread_settings::{self as ts, Choice, Control, Press};
+        let parsed = ts::parse(&click.custom_id);
+        let here = channel_of(&click).map(Id::get);
+        let press = match parsed {
+            Some((Control::Start, ch)) if Some(ch) == here => Some((ch, Press::Start)),
+            Some((Control::Mode, ch)) if Some(ch) == here => click
+                .values
+                .first()
+                .and_then(|v| Choice::parse(v))
+                .map(|c| (ch, Press::Pick(c))),
+            _ => None,
+        };
+        let (Some((channel, press)), Some(jobs)) = (press, self.jobs.clone()) else {
+            tracing::warn!(op = "thread_settings.click", custom_id = %click.custom_id, values = ?click.values, reason = "malformed id, other channel, bad value or no job side", "router: settings click acked only");
+            self.ack(&click.interaction).await;
+            return;
+        };
+        let done =
+            tokio::task::spawn_blocking(move || jobs.thread_settings(channel, Some(press))).await;
+        let card = match done {
+            Ok(Some(card)) => card,
+            Ok(None) => {
+                tracing::warn!(
+                    op = "thread_settings.click",
+                    channel,
+                    reason = "not an Anvil thread with a repo",
+                    "router: settings click acked only"
+                );
+                self.ack(&click.interaction).await;
+                return;
+            }
+            Err(error) => {
+                tracing::error!(op = "thread_settings.click", channel, %error, "router: settings click task failed");
+                self.ack(&click.interaction).await;
+                return;
+            }
+        };
+        let edit = Edit {
+            embeds: Some(card.embeds),
+            components: Some(card.components),
+            delete_button: out::DeleteButton::Never,
+            ..Edit::default()
+        };
+        self.queue.respond_edit(&mut click.interaction, edit).await;
+    }
+
     /// A `!kept` stop click (`keeper::ui`): stop the thread's process, the card becomes the
     /// refreshed list; another thread's name answers not found.
     pub(super) async fn kept(&self, mut click: Click) {

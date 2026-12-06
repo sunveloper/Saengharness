@@ -1,6 +1,6 @@
 # Thread settings card (orchestrator mode, workspace)
 
-Status: draft rev 2 (rev 2: impact of non-default choices on the item-3 options), owner request 2026-12-07. Pattern: [owner-emails](owner-emails.md) card.
+Status: phase 1 implemented (2026-12-07: mode card, hold, `!settings`; no Workspace select); phase 2 (in-place) not designed. Draft rev 2 (rev 2: impact of non-default choices on the item-3 options), owner request 2026-12-07. Pattern: [owner-emails](owner-emails.md) card.
 
 ## Goals
 - G1 A new Anvil thread posts a settings card right after the repo binds (same point as the

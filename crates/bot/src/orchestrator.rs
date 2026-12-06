@@ -64,14 +64,15 @@ pub fn mode(enabled: bool, backend: &str, card: bool, profile_ok: bool) -> Mode 
     }
 }
 
-/// The dashboard's `🎼 Mode` line for a new thread on `backend` (no thread yet); `None` = the
-/// backend has no mode (claude, agy).
+/// The dashboard's `🎼 Mode` line: the default a NEW thread on `backend` gets (no thread yet, no
+/// per-thread pick; a thread's own settings card may change it, G-P5); `None` = the backend has
+/// no mode (claude, agy).
 pub fn dashboard_line(enabled: bool, backend: &str, profile_ok: bool) -> Option<String> {
     crate::harness::backend_profile(backend)?;
     let label = mode(enabled, backend, false, profile_ok).label();
     Some(t!(
-        th: format!("🎼 โหมด: **{label}**"),
-        en: format!("🎼 Mode: **{label}**"),
+        th: format!("🎼 โหมด thread ใหม่: **{label}**"),
+        en: format!("🎼 New thread mode: **{label}**"),
     ))
 }
 

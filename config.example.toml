@@ -282,6 +282,13 @@ full_shell = true
 # false = keep every one and report it as `kept: cleanup off` (docs/designs/worktree-lifecycle.md).
 worktree_cleanup = true
 
+# Per-thread settings card (docs/designs/thread-settings.md): a new Anvil thread bound to a repo
+# posts a card with the Mode select (Orchestrator | Direct) and a Start button; its first owner
+# turn waits for Start. The stored pick beats `[orchestrator] enabled = true` for that thread;
+# `!settings` re-opens the card. false = no card, no wait, every thread as today.
+[thread_settings]
+enabled = true
+
 # The Anvil backend (owner 2026-11-05: was [harness]; boot renames an old [harness] table here).
 [anvil]
 default_profile = ""

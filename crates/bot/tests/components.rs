@@ -151,6 +151,21 @@ fn pin_owner_emails_card() {
 }
 
 #[test]
+fn pin_thread_settings_card() {
+    let _th = i18n::scoped(Lang::Th);
+    let m =
+        bot::thread_settings::card(42, bot::orchestrator::Mode::Orchestrator, None, false, None);
+    let locked = bot::thread_settings::card(
+        42,
+        bot::orchestrator::Mode::Direct,
+        Some(bot::thread_settings::Lock::ConfigOff),
+        true,
+        None,
+    );
+    pin("thread_settings", &(m.components, locked.components), &[]);
+}
+
+#[test]
 fn pin_kept_card() {
     let _th = i18n::scoped(Lang::Th);
     let rows = [bot::keeper::KeptInfo {
