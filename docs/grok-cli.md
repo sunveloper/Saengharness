@@ -1,5 +1,7 @@
 # grok-cli backend
 
+CLI self-update (`grok update`, only while idle): [cli-update](cli-update.md). Per-turn spawns still pass `--no-auto-update` (unchanged).
+
 Backend key `grok` (label `Grok`, emoji 🌌): the unmodified Grok Build CLI over ACP, one
 `grok agent stdio` process per turn, driven by the shared client `crates/bot/src/agy/acp.rs` with
 `Flavor::Grok`. Since 2026-12-05. Design [grok-cli-backend](designs/grok-cli-backend.md). Not the

@@ -1,5 +1,7 @@
 # codex-cli backend
 
+CLI self-update (`codex update`, only while idle): [cli-update](cli-update.md).
+
 Backend key `codex` (label `ChatGPT`, emoji 🌀, shorthand alias `!chatgpt`): the unmodified OpenAI
 Codex CLI through its own JSON-RPC server `codex app-server` (stdio, one JSON object per line, no
 `jsonrpc` field), one process per turn. Since 2026-12-05. Design

@@ -23,6 +23,7 @@ pub mod chatgpt_api;
 pub mod claude;
 pub mod claude_api;
 pub mod clear;
+pub mod cli_update;
 pub mod codex;
 pub mod components;
 pub mod computer;

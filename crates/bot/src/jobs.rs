@@ -1653,6 +1653,8 @@ impl Jobs {
             None => None,
         };
         let backend = job.backend.unwrap_or_else(|| self.resolve_backend(cid));
+        // Held for the whole turn: a CLI update waits for it, and this waits for a running update.
+        let _cli_lease = crate::cli_update::global().lease(backend).await;
         tracing::info!(
             job = %id,
             channel = cid,
