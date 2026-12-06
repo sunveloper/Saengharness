@@ -4,7 +4,9 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::{StatusCode, Uri};
 use bot::agy::fast::{self, ENTRY, RULES, VERSION};
-use bot::agy::fast_update::{Smoke, Source, check, newer, node_smoke, parse_sums, sums_commit};
+use bot::agy::fast_update::{
+    Smoke, Source, check, newer, node_smoke, parse_sums, run_guarded, sums_commit,
+};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -211,6 +213,29 @@ async fn success_switches_writes_current_prunes_and_resolve_picks_it() {
 
     // a second check sees nothing newer
     assert!(run(&src, d.path(), &smoke(true)).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn second_update_keeps_previous_version_and_prunes_older() {
+    let (src, _) = serve(good("v9.0.1")).await;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("agy-fast");
+    std::fs::create_dir_all(root.join("9.0.0/dist")).unwrap();
+    std::fs::create_dir_all(root.join("8.0.0-other/dist")).unwrap();
+    std::fs::create_dir_all(root.join(VERSION)).unwrap();
+    std::fs::write(root.join("current.json"), "{\"version\":\"9.0.0\"}").unwrap();
+    let r = run(&src, d.path(), &smoke(true)).await.unwrap();
+    assert_eq!(r, Some(("9.0.0".to_string(), "9.0.1".to_string())));
+    assert!(root.join("9.0.1").exists(), "new kept");
+    assert!(root.join("9.0.0").exists(), "previous kept");
+    assert!(root.join(VERSION).exists(), "embedded kept");
+    assert!(!root.join("8.0.0-other").exists(), "older pruned");
+}
+
+#[tokio::test]
+async fn guarded_runner_returns_after_a_panic() {
+    run_guarded(async { panic!("boom in check") }).await;
+    run_guarded(async {}).await;
 }
 
 #[test]

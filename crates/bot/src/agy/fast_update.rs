@@ -197,7 +197,7 @@ pub async fn check(
         let _ = std::fs::remove_dir_all(&staging);
     }
     result?;
-    prune(&root, &ver);
+    prune(&root, &[&ver, &installed]);
     Ok(Some((installed, ver)))
 }
 
@@ -258,14 +258,14 @@ async fn stage_and_switch(
     Ok(())
 }
 
-/// Delete every dir under `root` except `keep` and the embedded version.
-fn prune(root: &Path, keep: &str) {
+/// Delete every dir under `root` except those in `keep` (new + previous) and the embedded version.
+fn prune(root: &Path, keep: &[&str]) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if name == keep || name == VERSION || !e.path().is_dir() {
+        if keep.contains(&name.as_str()) || name == VERSION || !e.path().is_dir() {
             continue;
         }
         match std::fs::remove_dir_all(e.path()) {
@@ -344,6 +344,24 @@ pub fn node_smoke(node: &str, dir: &Path) -> Result<(), String> {
         } else {
             Err(format!("tools missing: {}", missing.join(",")))
         };
+    }
+}
+
+/// Run one check in its own task so a panic is logged (`step=panic`) and the caller's loop goes on.
+pub async fn run_guarded<Fut>(check: Fut)
+where
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    if let Err(e) = tokio::spawn(check).await {
+        let error = match e.try_into_panic() {
+            Ok(p) => p
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| p.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "non-string panic".into()),
+            Err(e) => format!("task cancelled: {e}"),
+        };
+        tracing::error!(op = "agy_fast.update", step = "panic", %error, next = "retry next interval", "agy-fast: update check panicked");
     }
 }
 
