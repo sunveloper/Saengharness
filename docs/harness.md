@@ -836,8 +836,12 @@ option A, a child harness inside the turn).
 
 ## send-file marker
 `send_file.rs` (Claude Code `SendUserFile`; a tool until plan A1, 2026-10-27).
-- Harness backend only today. agy, claude, codex and grok do not parse the marker yet; the plan
-  for every backend is [send-file-all-backends](designs/send-file-all-backends.md).
+- Shared by every backend ([send-file-all-backends](designs/send-file-all-backends.md)): parser,
+  path check and prompt line live in `common::send_file`; non-harness answers go through
+  `Backends::extract_files` (bot `send_file.rs`), which stashes checked files in `sent_files`
+  (skipped when the harness already stashed that channel) and appends `not sent (<reason>)` lines
+  for refused ones. Roots: session dir, repo, `<repo>-wt`, agy brain dir. Cap, 413 and LAN link:
+  [out](out.md#file-uploads).
 - Prompt bullet `prompt.rs` `SEND_FILE`: final answer holds `<send_file>{"path": "...",
   "caption": "..."}</send_file>`, one block per file; path relative to the turn cwd or absolute.
   Tag name read in any case (`<SEND_FILE>`; jobs 3a4746e4, 069c4e79 lower-cased the gate tag).

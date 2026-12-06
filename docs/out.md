@@ -27,6 +27,15 @@
   4. Not dropped: delete the card, even after a failed send; a failed delete is a warn.
 - `Delivery{chunks, sent, ids, error: Option<Error>, dropped}`: `ids` = every landed message (Layout included); `unsent()` = `chunks[sent..]`, empty when `dropped`.
 - Logs: [Log lines](#log-lines).
+## File uploads
+- `Jobs::post_sent_files` (`jobs.rs`) uploads each stashed `<send_file>` file as its own message after the answer ([marker](harness.md#send-file-marker)).
+- Cap per file: config `SEND_FILE_MAX_MB` (> 0 pins it), else the guild boost tier via `Out::upload_tier` (`Discord::premium_tier`, cached 1 h per channel in `send_file::TIERS`): tier 0/1 = 10 MB, 2 = 50 MB, 3 = 100 MB; DM, unknown or a failed lookup (ERROR `op=send_file.tier`) = 10 MB (`send_file::tier_cap`, `cap_bytes`).
+- A file over the cap, or an upload answered 413 / code 40005 (`send_file::is_too_large`), posts `over_cap_line` instead: with `[saengharness] lan_password` set, `<name> (<size> MB) is over Discord's <cap> MB limit: http://<lan-ip>:<port>/files/<token> (LAN only, expires in 24 h)`; with no password, the local path and the reason (no link).
+- `GET /files/{token}` (`send_file::routes`, mounted in `lifecycle/wiring.rs` behind `lan::layer`): token = 32 random bytes hex, in memory only (a restart drops it), TTL `SEND_FILE_LINK_TTL_MIN` (1440); streams the file with `Content-Disposition: attachment`; unknown or expired = 404. Never log a token: logs carry `token_hash` (first 4 bytes of its SHA-256).
+- `SEND_FILE_FROM_LINKS` (false): also read `[x](file:///<path>)` links of a non-harness answer as markers.
+- Logs: INFO `op=send_file.parse` (count, accepted, refused), `op=send_file.upload` (name, size, cap, outcome), `op=send_file.link` (name, token_hash, expires_s), `op=send_file.serve`; ERROR `op=send_file.refused` (name, reason), failed upload.
+- Tests: `crates/bot/tests/send_file.rs`.
+
 ## Owner mention (owner 2026-11-01; no new key, `DISCORD_OWNER_ID` only)
 - `Message.notify: bool` (default false): `Out::send` prepends `<@owner> ` to the content, or a leading TextDisplay `<@owner>` on a V2 message (which must not carry content); once per message. Empty owner id = no mention.
 - Every `create_message` sets `allowed_mentions` = `{parse: [], users: [owner]}` (`users` omitted without an owner): a model answer with `@everyone` / `<@other>` pings nobody; only the `notify` mention pings. Edits are not changed. Adding the owner to a thread uses `add_thread_member`, unaffected.

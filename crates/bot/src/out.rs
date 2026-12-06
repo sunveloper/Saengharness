@@ -322,6 +322,12 @@ pub trait Discord: Send + Sync {
         let _ = channel;
         Box::pin(async { Ok(None) })
     }
+    /// The boost tier (0..=3) of the guild `channel` belongs to; `None` for a DM. Default: `None`.
+    fn premium_tier(&self, channel: Id<ChannelMarker>) -> Fut<'_, Option<u8>> {
+        // silent-ok: default no-op for test fakes discards its argument; no error exists
+        let _ = channel;
+        Box::pin(async { Ok(None) })
+    }
 }
 
 /// A modal of up to five short text inputs (custom ids `f0`..`f4`); its submit comes back as a
@@ -464,6 +470,23 @@ impl Out {
     ) -> Result<Option<Id<twilight_model::id::marker::GuildMarker>>, Error> {
         let guild = self.discord.guild_of(channel).await;
         logged("guild", Some(channel), guild)
+    }
+
+    /// The boost tier of `channel`'s guild (`None` = DM or unknown), cached 1 h per channel.
+    /// A failed lookup is logged and reads as unknown (the 10 MB floor).
+    pub async fn upload_tier(&self, channel: Id<ChannelMarker>) -> Option<u8> {
+        if let Some(tier) = crate::send_file::cached_tier(channel.get()) {
+            return tier;
+        }
+        let tier = match self.discord.premium_tier(channel).await {
+            Ok(tier) => tier,
+            Err(error) => {
+                tracing::error!(op = "send_file.tier", %channel, %error, next = "10 MB cap", "out: guild tier lookup failed");
+                None
+            }
+        };
+        crate::send_file::store_tier(channel.get(), tier);
+        tier
     }
 
     /// A dead lookup ([`Error::is_dead`]: 403, 404 or code 50083) reads as [`ChannelState::Gone`].
@@ -973,6 +996,16 @@ impl Discord for Twilight {
         channel: Id<ChannelMarker>,
     ) -> Fut<'_, Option<Id<twilight_model::id::marker::GuildMarker>>> {
         Box::pin(async move { Ok(self.client.channel(channel).await?.model().await?.guild_id) })
+    }
+
+    fn premium_tier(&self, channel: Id<ChannelMarker>) -> Fut<'_, Option<u8>> {
+        Box::pin(async move {
+            let Some(guild) = self.client.channel(channel).await?.model().await?.guild_id else {
+                return Ok(None);
+            };
+            let tier = self.client.guild(guild).await?.model().await?.premium_tier;
+            Ok(Some(u8::from(tier)))
+        })
     }
 
     fn channel_state(&self, channel: Id<ChannelMarker>) -> Fut<'_, ChannelState> {

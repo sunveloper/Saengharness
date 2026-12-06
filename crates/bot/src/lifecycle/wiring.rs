@@ -492,6 +492,16 @@ pub fn build(env: Env) -> Result<Wiring, super::BootError> {
                 app
             }
         };
+        // `/files/{token}`: LAN download links of files over Discord's cap (docs/out.md#file-uploads).
+        crate::send_file::install(crate::send_file::Config {
+            max_mb: settings.int(keys::SEND_FILE_MAX_MB, 0, 1024) as u64,
+            ttl: std::time::Duration::from_secs(
+                settings.int(keys::SEND_FILE_LINK_TTL_MIN, 1, 10_080) as u64 * 60,
+            ),
+            lan_password: !settings.str(crate::lan::PASSWORD_KEY).is_empty(),
+            port,
+        });
+        let app = app.merge(crate::send_file::routes());
         let app = if keep_enabled {
             let service = Arc::new(crate::keeper::api::KeepService::new(
                 keeper.clone(),

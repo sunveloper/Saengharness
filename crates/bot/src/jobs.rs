@@ -1147,6 +1147,23 @@ impl Jobs {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "file".into());
+            let max_mb = crate::send_file::config().map_or(0, |c| c.max_mb);
+            let tier = if max_mb > 0 {
+                None
+            } else {
+                self.p.queue.out().upload_tier(channel).await
+            };
+            let cap = crate::send_file::cap_bytes(max_mb, tier);
+            let on_disk = tokio::fs::metadata(&path)
+                .await
+                .map(|m| m.len())
+                .unwrap_or(0);
+            if on_disk > cap {
+                tracing::info!(op = "send_file.upload", job, name = %name, size = on_disk, cap, outcome = "over cap: link", "job: sent file over the cap");
+                self.say_over_cap(channel, std::path::Path::new(&path), on_disk, cap)
+                    .await;
+                continue;
+            }
             let bytes = match tokio::fs::read(&path).await {
                 Ok(bytes) => bytes,
                 Err(error) => {
@@ -1166,14 +1183,40 @@ impl Jobs {
                 ..Message::default()
             };
             match self.p.queue.out().send(channel, &message).await {
-                Ok(_) => tracing::info!(job, bytes = size, "job: sent file posted"),
+                Ok(_) => {
+                    tracing::info!(op = "send_file.upload", job, name = %name, size, cap, outcome = "posted", "job: sent file posted")
+                }
+                Err(error) if crate::send_file::is_too_large(&error) => {
+                    tracing::info!(op = "send_file.upload", job, name = %name, size, cap, outcome = "discord 413: link", "job: sent file too large for Discord");
+                    self.say_over_cap(channel, std::path::Path::new(&path), size as u64, cap)
+                        .await;
+                }
                 Err(error) => {
+                    tracing::error!(op = "send_file.upload", job, name = %name, size, cap, %error, "job: sent file not posted");
                     tracing::warn!(job, %error, "job: sent file not posted");
                     self.say(channel, &sent_file_failed(&name, &error.to_string()))
                         .await;
                 }
             }
         }
+    }
+
+    /// The over-the-cap line (LAN link or local path) of one file.
+    async fn say_over_cap(
+        &self,
+        channel: Id<ChannelMarker>,
+        path: &std::path::Path,
+        size: u64,
+        cap: u64,
+    ) {
+        let line = crate::send_file::over_cap_line(
+            path,
+            size,
+            cap,
+            crate::send_file::config(),
+            crate::key_entry::lan_ip(),
+        );
+        self.say(channel, &line).await;
     }
 
     /// The owner's bsk install card a `browser_setup install` call asked for (`bsk_setup`);
@@ -1849,6 +1892,8 @@ impl Jobs {
             Some(line) => format!("{prompt}\n\n{line}"),
             None => prompt,
         };
+        // `<send_file>` hint for every non-harness backend (design send-file-all-backends F2).
+        let prompt = crate::send_file::prompt_with_line(prompt, backend);
         // `SAENGHARNESS_OUTPUT` schema (t3-3): a thread with one gets the structured-output block
         // riding with the turn, like the other injected blocks.
         let prompt = {
