@@ -56,7 +56,7 @@ Owner request 2026-12-06 (thread TH.. agy, Gemini): the agy answer named `app-re
   backend's own scratch dir (agy `~/.gemini/antigravity-cli/brain/<conversation>/`, the
   `default_brain_dir` helper). Anything else is refused with `outside the thread's folders`.
 - Always refused: `ignore::is_sensitive_env` names (`.env*`), `config.toml`,
-  `config.local.toml`, `*.db*`, `*.pem`, `*.key`, `id_rsa*`, and anything under the bot's data
+  `config.local.toml`, `*.db*` (incl. `*.db3`), `*.sqlite`, `*.sqlite3`, `*.pem`, `*.key`, `id_rsa*`, and anything under the bot's data
   dir except the session dir.
 - A refused or missing file posts one line in the thread: `<name>: not sent (<reason>)`. This is
   `sent_file_failed`, already in `jobs.rs`.
