@@ -500,7 +500,7 @@ fn escape(text: &str) -> String {
 }
 
 /// This machine's LAN address (the route to a public IP; no packet is sent), else loopback.
-fn lan_ip() -> IpAddr {
+pub(crate) fn lan_ip() -> IpAddr {
     let found = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).and_then(|socket| {
         socket.connect((Ipv4Addr::new(8, 8, 8, 8), 80))?;
         socket.local_addr()

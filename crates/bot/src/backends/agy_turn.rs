@@ -142,7 +142,8 @@ impl Backends {
                 text
             }
         };
-        self.strip_followups(channel_id, text)
+        let brain = crate::agy::watch::default_brain_dir(&d.home);
+        self.strip_followups_in(channel_id, text, Some(brain))
     }
 
     /// Spawn `agy acp`, handshake, open or reopen the session (saved when `keep`), send the pick,

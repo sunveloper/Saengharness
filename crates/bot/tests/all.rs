@@ -165,6 +165,7 @@ mod rust_anything;
 mod scheduler;
 mod scratch_dir;
 mod self_repair;
+mod send_file;
 mod sequence_matcher;
 mod session;
 mod session_limit;

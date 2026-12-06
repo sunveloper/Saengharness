@@ -111,6 +111,7 @@ pub mod runtime_watchdog;
 pub mod rust_anything;
 pub mod scheduler;
 pub mod self_repair;
+pub mod send_file;
 pub mod session;
 pub mod skill_hint;
 pub mod skill_pack;

@@ -1035,5 +1035,5 @@ this page is only for what bites every task. Append; correct a fact only with "(
 
 - Symptom: an agy answer linked `[app-release.apk](file:///F:/...)` and a scratch PNG. Nothing was uploaded to Discord, and the `file:///` links show as dead text.
 - Root cause (confirmed): only the harness parses `<send_file>`. agy, claude, codex and grok answers pass through `Backends::strip_followups` only, and their prompts never mention the marker. Also, the APK is 43 MB, while the cap is 8 MB and an unboosted Discord server takes about 10 MB.
-- Fix: designed in `docs/designs/send-file-all-backends.md` (not built yet).
+- Fix (done 2026-12-06): `common::send_file` parser + `Backends::extract_files` (`backends.rs`, called from `strip_followups_in`, `agy_turn.rs`, `claude_env.rs`), prompt line in `jobs.rs`, tier cap, 413 handling and the LAN link route in `crates/bot/src/send_file.rs` / `jobs.rs` `post_sent_files`; see `docs/out.md#file-uploads`.
 - Lesson: a feature added to the harness prompt or parser reaches no CLI backend. Check every backend path, `strip_followups` included.

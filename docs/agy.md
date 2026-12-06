@@ -103,6 +103,7 @@ Design: [agy-acp-backend](designs/agy-acp-backend.md). Wired by `backends/agy_tu
 ## Wiring (`backends/agy_turn.rs`, see [runner](runner.md#backends))
 - `agy` is in `backend_taxonomy::BACKENDS` / `dispatch::BACKENDS` again (order Anvil, Claude, Gemini); `!agy` / `!gemini` switch to it.
 - One `agy acp` process per turn: session dir (`SessionStore::prepare`), `acp::read_session` (none = new session: `sync_global_rules("agy", None)` + memory prefix), `Models::resolve(AGY, ..)`, spawn, `initialize`, `open_session(cwd, saved)` (a failed reopen falls back to `session/new`), a new id is saved to `agy_acp_session.txt`, the CLI's model list goes to `ModelStore::discovered`, `apply_pick`, `prompt` with `AGY_TIMEOUT_MS`. Then stdin is closed, 3 s exit grace, tree kill, pid unregistered.
+- Files: `<send_file>` markers in the reply are extracted (`strip_followups_in`); the agy brain dir (`agy::watch::default_brain_dir`) is an allowed root ([send_file](out.md#file-uploads)).
 - Ping (`is_ping`): throwaway dir under the temp dir, no lounge, no session read or saved, dir removed after.
 - Prompt = `full_prompt(lounge_context, prompt)` (lounge block first); env = `cli_env(vars, extra_env(lounge_url), tool_dirs_from_env(), show)`.
 - Reply: `TurnOutcome.text`; a CLI failure notice (`failure` set) is prefixed `⚠️ ` unless already an error result; empty text = `⚠️ Gemini (agy) returned no reply (stop: ..)`. Usage: `TurnOutcome.usage` -> `stash_usage` (ledger row, token record). Follow-up chips stripped as on every backend.

@@ -1726,9 +1726,56 @@ impl Backends {
         }
     }
 
+    /// Non-harness `<send_file>` markers (design send-file-all-backends F1/F3): the checked files
+    /// go to the `sent_files` stash `Jobs::post_sent_files` uploads; a refused one becomes a line
+    /// of the returned text. A channel the harness already stashed for is left alone.
+    pub(crate) fn extract_files(
+        &self,
+        channel_id: u64,
+        text: String,
+        scratch: Option<PathBuf>,
+    ) -> String {
+        let from_links = self.d.settings.bool(keys::SEND_FILE_FROM_LINKS);
+        if !text.contains("<send_file") && !(from_links && text.contains("](file:///")) {
+            return text;
+        }
+        if lock(&self.sent_files).contains_key(&channel_id) {
+            return text;
+        }
+        let session = self.d.sessions.dir(channel_id);
+        let repo = self.d.sessions.load_pending_repo(channel_id);
+        let roots = crate::send_file::roots(repo.as_deref(), &session, scratch);
+        let found = crate::send_file::collect(&text, from_links, &session, &roots);
+        tracing::info!(
+            op = "send_file.parse",
+            channel = channel_id,
+            count = found.found,
+            accepted = found.accepted.len(),
+            refused = found.refused.len(),
+            "send_file: markers read"
+        );
+        for (name, reason) in &found.refused {
+            tracing::error!(op = "send_file.refused", channel = channel_id, name = %name, reason = %reason, "send_file: file refused");
+        }
+        crate::send_file::stash_files(&self.sent_files, channel_id, found.accepted);
+        if found.found == 0 { text } else { found.text }
+    }
+
     /// Stripped text, else the raw text unless chips
     /// are waiting (a reply that is only the block posts the chips alone).
     fn strip_followups(&self, channel_id: u64, text: String) -> String {
+        self.strip_followups_in(channel_id, text, None)
+    }
+
+    /// [`Self::strip_followups`] after the `<send_file>` markers; `scratch` = the backend's own
+    /// scratch dir a file may come from (agy brain dir).
+    fn strip_followups_in(
+        &self,
+        channel_id: u64,
+        text: String,
+        scratch: Option<PathBuf>,
+    ) -> String {
+        let text = self.extract_files(channel_id, text, scratch);
         let (stripped, chips) = strip_and_extract_followups(&text);
         if chips.is_empty() && BLOCK_LIKE.is_match(&stripped) {
             let snippet: String = stripped

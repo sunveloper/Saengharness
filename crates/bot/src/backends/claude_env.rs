@@ -79,7 +79,7 @@ impl Backends {
             crate::turn_usage::TurnUsage::from_claude(&out.result),
         );
         self.stash_chips(channel_id, out.result.chips);
-        out.result.reply
+        self.extract_files(channel_id, out.result.reply, None)
     }
 }
 
