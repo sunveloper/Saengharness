@@ -3,7 +3,74 @@
 
 use serde_json::{Value, json};
 use std::fmt;
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// Embedded upstream version (`assets/agy-fast/NOTICE`).
+pub const VERSION: &str = "0.3.4";
+/// Embedded server (`dist/mcp-server.mjs` upstream), verbatim.
+pub const SERVER_JS: &str = include_str!("../../../../assets/agy-fast/mcp-server.mjs");
+/// Embedded rules (`rules/AGENTS.md` upstream), verbatim.
+pub const RULES_MD: &str = include_str!("../../../../assets/agy-fast/AGENTS.md");
+
+/// Write the embedded copy to `<data>/agy-fast/<VERSION>/{dist,rules}`; a file whose content
+/// already equals the embedded text is left alone. Returns that dir.
+pub fn materialize(data_dir: &Path) -> io::Result<PathBuf> {
+    let root = data_dir.join("agy-fast").join(VERSION);
+    for (rel, body) in [(ENTRY, SERVER_JS), (RULES, RULES_MD)] {
+        let path = root.join(rel);
+        if std::fs::read_to_string(&path).is_ok_and(|have| have == body) {
+            continue;
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&path, body)?;
+        tracing::info!(op = "agy_fast.materialize", path = %path.display(), bytes = body.len(), "agy-fast: embedded file written");
+    }
+    Ok(root)
+}
+
+/// True when `node` is an existing file path, or a command found on PATH (PATHEXT on Windows).
+pub fn node_on_path(node: &str) -> bool {
+    if node.is_empty() {
+        return false;
+    }
+    if Path::new(node).is_absolute() || node.contains(['/', '\\']) {
+        return Path::new(node).is_file();
+    }
+    let exts: Vec<String> = if cfg!(windows) {
+        std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".into())
+            .split(';')
+            .map(str::to_owned)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path).any(|dir| {
+        dir.join(node).is_file()
+            || exts
+                .iter()
+                .any(|e| dir.join(format!("{node}{e}")).is_file())
+    })
+}
+
+/// The agy-fast dir for a turn: disabled = None; a non-empty override = that checkout;
+/// else the embedded copy materialized under `data_dir`.
+pub fn resolve(enabled: bool, dir_override: &str, data_dir: &Path) -> Option<io::Result<PathBuf>> {
+    if !enabled {
+        return None;
+    }
+    let o = dir_override.trim();
+    if !o.is_empty() {
+        return Some(Ok(PathBuf::from(o)));
+    }
+    Some(materialize(data_dir))
+}
 
 /// The server entry point inside an agy-fast checkout.
 pub const ENTRY: &str = "dist/mcp-server.mjs";

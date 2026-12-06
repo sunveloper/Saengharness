@@ -146,7 +146,7 @@ impl Backends {
         self.strip_followups_in(channel_id, text, Some(brain))
     }
 
-    /// `AGY_FAST_DIR` set: put the agy-fast MCP server on `client` and return its rules text.
+    /// `AGY_FAST_ENABLED`: put the agy-fast MCP server on `client` and return its rules text.
     /// A failure logs and leaves the turn without agy-fast.
     fn mount_fast<W: std::io::Write>(
         &self,
@@ -155,15 +155,38 @@ impl Backends {
         job: &str,
     ) -> Option<String> {
         use common::config::keys;
-        let dir = self.d.settings.str(keys::AGY_FAST_DIR);
-        let dir = dir.trim();
-        if dir.is_empty() {
-            return None;
-        }
         let node = self.d.settings.str(keys::AGY_FAST_NODE);
         let node = node.trim(); // default "node" comes from config.example.toml
+        let enabled = self.d.settings.bool(keys::AGY_FAST_ENABLED);
+        if enabled && !crate::agy::fast::node_on_path(node) {
+            static LOGGED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::info!(
+                    op = "agy_fast.skip",
+                    reason = "node_missing",
+                    node,
+                    next = "turns run without agy-fast",
+                    "agy: agy-fast skipped"
+                );
+            }
+            return None;
+        }
+        let data_dir = common::paths::Paths::new(
+            self.d.settings.config_file(),
+            self.d.settings.get(common::paths::DATA_DIR_KEY).as_deref(),
+        )
+        .data_dir;
+        let dir = self.d.settings.str(keys::AGY_FAST_DIR);
+        let dir = match crate::agy::fast::resolve(enabled, &dir, &data_dir)? {
+            Ok(dir) => dir,
+            Err(error) => {
+                tracing::error!(op = "agy_fast.materialize", job, data_dir = %data_dir.display(), error = %error, next = "turn runs without agy-fast", "agy: agy-fast embedded copy failed");
+                return None;
+            }
+        };
         let tools = self.d.settings.list(keys::AGY_FAST_TOOLS);
-        let dir = std::path::Path::new(dir);
+        let dir = dir.as_path();
         match crate::agy::fast::server(dir, node, &tools, &session_dir.join("agy-fast-cache")) {
             Ok(server) => {
                 tracing::info!(op = "agy_fast.mount", job, tools = %if tools.is_empty() { "all".to_string() } else { tools.join(",") }, "agy: agy-fast mounted");

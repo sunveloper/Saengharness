@@ -55,6 +55,22 @@ local clone `F:/1/_TypeScript/agy-fast`.
 - C: use only `dist/benchmark.mjs analyze --local` to measure our agy threads. It is read only, needs no
   integration, and is useful as a baseline before B.
 
+## Embedded copy (owner gate 2026-12-06, option A)
+- Requirement: no agy-fast folder on the machine and no config needed to turn it on.
+- `assets/agy-fast/`: the upstream v0.3.4 files (commit `55160df9fc9ca47030f38f67d9c948fd1480025d`), copied
+  verbatim: `mcp-server.mjs` (from `dist/`; one file, no imports, 495 KB), `AGENTS.md` (from `rules/`),
+  `LICENSE` (MIT). Also a `NOTICE` naming the source, tag, commit and sha256 of each file.
+- `bot::agy::fast` embeds the files with `include_str!`. On the first agy turn it writes them to
+  `<data>/agy-fast/<version>/dist/mcp-server.mjs` and `.../rules/AGENTS.md`; an unchanged file is not
+  rewritten. That directory then feeds the existing `server()` and `rules()`.
+- Resolution:
+  - `AGY_FAST_ENABLED` (new, default `true`) set to false turns agy-fast off.
+  - `AGY_FAST_DIR` non-empty: that checkout is used (override).
+  - Otherwise the embedded copy is used.
+  - `AGY_FAST_NODE` is not found on PATH: log INFO `op=agy_fast.skip reason=node_missing` once, and the
+    turn runs without agy-fast.
+- Upgrade: copy the new files, bump `NOTICE` and the version const in the same change.
+
 ## Risks
 - `apply_edits` and `run_checks` write files and run shell commands inside the MCP process. The bot sees
   only an MCP tool call, not the command, so its guards cannot judge it. For that reason B starts with
