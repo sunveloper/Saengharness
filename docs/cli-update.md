@@ -24,3 +24,6 @@ Design [backend-cli-update](designs/backend-cli-update.md). Code: `crates/bot/sr
 - `claude update` on a package-manager install may refuse: shows as an ERROR line, harmless.
 - No rollback: a broken upstream release stays until the next one; drop the CLI from `CLI_UPDATE_CLIS`.
 - Not covered: a `update` or `--version` that prompts on stdin (stdin is null).
+- Live 2026-12-06: claude, codex and grok updated in 12-18 s each. agy was skipped as busy: any
+  running `agy.exe` (an open ACP session counts) blocks its update until the next retry
+  ([spikes](spikes.md#backend-cli-auto-update-live-check-2026-12-06)).
