@@ -11,6 +11,7 @@ mod scratch;
 mod action_card;
 mod agy_acp;
 mod agy_fast;
+mod agy_fast_update;
 mod agy_login;
 mod agy_profile;
 mod agy_rename;

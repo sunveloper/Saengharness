@@ -554,6 +554,21 @@ pub fn build(env: Env) -> Result<Wiring, super::BootError> {
             }
         }));
     }
+    let fast_hours = settings.int(keys::AGY_FAST_UPDATE_HOURS, 0, 24 * 365);
+    if settings.bool(keys::AGY_FAST_ENABLED)
+        && settings.str(keys::AGY_FAST_DIR).trim().is_empty()
+        && fast_hours > 0
+    {
+        let data_dir = data_dir.clone();
+        let node = settings.str(keys::AGY_FAST_NODE).trim().to_string();
+        loops.push(Box::pin(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+            loop {
+                crate::agy::fast_update::run_once(data_dir.clone(), node.clone()).await;
+                tokio::time::sleep(std::time::Duration::from_secs(fast_hours as u64 * 3600)).await;
+            }
+        }));
+    }
     if let Some(store) = &lounge_store {
         loops.push(Box::pin(crate::scheduler::run_loop(
             store.clone(),

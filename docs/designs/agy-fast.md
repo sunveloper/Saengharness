@@ -71,6 +71,39 @@ local clone `F:/1/_TypeScript/agy-fast`.
     turn runs without agy-fast.
 - Upgrade: copy the new files, bump `NOTICE` and the version const in the same change.
 
+## Auto-update (owner gate 2026-12-06, option A)
+- Upstream fact (checked 2026-12-06): each GitHub release has a `SHA256SUMS.txt` asset (`# tag:` and
+  `# commit:` header, then `<hex>  <path>` lines). The v0.3.4 entries match `assets/agy-fast/`. No
+  release ships the dist files as assets; they live in the tagged tree.
+- Owner accepts that new upstream code runs without review. The checksums prove the download is
+  intact, but they cannot stop a malicious release.
+- Loop in `lifecycle/wiring.rs`, next to the keeper sweep. First check 5 min after boot, then every
+  `AGY_FAST_UPDATE_HOURS` (default 24; 0 = off). It runs only when `AGY_FAST_ENABLED` is on and
+  `AGY_FAST_DIR` is empty.
+- Check (`bot::agy::fast_update`, reqwest; repo constant `INK-Q/agy-fast`):
+  1. `GET https://api.github.com/repos/INK-Q/agy-fast/releases/latest` -> `tag_name`, sent with a
+     `User-Agent`. If the tag is not newer than the installed one (semver compare of `vX.Y.Z`), stop.
+  2. Download `releases/download/<tag>/SHA256SUMS.txt`. A missing file means the release is refused
+     (fail closed). Parse `<hex>  <path>` lines and require the `dist/mcp-server.mjs` and
+     `rules/AGENTS.md` entries.
+  3. Download both files from `https://raw.githubusercontent.com/INK-Q/agy-fast/<tag>/<path>` (5 MB cap
+     each), check their sha256, and write them to `<data>/agy-fast/<ver>.staging/`.
+  4. Smoke test: run `node <staging>/dist/mcp-server.mjs` with `AGY_FAST_AUTO_UPDATE=off`, send MCP
+     `initialize` and then `tools/list`. The 5 tools must come back within 15 s; the process is killed
+     after.
+  5. Rename the staging dir to `<data>/agy-fast/<ver>/`, then write `<data>/agy-fast/current.json`
+     (`{version, commit?, checked_at}`).
+- Use (`fast::resolve`): if `current.json` names a dir whose two files exist, use it; else use the
+  embedded copy (`materialize`). The pick is made per turn, so a new version applies from the next agy
+  turn.
+- Failure at any step: log ERROR `op=agy_fast.update step=<s> tag=<t> error=... next=keep <current>`,
+  delete the staging dir, and keep the current dir. Success: INFO `op=agy_fast.update from to`. Old
+  version dirs are deleted, keeping the current one and the embedded one.
+- Tests: an HTTP fake through an injectable base URL. Cases: not newer -> no download; checksum
+  mismatch -> refused; missing `SHA256SUMS` -> refused; smoke failure -> refused; success -> rename and
+  `current.json`; resolve picks `current.json`, else the embedded copy. Plus semver compare and
+  SHA256SUMS parse.
+
 ## Risks
 - `apply_edits` and `run_checks` write files and run shell commands inside the MCP process. The bot sees
   only an MCP tool call, not the command, so its guards cannot judge it. For that reason B starts with

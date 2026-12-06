@@ -7,6 +7,9 @@ AGY_FAST_ENABLED = true
 AGY_FAST_DIR = ""
 AGY_FAST_NODE = "node"
 AGY_FAST_TOOLS = []
+# Hours between agy-fast release checks (verified download, smoke test, fallback to the embedded copy). 0 = off.
+# Owner accepted unreviewed upstream code 2026-12-06 (docs/agy.md#agy-fast).
+AGY_FAST_UPDATE_HOURS = 24
 AGY_MODEL = ""
 AGY_SUBAGENT_TIMEOUT_S = 180
 AGY_TIMEOUT_MS = 3600000
