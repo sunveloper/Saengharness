@@ -196,6 +196,14 @@ existing key's reader with the thread value first.
 - Anvil profile / model / effort: already on the dashboard; the card could show them for the
   first turn too.
 
+## Phase 1 as built (drift review 2026-12-07, differences from D1-D4)
+- No `workspace` column yet (phase 2 adds it); the parked prompt is stored in the
+  `thread_settings` row (G-P1), so Start after a restart runs it once; the card is not
+  re-posted at boot.
+- Only the binding (first) owner turn parks; a follow-up while parked ends at once with one
+  line in `run_job`, no model turn (G-P2).
+- G-P3 uses the existing `!kill`, not a new `!stop`.
+
 ## Implementation plan
 Phasing (2026-12-07, after the impact sweep, per the owner's approval note): phase 1 = mode
 toggle, card, hold (D1-D5 minus workspace, D9, gaps G-P1..G-P7). The Workspace select and
