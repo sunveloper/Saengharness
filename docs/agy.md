@@ -1,5 +1,7 @@
 # agy backend
 
+CLI self-update (`agy update`, only while idle): [cli-update](cli-update.md). Per-turn spawns still set `AGY_CLI_DISABLE_AUTO_UPDATE=true` (unchanged).
+
 Retired 2026-12-02, back 2026-12-05 as an ACP backend: a turn spawns the unmodified CLI as
 `agy acp` and talks ACP over stdio ([Wiring](#wiring-backendsagy_turnrs)). Still retired: the
 `/agy/v1` proxy (`agy_api`), the Anvil `[provider_agy]` / `[profile_agy*]` provider and the

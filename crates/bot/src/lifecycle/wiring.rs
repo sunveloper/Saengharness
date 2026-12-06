@@ -573,6 +573,21 @@ pub fn build(env: Env) -> Result<Wiring, super::BootError> {
             }
         }));
     }
+    let cli_hours = settings.int(keys::CLI_UPDATE_HOURS, 0, 24 * 365) as u64;
+    if cli_hours > 0 {
+        let cfg = crate::cli_update::Config {
+            hours: cli_hours,
+            retry_min: settings.int(keys::CLI_UPDATE_RETRY_MIN, 1, 24 * 60) as u64,
+            timeout_s: settings.int(keys::CLI_UPDATE_TIMEOUT_S, 10, 3600) as u64,
+            first_delay_s: settings.int(keys::CLI_UPDATE_FIRST_DELAY_S, 0, 24 * 3600) as u64,
+            clis: settings.list(keys::CLI_UPDATE_CLIS),
+        };
+        crate::cli_update::set_wait_s(cfg.timeout_s);
+        loops.push(Box::pin(crate::cli_update::run_loop(
+            cfg,
+            Arc::new(crate::cli_update::SystemRunner),
+        )));
+    }
     if let Some(store) = &lounge_store {
         loops.push(Box::pin(crate::scheduler::run_loop(
             store.clone(),

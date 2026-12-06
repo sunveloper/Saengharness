@@ -1,5 +1,7 @@
 # claude backend core (M3.4)
 
+CLI self-update (`claude update`, only while idle): [cli-update](cli-update.md).
+
 Claude parsers and `run_claude`, rollover, claude profile, `model_resolve`, `model_pick`. Accounts / usage / session limit are
 M3.5 (`claude/{account,account_ui,usage,session_limit}.rs`); session store + transcript + memory
 M3.9; MCP config + hooks M3.8; spawn = [runner](runner.md). Settings: [config](config.md#claude-turn-settings-botclauderunclaudesettingsfrom_settings).
