@@ -836,6 +836,8 @@ option A, a child harness inside the turn).
 
 ## send-file marker
 `send_file.rs` (Claude Code `SendUserFile`; a tool until plan A1, 2026-10-27).
+- Harness backend only today. agy, claude, codex and grok do not parse the marker yet; the plan
+  for every backend is [send-file-all-backends](designs/send-file-all-backends.md).
 - Prompt bullet `prompt.rs` `SEND_FILE`: final answer holds `<send_file>{"path": "...",
   "caption": "..."}</send_file>`, one block per file; path relative to the turn cwd or absolute.
   Tag name read in any case (`<SEND_FILE>`; jobs 3a4746e4, 069c4e79 lower-cased the gate tag).
