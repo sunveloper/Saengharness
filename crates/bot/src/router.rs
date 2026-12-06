@@ -303,6 +303,7 @@ impl Router {
             Some(preference::KIND) => self.preference(click).await,
             Some(goal_ui::KIND) => self.goal(click).await,
             Some(crate::owner_emails::KIND) => self.owner_emails(click).await,
+            Some(crate::thread_settings::KIND) => self.thread_settings(click).await,
             Some(crate::keeper::ui::KIND) => self.kept(click).await,
             Some(crate::tool_ui::KIND) => self.tool(click).await,
             Some(crate::wakeup::KIND) => self.wakeup(click).await,

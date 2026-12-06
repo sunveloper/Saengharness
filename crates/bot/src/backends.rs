@@ -1452,9 +1452,36 @@ impl Backends {
         self.d.settings.bool(crate::multi_item::KEY)
     }
 
-    /// The thread's mode: `[orchestrator] enabled`, the backend and the thread's
-    /// card marker ([`crate::orchestrator::mode`], the one resolver).
+    /// The thread's mode ([`crate::thread_settings::resolve`], the one resolver): the thread's
+    /// stored pick (settings card), then `[orchestrator] enabled`, the backend, the card marker
+    /// and the profile's `orchestrator` flag.
     pub fn agent_mode(&self, backend: &str, channel_id: u64) -> crate::orchestrator::Mode {
+        let (enabled, card, profile_ok) = self.mode_inputs(backend, channel_id);
+        let stored = self
+            .d
+            .sessions
+            .with_db(|c| crate::thread_settings::load(c, channel_id))
+            .and_then(|s| s.mode);
+        crate::thread_settings::resolve(stored, enabled, backend, card, profile_ok)
+    }
+
+    /// Why the settings card's Mode select is locked to Direct; `None` = the owner may pick.
+    pub fn mode_lock(
+        &self,
+        backend: &str,
+        channel_id: u64,
+    ) -> Option<crate::thread_settings::Lock> {
+        let (enabled, card, profile_ok) = self.mode_inputs(backend, channel_id);
+        crate::thread_settings::lock(enabled, backend, card, profile_ok)
+    }
+
+    /// `[thread_settings] enabled`: a new Anvil thread's first turn waits for the settings card.
+    pub fn thread_settings_enabled(&self) -> bool {
+        self.d.settings.bool(keys::THREAD_SETTINGS_ENABLED)
+    }
+
+    /// (`[orchestrator] enabled`, card thread, profile allows the orchestrator).
+    fn mode_inputs(&self, backend: &str, channel_id: u64) -> (bool, bool, bool) {
         let enabled = self.d.settings.bool(crate::orchestrator::ENABLED_KEY);
         let card = self.d.sessions.is_card(channel_id);
         if enabled && card {
@@ -1504,7 +1531,7 @@ impl Backends {
                 }
             },
         };
-        crate::orchestrator::mode(enabled, backend, card, profile_ok)
+        (enabled, card, profile_ok)
     }
 
     /// `REPLY_LANGUAGE`, resolved (blank = Thai).

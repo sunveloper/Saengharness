@@ -1045,10 +1045,18 @@ relayed through the orchestrator (a role child refuses a free `send_message`).
   enabled, `harness::backend_profile(backend)` is `Some` (`anvil`, `anvil:<profile>`, old
   `harness`; D1: claude/agy direct) and the thread is not a card thread (`SessionStore::is_card`, set by `card_job::bind`;
   card turns edit `repo_path` themselves, orchestrator children would work in worktrees of the
-  wrong repo; `Backends::agent_mode` logs INFO `orchestrator: mode forced direct reason=card_thread`); else `Direct`. D2: no per-thread toggle. `Mode::agent()` = `orchestrator` |
+  wrong repo; `Backends::agent_mode` logs INFO `orchestrator: mode forced direct reason=card_thread`); else `Direct`. `Mode::agent()` = `orchestrator` |
   `harness::AGENT` (`base3`), `Mode::label()` = `Orchestrator` | `Direct`.
+- Per-thread setting (2026-12-07, [thread-settings](designs/thread-settings.md) phase 1; ends the
+  old D2 "no per-thread toggle"). The resolver a turn reads is
+  `bot::thread_settings::resolve(stored, enabled, backend, card, profile_ok)`, in this order:
+  stored `direct` (table `thread_settings.mode`) = `Direct`; stored `orchestrator`, unknown text
+  (WARN) or no row = `orchestrator::mode(...)` above, so `[orchestrator] enabled = false`, a card
+  thread and an `orchestrator = false` profile still force `Direct`. A pick applies from the next
+  turn. Card, hold of the first turn, `!settings`: [dispatch](dispatch.md) `!settings` and
+  `bot::thread_settings` (key `[thread_settings] enabled`).
 - `Backends::agent_mode(backend, cid)` (= `RunBackend::agent_mode`, default `Direct`) feeds it
-  the setting and the card flag. Readers, all through it:
+  the stored pick, the setting and the card flag. Readers, all through it:
   - `harness_turn::run_harness`: `harness::argv(dir, mode.agent(), ...)` = `--agent`; a ping is
     always direct. INFO `orchestrator: mode resolved {channel, job, backend, agent, enabled}`.
   - `jobs::job_head` -> `Summary.mode` -> `summary::model_line` adds `🎼 Orchestrator` after the
@@ -1058,9 +1066,13 @@ relayed through the orchestrator (a role child refuses a free `send_message`).
   - `run_job` `multi_item::maybe_inject(prompt, on, orchestrator)`: the brief form of steps 3-4
     ([multi-item](multi-item.md#block-blockn-orchestrator)).
   - Dashboard backend message: `orchestrator::dashboard_line(enabled, backend)` =
-    `🎼 Mode: **Orchestrator|Direct**` (th `🎼 โหมด:`) after the model line, Anvil backends only;
-    `Dashboard::set_orchestrator(BootSettings::orchestrator)` at boot, unset = no line. It shows
-    what a new thread gets.
+    `🎼 New thread mode: **Orchestrator|Direct**` (th `🎼 โหมด thread ใหม่:`) after the model line,
+    Anvil backends only; `Dashboard::set_orchestrator(BootSettings::orchestrator)` at boot, unset
+    = no line. It shows the default a NEW thread gets (no per-thread pick; G-P5).
+  - Settings card (`thread_settings::card`): its Mode select `default` = `agent_mode` after the
+    write; `Backends::mode_lock` greys it with a reason (config off, card thread, profile
+    opt-out). Test `bot/backends::thread_settings_stored_direct_reaches_the_job_card_and_the_agent_flag`
+    (stored `direct` vs config on: job card no 🎼, `--agent base3`).
 - Repair turns: `assets/skills/self-repair/SKILL.md` step 5 tells the orchestrator to brief a
   coder (`agent {agent: "coder", cwd, brief: {...}}`, the check as an acceptance row) and a
   reviewer.
