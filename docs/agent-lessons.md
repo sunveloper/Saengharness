@@ -1024,6 +1024,12 @@ this page is only for what bites every task. Append; correct a fact only with "(
 - Fix: scan both layouts, newest `embedded_config.rs` wins; test `prepare_root` covers the new layout.
 - Lesson: a toolchain bump can move `target/` internals; path scans of cargo's build dir must accept every layout and be tested against the pinned toolchain's real one.
 
+## Orchestrator: deleting merged temp branches (2026-12-06)
+
+- Symptom: `origin` kept 6 `YYYY-MM-DD-HHMMSS` branches after their merges; `merge_main` cleans only its own branch and the merged child worktrees.
+- Fix: `git fetch --prune`, check each with `git merge-base --is-ancestor origin/<b> origin/main`, then `git push origin --delete <b>...`. The rule hook asks for a docs sync before any push, a delete push included.
+- Lesson: after a handover, list `git branch -r | grep origin/20` and delete the merged ones in the same turn.
+
 ## agy `-p /usage` from Git Bash billed as a prompt (2026-12-06)
 
 - Symptom: the spike `agy -p /usage --output-format json` run from Git Bash returned a model answer with `num_turns` 1 and 17,960 tokens billed, not the usage table.

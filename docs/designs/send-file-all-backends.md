@@ -90,7 +90,7 @@ Owner request 2026-12-06 (thread TH.. agy, Gemini): the agy answer named `app-re
 - Never log file contents or the full token.
 
 ## Implementation plan
-1. Spike S1 (orchestrator, read-only): read the test guild's `premium_tier` and confirm a 10 MB
+1. (Open as of 2026-12-06, built without it: tier map and 413 handling untested live.) Spike S1 (orchestrator, read-only): read the test guild's `premium_tier` and confirm a 10 MB
    upload is accepted and an 11 MB one gives 413/40005. Record the result in `docs/spikes.md`.
 2. W1 coder: `common::send_file` (parser, `PROMPT_LINE`, the F3 path check as a pure function
    with roots passed in) and tests in `crates/common/tests/send_file.rs`. The harness switches
