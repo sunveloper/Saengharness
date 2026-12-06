@@ -18,6 +18,7 @@ pub mod process;
 pub mod redact;
 pub mod repo_identity;
 pub mod rule_hook;
+pub mod send_file;
 pub mod store;
 pub mod text;
 pub mod tool_names;
