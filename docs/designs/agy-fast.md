@@ -98,7 +98,7 @@ local clone `F:/1/_TypeScript/agy-fast`.
   turn.
 - Failure at any step: log ERROR `op=agy_fast.update step=<s> tag=<t> error=... next=keep <current>`,
   delete the staging dir, and keep the current dir. Success: INFO `op=agy_fast.update from to`. Old
-  version dirs are deleted, keeping the current one and the embedded one.
+  version dirs are deleted, keeping the new one, the previous installed one and the embedded one. A panicking check (`run_guarded`) is logged `step=panic` and the loop continues.
 - Tests: an HTTP fake through an injectable base URL. Cases: not newer -> no download; checksum
   mismatch -> refused; missing `SHA256SUMS` -> refused; smoke failure -> refused; success -> rename and
   `current.json`; resolve picks `current.json`, else the embedded copy. Plus semver compare and

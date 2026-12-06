@@ -564,7 +564,11 @@ pub fn build(env: Env) -> Result<Wiring, super::BootError> {
         loops.push(Box::pin(async move {
             tokio::time::sleep(std::time::Duration::from_secs(300)).await;
             loop {
-                crate::agy::fast_update::run_once(data_dir.clone(), node.clone()).await;
+                crate::agy::fast_update::run_guarded(crate::agy::fast_update::run_once(
+                    data_dir.clone(),
+                    node.clone(),
+                ))
+                .await;
                 tokio::time::sleep(std::time::Duration::from_secs(fast_hours as u64 * 3600)).await;
             }
         }));
