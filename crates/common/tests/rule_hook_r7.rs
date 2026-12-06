@@ -1132,11 +1132,17 @@ fn full_shell_orchestrator_switches_a_clean_tree_to_an_existing_branch() {
         "git checkout --detach feat",
         "git switch --detach feat",
     ] {
-        assert!(judge(O, command).is_some(), "`{command}` must hit");
+        // Design orchestrator-git-open D1: the start point's files are no class hit any more.
+        assert_eq!(judge(O, command), None, "`{command}`");
+        assert!(judge(Role::Coder, command).is_some(), "coder `{command}`");
     }
     std::fs::write(p.join("src/lib.rs"), "fn dirty() {}\n").unwrap();
     for command in ["git checkout feat", "git switch feat"] {
-        assert!(judge(O, command).is_some(), "dirty `{command}`");
+        assert_eq!(judge(O, command), None, "dirty `{command}`");
+        assert!(
+            judge(Role::Coder, command).is_some(),
+            "coder dirty `{command}`"
+        );
     }
 }
 
@@ -1251,22 +1257,14 @@ fn plain_shell_hit(command: &str) -> Option<common::rule_hook::ShellHit> {
     shell_write_hit(command, &ctx)
 }
 
-/// D2 (docs/designs/orchestrator-open-shell.md rev 3, option B): a shell write of any class but
-/// the code ones runs under `full_shell`; the code classes, secret and vcs stay layer-3 refusals.
+/// Design orchestrator-git-open D1: under `full_shell` the orchestrator's shell is not judged by
+/// file class at all (code, secret and vcs included); off, or for a child role, the class hit stays.
 #[test]
-fn full_shell_lets_the_orchestrator_write_every_class_but_code() {
-    let runs: &[&str] = &[
-        "echo x > docs/x.md",
-        "echo x > notes.txt",
-        "echo x > data.bin2",
-        "echo x > config.example.toml",
-        "echo x > target/out.rs",
-    ];
-    for command in runs {
-        assert_eq!(full_shell_hit(command, true), None, "`{command}`");
-    }
-    let denied: &[(&str, Class)] = &[
+fn full_shell_orchestrator_shell_has_no_class_hit() {
+    let rows: &[(&str, Class)] = &[
+        ("echo x > docs/x.md", Class::Docs),
         ("echo x > src/lib.rs", Class::Source),
+        ("sed -i s/a/b/ src/x.rs", Class::Source),
         ("echo x > tests/a.rs", Class::Test),
         ("echo x > scripts/x.py", Class::Script),
         ("echo x > Cargo.toml", Class::Build),
@@ -1275,15 +1273,49 @@ fn full_shell_lets_the_orchestrator_write_every_class_but_code() {
         ("echo x > public/logo.svg", Class::FrontendAsset),
         ("echo x > .env", Class::Secret),
         ("rm .git/config", Class::Vcs),
+        (
+            "echo ok && sed -i s/a/b/ src/x.rs && git push -u origin feat",
+            Class::Source,
+        ),
     ];
-    for (command, want) in denied {
-        let hit = full_shell_hit(command, true).unwrap_or_else(|| panic!("`{command}`"));
-        assert_eq!(hit.classes, [*want], "`{command}`");
-        assert_eq!(
-            hit.kind, None,
-            "a class deny asks the owner nothing: `{command}`"
-        );
+    for (command, class) in rows {
+        assert_eq!(full_shell_hit(command, true), None, "`{command}`");
+        if *class == Class::Docs {
+            continue;
+        }
+        // Off: today's class hit for the orchestrator.
+        let off = plain_shell_hit(command).unwrap_or_else(|| panic!("off `{command}`"));
+        assert_eq!(off.classes, [*class], "`{command}`");
+        assert_eq!(off.kind, None, "`{command}`");
     }
+    // A class write chained before a dangerous command still names that command's kind.
+    assert_eq!(
+        full_shell_hit("echo x > src/lib.rs; git push -f origin main", true).and_then(|h| h.kind),
+        Some("shell:force_push")
+    );
+    // `git reset --hard` over a dirty code file on a work branch: no class hit in full mode.
+    let dirty: &[(&str, &str)] = &[("diff --name-only HEAD", "src/x.rs\n")];
+    assert_eq!(fh("git reset --hard", true, "feat", dirty), None);
+    assert_eq!(
+        hit(O, "git reset --hard", dirty),
+        Some(vec!["src/x.rs".to_string()]),
+        "off: today's class hit"
+    );
+    assert_eq!(
+        hit(Role::Reviewer, "git reset --hard", dirty),
+        Some(vec!["src/x.rs".to_string()]),
+        "a child keeps it"
+    );
+    // A child role keeps its class hit with full_shell on.
+    let git = |_: &[&str]| -> Option<String> { Some("feat\n".into()) };
+    let ctx = R7Ctx {
+        role: Role::Reviewer,
+        class_of: &class,
+        git: &git,
+    };
+    let hit = common::rule_hook::shell_write_hit_full("sed -i s/a/b/ src/x.rs", &ctx, &|_| true)
+        .expect("child class hit");
+    assert_eq!(hit.classes, [Class::Source]);
 }
 
 /// D2: every dangerous `full_shell` hit names its `GUARD_ROUTES` kind; `harness::shell_guard`

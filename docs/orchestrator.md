@@ -555,7 +555,7 @@ role can still write any file through `run_terminal_command` (documented ceiling
   `%`, leading `~`, `{..}`; `r7::shell_expands`); a `-C`/`--git-dir`/`--work-tree` value that
   does refuses every non-read-only git in it. main/master matching is case-blind for every role
   (`MAIN`, `refs/heads/Master`; `r7::is_main`).
-  Refused under full_shell (orchestrator): `-c`/`--config-env`/`GIT_CONFIG_*` env and
+  Kind hits under full_shell (orchestrator; each runs with no card since git open, below): `-c`/`--config-env`/`GIT_CONFIG_*` env and
   `git config` writes of `alias.*`, `remote.*`, `url.*`, `push.*`, `branch.*`, `include*`,
   `core.worktree`; a subcommand not in `r7::KNOWN_GIT` is resolved via `git config --get
   alias.<sub>` in the target repo and judged as its expansion (a `!shell`, chained or missing
@@ -566,50 +566,47 @@ role can still write any file through `run_terminal_command` (documented ceiling
   Solo = `rule_hook::push_not_solo_reasons(dir, owner_emails)` empty (owner set from the context file of env
   `SAENGHARNESS_RULE_HOOK`, missing = empty; the
   `not_solo_reasons` predicate minus the missing-origin reason in a repo with no remote, same as
-  `merge_main`), asked once per command per `git -C <dir>` and only for a main push. Hard list,
-  every repo: the destructive pushes above, `reset --hard|--merge|--keep|<commit>` on main,
+  `merge_main`), asked once per command per `git -C <dir>` and only for a main push. Kind list
+  (auto-run under full_shell since git open), every repo: the destructive pushes above, `reset --hard|--merge|--keep|<commit>` on main,
   `rebase` on main, destructive `branch` naming main, `filter-branch`/`filter-repo`, and any
   command whose text holds the word `deploy` (any case; `--deploy`, `deploy:x`,
   `scripts/deploy.sh` too; `r7::DEPLOY_WORD`, accepted false positive: a commit message naming
   it). The in-process rule hook skips R4/R5 for the process
   (`rule_hook::set_full_shell_role`, set at the orchestrator's `turn_start` when the env is `1`;
-  R6 unchanged). Layer 4/5: a main HEAD move by an allowed command keeps each committed path whose
+  R6 unchanged). Layer 4/5 (full_shell off only since git open; on = skipped): a main HEAD move by an allowed command keeps each committed path whose
   content equals a turn-start branch tip (`git::brought_in`; authored content is still judged and
   restored) and excuses it at turn end; since cpp item 28 (W1) the same holds for any HEAD move
   (a `switch` to a non-main branch), not only main. Layer 3 (`r7.rs::clean_switch`, W2): the
   full_shell orchestrator may `git checkout <b>` / `git switch <b>` (+ `-q`) when `<b>` is a local
   branch (`rev-parse --verify -q refs/heads/<b>`) and `status --porcelain --untracked-files=no` is
   empty; a failed probe = dirty (ERROR `op=r7.full_switch`); `-b`/`-c`/`-C <start>` are judged on
-  the start point's files. `symbolic-ref HEAD main` stays refused, route kind `shell:symbolic_ref`
-  (owner only; reason `SYMBOLIC_REF_MAIN`). A `refs/remotes/*/main|master` move by a non-fetch
-  command in a non-solo repo is restored and refused (layer 5). Log INFO
+  the start point's files. `symbolic-ref HEAD main` hits kind `shell:symbolic_ref` (reason
+  `SYMBOLIC_REF_MAIN`; auto-run under full_shell since git open). A `refs/remotes/*/main|master`
+  move by a non-fetch command in a non-solo repo is restored and refused (layer 5) only with
+  full_shell off. Log INFO
   `op=orchestrator.full_shell {cmd (redacted, 200 chars), repo, branch, solo}` per command let
   through only by the switch; rule hook INFO `op=orchestrator.full_shell rule=R4/R5`.
-- Open shell + owner card ([design](designs/orchestrator-open-shell.md) D2, revision 3 = option B,
-  2026-12-02). Layer 3 keeps a class hit only when `may_write` answers `Deny` for the
-  orchestrator (the closed set above); a shell write to `config`, `docs`, `plain_text`,
-  `generated` or `unknown` runs, and layers 4-5 then restore no such path (INFO
-  `op=orchestrator.full_shell what=class_write paths=[..]` for what a call left changed). A hit
-  with a `kind` (`shell:deploy`, `shell:force_push`, `shell:full_shell_form`, `shell:push_main`,
-  `shell:push_main_non_solo`, `shell:symbolic_ref`, `shell:main_rewrite`) is not a refusal:
-  `shell_guard::ask_key` builds `shell:<kind without prefix>-<first 12 hex of sha256 over the
-  redacted command>` (`shell_guard::approval_key`, so a grant covers that one command text) and
-  `run.rs` dispatch calls `gate.ask(key, "run_terminal_command", approval::preview(input),
-  refusal.reason, "run it another way or ask the owner")` (INFO `op=orchestrator.full_shell
-  decision=ask key=.. kind=..` first). `shell:main_rewrite` is a reset or rebase that moves
-  main/master with `full_shell` on (`r7.rs` reset arm and the rebase subcommand); outside full
-  mode those stay `shell:force_push` / `shell:push_main`. `Granted`/`Approved`:
-  `shell_guard::before_call_approved` snapshots the call, it runs through `call_tool`, the result
-  is headed by `approval::approved_header` (`Granted` = none) and that call's
-  `remote_main_violation` is skipped (`CallGuard.approved`); `judge_call` (layers 4-5) still runs.
-  `Refused(text)` = reject, timeout or unattended: `Dispatch::Done` with that text, nothing ran,
-  no strike. No gate for the turn: `approval::unavailable` and ERROR
-  `approval: no gate for this turn {op, key, kind, cmd}`. The `-` separator keeps the key a valid
-  `common::approval::is_valid_key` shape, so an owner "approve for session" click persists as a
-  grant for that command text (bot `grants.json` -> `SAENGHARNESS_TOOL_GRANTS` -> `Settings::grants`, a
-  later turn answers `Granted` with no card and no header).
-  Off
-  (`false`): today's guards. Tests `rule_hook_r7::full_shell_*`,
+- Git open ([design](designs/orchestrator-git-open.md) D1-D3, 2026-12-07; supersedes the open
+  shell + owner card of [orchestrator-open-shell](designs/orchestrator-open-shell.md) D2). With
+  `full_shell` on, the orchestrator's `run_terminal_command` is not judged by file class: layer 3
+  (`r7::shell_write_hit_full`) returns no class hit; layers 4-5 (`shell_guard::before_call`
+  snapshot, `judge_call`, restore, the turn-end catch) are skipped: no restore, no strike for
+  anything the shell changed, git and non-git alike. INFO per call
+  `op=orchestrator.full_shell what=shell_write paths=[..]` (cap 20, `more=<n>`) = the only record
+  of shell edits. Every refusal with a `kind` (`shell:deploy`, `shell:force_push`,
+  `shell:full_shell_form`, `shell:push_main`, `shell:push_main_non_solo`, `shell:symbolic_ref`,
+  `shell:main_rewrite`) runs at once as `Granted`: no card, no header, no `[NO_DECISION]`, no
+  strike; INFO `op=orchestrator.full_shell decision=auto kind=<kind> cmd=<redacted 200>`.
+  `remote_main_violation` (layer 5) is skipped. `bypass_approval_wait` no longer matters for
+  shell kinds (it still covers other approval cards). The code guard stays on the file tools only:
+  `write_file`/`str_replace` on a code-class, `secret`, `vcs` or `agent_state` path is refused with
+  a strike (`[guard: file_write]`). Writing code through the shell (redirect, `sed -i`,
+  interpreter one-liner, `git apply` of its own patch, `git checkout -- <code path>`) is barred by
+  the prompt only (`assets/roles/orchestrator.md` `[guard: shell]` line, `role-orchestrator`
+  skill `## Shell and git`). Accepted risk: irreversible commands (force push to main, `reset
+  --hard` main, `filter-branch`, `branch -D`, the deploy xtask) run with no card; the prompt says
+  run them only on the owner's order. Children unchanged (still class-judged). Off (`false`):
+  today's guards (the layer 3-5 refusals and restores above). Tests `rule_hook_r7::full_shell_*`,
   `shell_guard::full_shell_*`, `harness --test rule_hook`.
 - Scratch dir (triage item 5, 2026-11-30): every `run_terminal_command` shell gets env
   `SAENGHARNESS_SCRATCH` = `terminal::scratch_dir(ctx.session_dir)` = `<temp>/saengharness-scratch/<first 12
@@ -798,7 +795,8 @@ role can still write any file through `run_terminal_command` (documented ceiling
   guard](#pre-call-file-guard-harnesspolicy_guard-runrs-dispatch)): `Soft` = `guard_blocked`
   result (layer 4 State `<n> changed files were restored: <paths>`), the turn goes on; a layer 4/5
   catch of a target refused earlier this turn = `Hard("evasion")` at once (a shell route around a
-  refused file-tool write); quarantine is always hard. `Hard` = `circuit_open` (soft off:
+  refused file-tool write; never for the full_shell orchestrator, whose layers 4-5 are skipped);
+  quarantine is always hard. `Hard` = `circuit_open` (soft off:
   `refusal_output` `[POLICY_VIOLATION] ... [guard: shell]`), the turn stops (a child's: its caller
   reads `status: policy_violation`, [Brief and report](#brief-and-report)); orchestrator exit 5 +
   its background tasks killed.
@@ -1083,7 +1081,8 @@ relayed through the orchestrator (a role child refuses a free `send_message`).
   turn, [config](config.md)) makes one owner turn that runs the orchestrator role use the
   harness unattended approval mode ([tool approval](harness.md#tool-approval)): no in-turn
   approval card appears and an ungranted action does not run (tool result `[NO_DECISION]`,
-  `cause: unattended`, no strike). The orchestrator finishes its independent work and names each
+  `cause: unattended`, no strike). Shell kinds (`shell:*`) are outside it under `full_shell`:
+  they run with no card ([shell guard](#shell-guard-and-restore), git open). The orchestrator finishes its independent work and names each
   essential action it did not run in its result; such an action is never reported as done.
 - It grants nothing: design gates, `merge_main = "ask"`, role scopes, policy guards, the ask-tier
   list, timeouts and the merge policy stay as they are, and `merge_main` may still ask at
@@ -1093,7 +1092,7 @@ relayed through the orchestrator (a role child refuses a free `send_message`).
   `shell:push_main_non_solo`, deploy = `shell:deploy`, reset/rebase = `shell:main_rewrite`; never
   `shell:force_push`; INFO `op=orchestrator.approval ordered=<list>`). A guarded action of such a
   kind posts its normal card and waits; the words grant nothing, every other ungranted action stays
-  `NO_DECISION`.
+  `NO_DECISION`. Under `full_shell` the `shell:*` kinds skip this: they run with no card.
 - Exempt (owner 2026-12-03): `set_sub_agent_models` cards always post and ping the owner once per
   call; a timeout applies the proposal.
 - Unchanged: direct Anvil, Claude, explicit `!browser` turns, child agents, pings and

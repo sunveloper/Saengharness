@@ -273,10 +273,9 @@ main_only_repos = []
 # Extra checkouts one task may register with add_repo (merge_main {repo} lands each; a non-solo
 # repo gets its branch pushed for a PR, never main). Below 1 or unreadable reads 3.
 extra_repos_max = 3
-# The orchestrator's own shell may commit, push work branches and merge/commit on main/master in
-# any repo; push of main/master only in a solo repo (origin on github.com/sunveloper, one
-# author). Always refused: force push of main, reset/rebase on main, branch -D main,
-# filter-branch/filter-repo, any deploy. Children are unchanged. false = today's guards.
+# true = the orchestrator's shell is not judged by file class and every approval kind runs with
+# no card; code writes stay blocked on write_file/str_replace only (docs/designs/orchestrator-git-open.md).
+# Children are unchanged. false = today's guards.
 full_shell = true
 # Remove a merged, clean worktree and its branch on its own (a child at merge_branch, notebook
 # close and handover; the integration one at turn end when its task has no item); never forced.

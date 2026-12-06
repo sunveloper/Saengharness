@@ -887,27 +887,15 @@ impl LlmRunner {
                 // ROADMAP M3 layers 3-5 (docs/orchestrator.md#shell-guard-and-restore): judged
                 // before the call runs and again after it ran.
                 Some((role, Judgement::Run)) => {
-                    let mut header = None;
                     let after =
                         match shell_guard::before_call(turn_guard, role, &call.name, &input, ctx) {
                             Ok(after) => after,
-                            // Design orchestrator-open-shell D2: a dangerous command of the
-                            // orchestrator in full_shell mode asks the owner instead of being
-                            // refused; a rejected or unattended one is the whole tool result.
-                            Err(refusal) => {
-                                let Some(key) = shell_guard::ask_key(role, &input, &refusal) else {
-                                    return Dispatch::Refused(call, input, refusal);
-                                };
-                                match self.ask_command(&key, &refusal, &input, ctx).await {
-                                    Err(text) => return Dispatch::Done(call, input, text),
-                                    Ok(approved) => {
-                                        header = approved;
-                                        shell_guard::before_call_approved(
-                                            turn_guard, role, &input, ctx,
-                                        )
-                                    }
-                                }
+                            // Design orchestrator-git-open D2: a dangerous command of the
+                            // orchestrator in full_shell mode runs at once, as Granted.
+                            Err(refusal) if shell_guard::auto_run(role, &input, &refusal) => {
+                                shell_guard::before_call_auto(turn_guard, role, &input, ctx)
                             }
+                            Err(refusal) => return Dispatch::Refused(call, input, refusal),
                         };
                     let result = self.call_tool(tool.as_ref(), &call.name, &input, ctx).await;
                     if let Some(refusal) = after.and_then(|after| {
@@ -915,10 +903,7 @@ impl LlmRunner {
                     }) {
                         return Dispatch::Refused(call, input, refusal);
                     }
-                    result.map(|out| match header {
-                        Some(header) => format!("{header}\n{out}"),
-                        None => out,
-                    })
+                    result
                 }
                 None => self.call_tool(tool.as_ref(), &call.name, &input, ctx).await,
             },
@@ -954,61 +939,6 @@ impl LlmRunner {
 }
 
 impl LlmRunner {
-    /// The owner's card for one dangerous `full_shell` command (design orchestrator-open-shell
-    /// D2): `Ok(Some(header))` = approved, run it and head the result with `header`;
-    /// `Ok(None)` = a session grant, run it plainly; `Err(text)` = not run, this text is the
-    /// whole tool result and no strike (asking is the allowed route).
-    async fn ask_command(
-        &self,
-        key: &str,
-        refusal: &Refusal,
-        input: &Value,
-        ctx: &ToolCtx,
-    ) -> Result<Option<String>, String> {
-        let do_instead = "run it another way or ask the owner";
-        let command = input
-            .get("command")
-            .or_else(|| input.get("cmd"))
-            .and_then(Value::as_str)
-            .unwrap_or_default(); // silent-ok: no command = nothing to log, the card still asks
-        let (cmd, _) = common::redact::scrub(&common::redact::global().redact(command));
-        let cmd: String = cmd.chars().take(200).collect();
-        self.log.stderr(
-            Level::Info,
-            "orchestrator: dangerous command asks the owner",
-            Some(json!({"op": "orchestrator.full_shell", "decision": "ask", "key": key, "kind": refusal.kind, "cmd": cmd})),
-        );
-        let Some(gate) = crate::approval::gate(&ctx.session_dir) else {
-            self.log.stderr(
-                Level::Error,
-                "approval: no gate for this turn",
-                Some(json!({"op": "orchestrator.full_shell", "key": key, "kind": refusal.kind, "cmd": cmd, "next": "approval_timeout cause unavailable"})),
-            );
-            return Err(crate::approval::unavailable(key, do_instead));
-        };
-        let preview = crate::approval::preview(input);
-        match gate
-            .ask(
-                key,
-                "run_terminal_command",
-                &preview,
-                &refusal.reason,
-                do_instead,
-            )
-            .await
-        {
-            crate::approval::Answer::Granted => Ok(None),
-            crate::approval::Answer::Approved {
-                session,
-                by,
-                waited_s,
-            } => Ok(Some(crate::approval::approved_header(
-                key, session, &by, waited_s, None,
-            ))),
-            crate::approval::Answer::Refused(text) => Err(text),
-        }
-    }
-
     /// Runs a call the policy guard let through; an ask-tier `tool:<name>` key first waits for
     /// the owner (design Part 2, Lifecycle 2-6). Not listed = the plain call.
     async fn call_tool(

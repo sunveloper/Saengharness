@@ -1844,11 +1844,12 @@ pub fn shell_write_hit(command: &str, ctx: &R7Ctx) -> Option<ShellHit> {
     hit_in(command, ctx, false, None)
 }
 
-/// [`shell_write_hit`] with `[orchestrator] full_shell` on (design unattended-run D1): for the
-/// orchestrator, merge/pull/cherry-pick/am/revert/commit on main run, push of main runs only
-/// when `solo`, else [`NON_SOLO_PUSH`]; the hard list (force/mirror/delete push of main, reset or
-/// rebase on main, branch -D main, filter-branch/filter-repo, deploy) is refused. A child role is
-/// judged as [`shell_write_hit`].
+/// [`shell_write_hit`] with `[orchestrator] full_shell` on (design unattended-run D1,
+/// orchestrator-git-open D1): for the orchestrator the shell is not judged by file class (no
+/// class hit at all); only the dangerous set names its `kind` (force/mirror/delete push of main,
+/// non-solo main push, reset or rebase on main, branch -D main, filter-branch/filter-repo,
+/// redirected git, deploy), which `harness::shell_guard` runs at once. A child role is judged as
+/// [`shell_write_hit`].
 pub fn shell_write_hit_full(command: &str, ctx: &R7Ctx, solo: SoloFn) -> Option<ShellHit> {
     if ctx.role != Role::Orchestrator {
         return shell_write_hit(command, ctx);
@@ -1859,7 +1860,16 @@ pub fn shell_write_hit_full(command: &str, ctx: &R7Ctx, solo: SoloFn) -> Option<
             "never deploys: the word `deploy` appears in the command (a deploy is the owner's; reword a message that only names it)",
         );
     }
-    hit_in(command, ctx, false, Some(solo))
+    // Every path reads as `generated` (`Access::Ignore`), so `denied` never hits and later
+    // segments of a chain are still scanned for a kind. The own-worktree removal guard is no
+    // class judgement and stays.
+    let unjudged = |_: &str| Class::Generated;
+    let ctx = R7Ctx {
+        role: ctx.role,
+        class_of: &unjudged,
+        git: ctx.git,
+    };
+    hit_in(command, &ctx, false, Some(solo))
 }
 
 /// A word the shell may rewrite before git sees it (D8): `$` (variables, `$(..)`), a backtick,
