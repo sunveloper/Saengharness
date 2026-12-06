@@ -1,7 +1,9 @@
 //! `agy::fast`: the agy-fast `mcpServers` entry, its rules text, and that `AcpClient` sends it.
 
 use bot::agy::acp::AcpClient;
-use bot::agy::fast::{rules, server};
+use bot::agy::fast::{
+    RULES_MD, SERVER_JS, VERSION, materialize, node_on_path, resolve, rules, server,
+};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -53,6 +55,45 @@ fn rules_prepend_mapping_line_and_none_when_missing() {
     assert!(r.contains("mcp_fast_<tool>"));
     assert!(r.ends_with("\n# rules body"));
     assert!(rules(checkout(None).path()).is_none());
+}
+
+#[test]
+fn materialize_writes_embedded_files_once() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = materialize(t.path()).unwrap();
+    assert_eq!(dir, t.path().join("agy-fast").join(VERSION));
+    let js = dir.join("dist/mcp-server.mjs");
+    assert_eq!(std::fs::read_to_string(&js).unwrap(), SERVER_JS);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("rules/AGENTS.md")).unwrap(),
+        RULES_MD
+    );
+    let before = std::fs::metadata(&js).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    materialize(t.path()).unwrap();
+    assert_eq!(std::fs::metadata(&js).unwrap().modified().unwrap(), before);
+    std::fs::write(&js, "stale").unwrap();
+    materialize(t.path()).unwrap();
+    assert_eq!(std::fs::read_to_string(&js).unwrap(), SERVER_JS);
+    assert!(rules(&dir).is_some());
+}
+
+#[test]
+fn resolve_disabled_override_default() {
+    let t = tempfile::tempdir().unwrap();
+    assert!(resolve(false, "x", t.path()).is_none());
+    let o = resolve(true, " /my/dir ", t.path()).unwrap().unwrap();
+    assert_eq!(o, Path::new("/my/dir"));
+    let d = resolve(true, "", t.path()).unwrap().unwrap();
+    assert_eq!(d, t.path().join("agy-fast").join(VERSION));
+}
+
+#[test]
+fn node_on_path_false_for_bogus_and_embedded_text_is_upstream() {
+    assert!(!node_on_path("no-such-node-zz9"));
+    assert!(!node_on_path(""));
+    assert!(SERVER_JS.starts_with("#!/usr/bin/env node"));
+    assert!(!RULES_MD.is_empty());
 }
 
 /// Drive `open_session` against a scripted agent; returns its second request (after initialize).

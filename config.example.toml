@@ -2,7 +2,8 @@ AGY_COMMAND = ""
 # agy tools the bot drops (docs/agy.md#tool-trimming): sent as ACP `session/new`
 # `_meta.antigravity.disabledTools`. [] = trim nothing.
 AGY_DISABLED_TOOLS = ["schedule", "run_workflow"]
-# agy-fast MCP server (docs/agy.md#agy-fast): checkout dir ("" = off), node exe, tool subset ([] = all 5).
+# agy-fast MCP server (docs/agy.md#agy-fast): on/off, checkout dir ("" = the embedded copy), node exe, tool subset ([] = all 5).
+AGY_FAST_ENABLED = true
 AGY_FAST_DIR = ""
 AGY_FAST_NODE = "node"
 AGY_FAST_TOOLS = []
