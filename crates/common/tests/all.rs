@@ -45,6 +45,7 @@ mod redact_scrub;
 mod repo_identity;
 mod rule_hook;
 mod rule_hook_r7;
+mod send_file;
 mod store_migrations;
 mod text;
 mod usage_cost;
