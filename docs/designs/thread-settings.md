@@ -132,6 +132,60 @@ Consequences for the card:
   base3 too, it reads the same env).
 - No item-3 option changes its meaning in the default column: picking only defaults = today.
 
+## Impact sweep (scout S1, 2026-12-07; gaps not covered by D1-D9)
+Owner order at approval: check impact thoroughly; a needed change beyond the design is written
+here first and designed later. Line numbers at base 027d6c5.
+
+Phase 1 (mode toggle + card + hold) gaps, small, fold into W1:
+- G-P1 Parked first job has no pending marker: the marker is written at `jobs.rs:1748`, the hold
+  sits at `:1519`; `recover_pending` (`jobs.rs:4164`) reads only markers, so a restart loses the
+  parked job. Fix: persist the parked prompt (marker before park, or a column in
+  `thread_settings`) and re-queue it at boot.
+- G-P2 Follow-ups while parked: `dispatch.rs:899-940` `hold()` sees a running job and makes held
+  cards; `Send now` (`router/held.rs:95-117`) would run `run_job` again. Fix: while parked, a
+  follow-up gets a "press Start first" line; held cards stay queued.
+- G-P3 No kill button while parked (posted at `jobs.rs:1697-1710`, after the hold). Fix: `!stop`
+  drops the parked job and marks the card.
+- G-P4 Hold scope: only `TurnKind::Owner` with a bound repo and not `is_card`; goal loop
+  (`jobs.rs:597`), scheduler (`scheduler.rs:24,156`), retry (`jobs.rs:3307-3393`), `FeedbackAsk`,
+  `Browser` run with the stored or default settings, never parked.
+- G-P5 Dashboard `🎼 Mode` line (`dashboard.rs:827-835`, `orchestrator::dashboard_line`) is a
+  second resolver: it shows the default a NEW thread gets; label it so.
+- G-P6 `JobControl::agent_mode` wrappers `jobs.rs:272,464` and the stub `bot/tests/jobs.rs:439`
+  change with the resolver signature.
+- G-P7 `ping` turns (`harness_turn.rs:676-681`) stay Direct and read no setting.
+
+Phase 2 (in-place workspace) gaps, large, NOT designed yet:
+- G-I1 (high) Orchestrator turn-end guard `shell_guard.rs:347-393` snapshots its own tree; in
+  place, a child's source edits land in that tree and would be undone or struck as the
+  orchestrator's code writes. Same blame issue documented at `merge.rs:197-200`.
+- G-I2 Every main-only seam is the natural in-place seam but is gated on `main_only()` only:
+  `tools/agents.rs:1031,1081,1693`, `brief.rs:847`, `shell_guard.rs:531` (child commit/stash
+  refusal), `notebook.rs:319` (`merge_base`), `efficiency.rs:473`.
+- G-I3 `review_brief` (`notebook.rs:312-325`) needs `Meta.cwd`; in place there is none, so the
+  reviewer gets no cwd line and no diff base; `drift_brief` (`notebook.rs:243`) and
+  `drift_verdict` (`merge.rs:1142`) diff against a branch base.
+- G-I4 Editor lock source: `background::running_agents` (`tools/background.rs:432-444`) is
+  process-local; foreground children may not register. Needs its own registry.
+- G-I5 `[guard: workspace]` needs a `GUARD_*` const and `GUARDS` entry (`common/src/policy.rs:25,50`)
+  and rule-guard pairing tests (`harness/src/roles.rs:814-832`). Role cards `assets/roles/
+  {coder,writer,orchestrator}.md:10` state `[guard: worktree]` unconditionally; static rule
+  files (`backend_rules.md:30-36,77`, `sub_agent_rules.md:36-38`, role-orchestrator SKILL
+  `:13,36,43-48,55`, self-repair SKILL `:40-41`, `multi_item.rs:20-74,486`) need a per-turn
+  variant, since the files are static and pairing tests want unconditional rules.
+- G-I6 Children on a protected branch: `worktree.rs:25,199-205` refuses `main` only for an explicit
+  cwd; in place on `main` the bare path skips it. Decide: allowed (owner: "the checked-out
+  branch") but this repo's `check-branch` hook then refuses the commit.
+- G-I7 Two in-place threads on one checkout: nothing serializes them (`gate::repo_key`,
+  `jobs.rs:1370`, covers gates only). Options: refuse a second in-place thread per repo, or
+  a per-checkout editor lock.
+- G-I8 `ensure_integration` (`phase.rs:168`) must skip in place too; the handover notice
+  (`phase.rs:~710`) needs an in-place text naming the checked-out branch and "uncommitted".
+- G-I9 `agent` tool and `merge_branch`/`merge_main` descriptions (`agents.rs:1590`,
+  `merge.rs:1974`) and `bare_refusal` (`worktree.rs:122-130`) hard-code worktree wording;
+  hiding `merge_*` in place (`roles.rs:605,656`) is an alternative to refusing them.
+- Unverified: whether the orchestrator's own commit on `main` passes `rule_hook` R7.
+
 ## Candidates for item 3 (undecided, owner 2026-12-07)
 Each would be one more select on the same card, stored in `thread_settings`, read by its
 existing key's reader with the thread value first.
@@ -143,6 +197,11 @@ existing key's reader with the thread value first.
   first turn too.
 
 ## Implementation plan
+Phasing (2026-12-07, after the impact sweep, per the owner's approval note): phase 1 = mode
+toggle, card, hold (D1-D5 minus workspace, D9, gaps G-P1..G-P7). The Workspace select and
+D6-D8 (in-place) wait for a phase-2 design that closes G-I1..G-I9; until then the card has no
+Workspace select and every thread works as `worktree`.
+
 1. W1 bot (store, resolver, card, hold, `!settings`, env, phase skip): D1-D6, D9.
    Files: `crates/bot/src/{lib.rs,thread_settings.rs,jobs.rs,router.rs,backends.rs,harness.rs,
    orchestrator.rs,orchestrator/phase.rs,dispatch/commands.rs}`, `config.example.toml`.
