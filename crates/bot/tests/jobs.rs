@@ -330,6 +330,11 @@ struct FakeBackend {
     violations: Mutex<VecDeque<bot::orchestrator::TurnViolations>>,
     /// `RunBackend::agent_mode` (O.M7b); default direct.
     mode: Mutex<bot::orchestrator::Mode>,
+    /// `[thread_settings] enabled` (`RunBackend::thread_settings_enabled`); default off.
+    settings_on: AtomicBool,
+    /// Set: `agent_mode` reads the thread's stored pick here like `Backends::agent_mode`
+    /// (`thread_settings::resolve` with the orchestrator switch on).
+    settings_db: Mutex<Option<Arc<SessionStore>>>,
     /// `RunBackend::ask_child`: the answer per child name (`Err` = the run failed) ...
     child_replies: Mutex<std::collections::HashMap<String, Result<String, String>>>,
     /// ... and the (role, prompt) of every child asked, in order.
@@ -436,8 +441,19 @@ impl RunBackend for FakeBackend {
     fn multi_item_plan(&self) -> bool {
         !self.multi_item_off.load(Ordering::SeqCst)
     }
-    fn agent_mode(&self, _backend: &str, _channel_id: u64) -> bot::orchestrator::Mode {
-        *self.mode.lock().unwrap()
+    fn agent_mode(&self, backend: &str, channel_id: u64) -> bot::orchestrator::Mode {
+        match &*self.settings_db.lock().unwrap() {
+            Some(db) => {
+                let stored = db
+                    .with_db(|c| bot::thread_settings::load(c, channel_id))
+                    .and_then(|s| s.mode);
+                bot::thread_settings::resolve(stored, true, backend, false, true)
+            }
+            None => *self.mode.lock().unwrap(),
+        }
+    }
+    fn thread_settings_enabled(&self) -> bool {
+        self.settings_on.load(Ordering::SeqCst)
     }
     fn ask_child(
         &self,
@@ -501,7 +517,11 @@ fn rig(replies: &[&str]) -> Rig {
 
 /// [`rig`] whose `Out` knows the owner id (so `notify` and `Out::ping` mention it).
 fn rig_owned(replies: &[&str], owner: Option<u64>) -> Rig {
-    let tmp = crate::scratch::Scratch::new();
+    rig_in(crate::scratch::Scratch::new(), replies, owner)
+}
+
+/// [`rig_owned`] on an existing data dir (`tmp`): a restart over the same bot.db.
+fn rig_in(tmp: crate::scratch::Scratch, replies: &[&str], owner: Option<u64>) -> Rig {
     let fake = Fake::new();
     let rec = Arc::new(Recorder {
         fake: fake.clone(),
@@ -5365,4 +5385,206 @@ async fn held_flush_while_a_gate_is_open_adds_the_note_and_keeps_the_gate() {
     .await
     .unwrap();
     assert!(gates.get_open(&key, CID).is_some(), "gate stays open");
+}
+
+// ---- thread settings card (docs/designs/thread-settings.md D4, G-P1..G-P4) ----
+
+/// An Anvil thread bound to a repo with `[thread_settings] enabled`; the fake's `agent_mode`
+/// reads the stored pick through `thread_settings::resolve`.
+fn settings_rig(r: &Rig) -> PathBuf {
+    r.backend.settings_on.store(true, Ordering::SeqCst);
+    *r.backend.settings_db.lock().unwrap() = Some(r.jobs.shared().sessions.clone());
+    assert!(r.jobs.shared().sessions.set_backend(CID, "anvil"));
+    let repo = r.tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    repo
+}
+
+fn anvil_in(prompt: &str, repo: &Path) -> Job {
+    Job {
+        backend: Some("anvil"),
+        ..in_repo(prompt, repo)
+    }
+}
+
+/// The settings cards sent (embed title).
+fn settings_cards(r: &Rig) -> Vec<Message> {
+    sent_with(r, "Thread settings")
+}
+
+fn start_click() -> Click {
+    Click {
+        custom_id: bot::thread_settings::custom_id(bot::thread_settings::Control::Start, CID),
+        user: None,
+        channel: Some(Id::new(CID)),
+        parent: None,
+        interaction: fake::interaction(Some(MessageRef {
+            channel: Id::new(CID),
+            message: Id::new(1001),
+        })),
+        components: Vec::new(),
+        v2: false,
+        values: Vec::new(),
+    }
+}
+
+fn settings_router(r: &Rig) -> bot::router::Router {
+    let (turns, _rx) = tokio::sync::mpsc::unbounded_channel();
+    bot::router::Router::new(
+        r.jobs.parts().queue.clone(),
+        r.jobs.parts().cards.clone(),
+        None,
+        None,
+        turns,
+    )
+    .with_jobs(Some(r.jobs.clone() as Arc<dyn JobControl>))
+}
+
+/// Hold, then Start through the real router click: the parked turn runs exactly once, a second
+/// press re-queues nothing, and the Direct pick reaches the turn's resolver.
+#[tokio::test]
+async fn thread_settings_hold_then_start_requeues_the_job_exactly_once() {
+    let _en = bot::i18n::scoped(bot::i18n::Lang::En);
+    let r = rig(&["done"]);
+    let repo = settings_rig(&r);
+    r.jobs.start(anvil_in("build it", &repo), 0);
+    settle(&r.jobs).await;
+    assert!(r.prompts().is_empty(), "parked: {:?}", r.prompts());
+    assert_eq!(settings_cards(&r).len(), 1);
+    let router = settings_router(&r);
+    let pick = Click {
+        custom_id: bot::thread_settings::custom_id(bot::thread_settings::Control::Mode, CID),
+        values: vec!["direct".into()],
+        ..start_click()
+    };
+    router.click(pick).await;
+    assert_eq!(
+        r.backend.agent_mode("anvil", CID),
+        bot::orchestrator::Mode::Direct
+    );
+    assert!(r.prompts().is_empty(), "a pick never starts the turn");
+    router.click(start_click()).await;
+    settle(&r.jobs).await;
+    router.click(start_click()).await;
+    settle(&r.jobs).await;
+    let prompts = r.prompts();
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert!(prompts[0].contains("build it"), "{}", prompts[0]);
+    // The card was redrawn from the resolver after each write: Direct, then Start disabled.
+    let edits = r.fake.lock().edits.clone();
+    let last = edits.last().expect("card edited").1.clone();
+    // The click builds the card on a blocking thread (the shipped UI language there), so only
+    // language-free parts are asserted.
+    let text = last.embeds.unwrap()[0].description.clone().unwrap();
+    assert!(text.contains("**Direct**"), "{text}");
+    let shown = serde_json::to_value(last.components.unwrap()).unwrap();
+    assert_eq!(shown[1]["components"][0]["disabled"], true, "{shown}");
+    assert_eq!(
+        shown[0]["components"][0]["options"][1]["default"], true,
+        "{shown}"
+    );
+    // Started: a later owner turn runs at once.
+    r.jobs.start(anvil_in("next", &repo), 0);
+    settle(&r.jobs).await;
+    assert_eq!(r.prompts().len(), 2);
+    assert_eq!(settings_cards(&r).len(), 1, "one card only");
+}
+
+/// G-P2: a follow-up while the first turn waits gets one line and never runs a second turn.
+#[tokio::test]
+async fn thread_settings_follow_up_while_parked_does_not_start_a_second_run() {
+    let _en = bot::i18n::scoped(bot::i18n::Lang::En);
+    let r = rig(&["done"]);
+    let repo = settings_rig(&r);
+    r.jobs.start(anvil_in("first", &repo), 0);
+    settle(&r.jobs).await;
+    r.jobs.start(
+        Job {
+            backend: Some("anvil"),
+            ..job("second", Some(901))
+        },
+        0,
+    );
+    settle(&r.jobs).await;
+    assert!(r.prompts().is_empty(), "{:?}", r.prompts());
+    assert_eq!(settings_cards(&r).len(), 1, "no second card");
+    assert!(
+        r.sent()
+            .iter()
+            .any(|s| s == bot::thread_settings::press_start_text()),
+        "{:?}",
+        r.sent()
+    );
+    let stored = r
+        .jobs
+        .shared()
+        .sessions
+        .with_db(|c| bot::thread_settings::load(c, CID))
+        .unwrap();
+    assert_eq!(
+        stored.parked.unwrap().prompt,
+        "first",
+        "the first turn stays parked"
+    );
+}
+
+/// G-P1: a restart (new `Jobs` over the same bot.db) keeps the parked turn; Start runs it.
+#[tokio::test]
+async fn thread_settings_restart_requeues_a_parked_job() {
+    let r = rig(&[]);
+    let repo = settings_rig(&r);
+    r.jobs.start(anvil_in("survive", &repo), 0);
+    settle(&r.jobs).await;
+    let Rig { tmp, jobs, .. } = r;
+    drop(jobs);
+    let r = rig_in(tmp, &["done"], None);
+    settings_rig(&r);
+    let card = r
+        .jobs
+        .thread_settings(CID, Some(bot::thread_settings::Press::Start));
+    assert!(card.is_some());
+    settle(&r.jobs).await;
+    let prompts = r.prompts();
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert!(prompts[0].contains("survive"), "{}", prompts[0]);
+}
+
+/// G-P4: goal loop, bot, feedback, browser and resume turns never park; G-P3: `!kill` drops a
+/// parked turn so Start re-queues nothing.
+#[tokio::test]
+async fn thread_settings_non_owner_kinds_never_park_and_kill_drops_the_parked_turn() {
+    use bot::dispatch::TurnKind;
+    let _en = bot::i18n::scoped(bot::i18n::Lang::En);
+    let r = rig(&[]);
+    let repo = settings_rig(&r);
+    for kind in [
+        TurnKind::Bot,
+        TurnKind::GoalLoop,
+        TurnKind::FeedbackAsk,
+        TurnKind::Browser,
+        TurnKind::PolicyResume,
+    ] {
+        r.jobs.start(
+            Job {
+                kind,
+                ..anvil_in("auto", &repo)
+            },
+            0,
+        );
+        settle(&r.jobs).await;
+    }
+    assert_eq!(r.prompts().len(), 5, "{:?}", r.prompts());
+    assert!(settings_cards(&r).is_empty());
+
+    let r = rig(&[]);
+    let repo = settings_rig(&r);
+    r.jobs.start(anvil_in("owner", &repo), 0);
+    settle(&r.jobs).await;
+    assert_eq!(settings_cards(&r).len(), 1);
+    let cancelled = r.jobs.cancel_pending(CID);
+    assert_eq!(cancelled, [bot::thread_settings::dropped_label()]);
+    r.jobs
+        .thread_settings(CID, Some(bot::thread_settings::Press::Start));
+    settle(&r.jobs).await;
+    assert!(r.prompts().is_empty(), "{:?}", r.prompts());
 }

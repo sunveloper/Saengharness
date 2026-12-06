@@ -275,6 +275,18 @@ pub trait RunBackend: Send + Sync {
         crate::orchestrator::Mode::Direct
     }
 
+    /// Why the settings card's Mode select is locked ([`Backends::mode_lock`]); default none.
+    fn mode_lock(&self, backend: &str, channel_id: u64) -> Option<crate::thread_settings::Lock> {
+        // silent-ok: unused default-method parameters, not an error
+        let _ = (backend, channel_id);
+        None
+    }
+
+    /// `[thread_settings] enabled` ([`Backends::thread_settings_enabled`]); default off.
+    fn thread_settings_enabled(&self) -> bool {
+        false
+    }
+
     /// Resumes one sub-agent of an orchestrator thread read-only with `prompt` (the feedback ask)
     /// and returns its reply (`Err` = the run failed). Default: unsupported.
     fn ask_child(
@@ -463,6 +475,12 @@ impl RunBackend for Backends {
     }
     fn agent_mode(&self, backend: &str, channel_id: u64) -> crate::orchestrator::Mode {
         Backends::agent_mode(self, backend, channel_id)
+    }
+    fn mode_lock(&self, backend: &str, channel_id: u64) -> Option<crate::thread_settings::Lock> {
+        Backends::mode_lock(self, backend, channel_id)
+    }
+    fn thread_settings_enabled(&self) -> bool {
+        Backends::thread_settings_enabled(self)
     }
     fn ask_child(
         &self,
@@ -1296,6 +1314,101 @@ impl Jobs {
         }
     }
 
+    /// The thread settings card as the resolver reads it now (design thread-settings D3).
+    fn settings_card(
+        &self,
+        cid: u64,
+        backend: &str,
+        started: bool,
+        note: Option<crate::thread_settings::Note>,
+    ) -> Message {
+        crate::thread_settings::card(
+            cid,
+            self.p.backend.agent_mode(backend, cid),
+            self.p.backend.mode_lock(backend, cid),
+            started,
+            note,
+        )
+    }
+
+    /// D4: a new Anvil thread's first owner turn posts the settings card and parks until Start
+    /// (the row's `prompt` keeps it across a restart, G-P1). `true` = the job ends here: parked,
+    /// or a follow-up while the first turn waits (one "press Start" line, no turn, G-P2). Only
+    /// owner turns, `[thread_settings] enabled`, Anvil, a bound repo, not a card thread; a thread
+    /// with no row waits only on its binding turn (`job.repo`), so older threads never park.
+    async fn settings_hold(&self, job: &Job, id: &str) -> bool {
+        let (ch, cid) = (job.channel, job.channel.get());
+        if !crate::thread_settings::parks(job.kind) || !self.p.backend.thread_settings_enabled() {
+            return false;
+        }
+        let backend = job.backend.unwrap_or_else(|| self.resolve_backend(cid));
+        let sessions = self.p.shared.sessions.clone();
+        if crate::harness::backend_profile(backend).is_none()
+            || sessions.is_card(cid)
+            || sessions
+                .load_pending_repo(cid)
+                .is_none_or(|r| r.trim().is_empty())
+        {
+            return false;
+        }
+        match sessions.with_db(|c| crate::thread_settings::load(c, cid)) {
+            Some(s) if s.started => return false,
+            Some(s) if s.parked.is_some() => {
+                tracing::info!(op = "thread_settings.hold", job = %id, channel = cid, outcome = "refused", reason = "first turn waits for Start", "thread settings: follow-up not run");
+                self.say(ch, crate::thread_settings::press_start_text())
+                    .await;
+                return true;
+            }
+            Some(_) => {}
+            None if job.repo.is_none() => return false,
+            None => {}
+        }
+        let card = self.settings_card(cid, backend, false, None);
+        let posted = match self.p.queue.out().send(ch, &card).await {
+            Ok(message) => message,
+            Err(error) => {
+                tracing::error!(op = "thread_settings.hold", job = %id, channel = cid, %error, next = "turn runs with the defaults", "thread settings: card not sent");
+                return false;
+            }
+        };
+        let parked = crate::thread_settings::Parked::of(job, Some(posted.get()));
+        if sessions
+            .with_db(|c| crate::thread_settings::hold(c, cid, &parked))
+            .is_err()
+        {
+            // silent-ok: `hold` logged the ERROR with the channel and cause; D9: the card says
+            // not saved and the turn runs with the defaults.
+            let shown = self.settings_card(
+                cid,
+                backend,
+                true,
+                Some(crate::thread_settings::Note::NotSaved),
+            );
+            self.p.queue.queue_edit(
+                MessageRef {
+                    channel: ch,
+                    message: posted,
+                },
+                Edit {
+                    embeds: Some(shown.embeds),
+                    components: Some(shown.components),
+                    delete_button: DeleteButton::Never,
+                    ..Edit::default()
+                },
+            );
+            return false;
+        }
+        tracing::info!(
+            op = "thread_settings.hold",
+            job = %id,
+            channel = cid,
+            backend,
+            card = posted.get(),
+            "thread settings: first turn parked until Start"
+        );
+        true
+    }
+
     async fn say(&self, channel: Id<ChannelMarker>, text: &str) {
         let message = Message {
             content: text.to_owned(),
@@ -1517,6 +1630,12 @@ impl Jobs {
             sessions.save_pending_repo(cid, &repo.to_string_lossy());
             // Owner-emails card (design owner-emails D2): once per new author set.
             crate::owner_emails::ask(&sessions, out, ch, &repo.to_string_lossy(), false).await;
+        }
+        // Thread settings card (design thread-settings D4): a new Anvil thread's first owner
+        // turn waits for Start; a follow-up while it waits gets one line, no turn (G-P2).
+        if self.settings_hold(&job, &id).await {
+            self.react(asked, PENDING_REACTION, false).await;
+            return;
         }
         let session = match sessions.prepare(cid) {
             Ok(dir) => Some(dir),
@@ -4394,16 +4513,117 @@ impl JobControl for Jobs {
             .unwrap_or_default()
     }
 
-    /// The thread's post-turn checks.
+    /// The thread's post-turn checks, and a first turn parked for the settings card (G-P3).
     fn cancel_pending(&self, channel: u64) -> Vec<String> {
-        let (Some(post), Some(ch)) = (self.p.backend.post_check(), Id::new_checked(channel)) else {
+        let Some(ch) = Id::new_checked(channel) else {
             return Vec::new();
         };
-        let cancelled = post.checks.cancel_channel(ch);
+        let mut cancelled = Vec::new();
+        // silent-ok: `take_parked` logged a store failure with the channel and cause
+        if let Ok(Some(parked)) = self
+            .p
+            .shared
+            .sessions
+            .with_db(|c| crate::thread_settings::take_parked(c, channel))
+        {
+            if let Some(card) = parked.card_ref(ch) {
+                let backend = self.resolve_backend(channel);
+                let shown = self.settings_card(
+                    channel,
+                    backend,
+                    false,
+                    Some(crate::thread_settings::Note::Dropped),
+                );
+                self.p.queue.queue_edit(
+                    card,
+                    Edit {
+                        embeds: Some(shown.embeds),
+                        components: Some(shown.components),
+                        delete_button: DeleteButton::Never,
+                        ..Edit::default()
+                    },
+                );
+            }
+            cancelled.push(crate::thread_settings::dropped_label());
+        }
+        if let Some(post) = self.p.backend.post_check() {
+            cancelled.extend(
+                post.checks
+                    .cancel_channel(ch)
+                    .iter()
+                    .map(|job| crate::kill_job::check_label(job)),
+            );
+        }
         cancelled
-            .iter()
-            .map(|job| crate::kill_job::check_label(job))
-            .collect()
+    }
+
+    fn thread_settings(
+        &self,
+        channel: u64,
+        press: Option<crate::thread_settings::Press>,
+    ) -> Option<Message> {
+        use crate::thread_settings::{self as ts, Note, Press};
+        let ch = Id::new_checked(channel)?;
+        let sessions = &self.p.shared.sessions;
+        let backend = self.resolve_backend(channel);
+        if crate::harness::backend_profile(backend).is_none()
+            || sessions
+                .load_pending_repo(channel)
+                .is_none_or(|r| r.trim().is_empty())
+        {
+            tracing::info!(
+                op = "thread_settings.card",
+                channel,
+                backend,
+                outcome = "refused",
+                reason = "not an Anvil thread with a repo",
+                "thread settings: no card"
+            );
+            return None;
+        }
+        let mut note = None;
+        match press {
+            None => {}
+            Some(Press::Pick(choice)) => {
+                if sessions.with_db(|c| ts::save(c, channel, choice)).is_err() {
+                    // silent-ok: `save` logged the ERROR with the channel and cause
+                    note = Some(Note::NotSaved);
+                }
+            }
+            Some(Press::Start) => match sessions.with_db(|c| ts::start(c, channel)) {
+                Ok(parked) => {
+                    let mode = self.p.backend.agent_mode(backend, channel);
+                    tracing::info!(
+                        op = "thread_settings.start",
+                        channel,
+                        mode = mode.label(),
+                        requeued = parked.is_some(),
+                        "thread settings: started"
+                    );
+                    if let Some(parked) = parked {
+                        match self.me.upgrade() {
+                            Some(me) => {
+                                me.start(parked.into_job(ch), 0);
+                            }
+                            None => tracing::error!(
+                                op = "thread_settings.start",
+                                channel,
+                                reason = "job side gone",
+                                next = "turn lost",
+                                "thread settings: parked turn not started"
+                            ),
+                        }
+                    }
+                }
+                // silent-ok: `start` logged the ERROR with the channel and cause
+                Err(_) => note = Some(Note::NotSaved),
+            },
+        }
+        // The card reads the store (the resolver) after the write.
+        let started = sessions
+            .with_db(|c| ts::load(c, channel))
+            .is_none_or(|s| s.started);
+        Some(self.settings_card(channel, backend, started, note))
     }
 
     fn wakeups(&self) -> Option<Arc<crate::lounge::Lounge>> {

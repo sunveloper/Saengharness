@@ -125,6 +125,7 @@ pub mod storage_cleanup;
 pub mod tag_block;
 pub mod terminal;
 pub mod thread_naming;
+pub mod thread_settings;
 pub mod tool_ui;
 pub mod tray;
 pub mod tree_watch;
@@ -384,5 +385,7 @@ pub const MIGRATIONS: common::store::Migrations = common::store::Migrations {
         crate::codex::profile::SCHEMA,
         // Owner 2026-12-05: per-repo owner author emails, one author for the solo check.
         crate::owner_emails::SCHEMA,
+        // Owner 2026-12-07: the per-thread settings card (mode, parked first turn).
+        crate::thread_settings::SCHEMA,
     ],
 };

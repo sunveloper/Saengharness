@@ -81,7 +81,7 @@ Each page is written for the agent or developer who has to change that feature n
 - **Agent harness** — [harness](docs/harness.md), [efficiency](docs/efficiency.md), [skills](docs/skills.md) ([skill-hint](docs/skill-hint.md)), [ctx](docs/ctx.md),
   [codegraph](docs/codegraph.md), [browser](docs/browser.md), [craft](docs/craft.md), [roblox](docs/roblox.md), [computer](docs/computer.md), [rust-anything](docs/rust-anything.md),
   [self-repair](docs/self-repair.md), [goal](docs/goal.md),
-  [orchestrator](docs/orchestrator.md) ([extra checkouts](docs/orchestrator.md#extra-checkouts), [EGM personas](docs/orchestrator.md#egm-personas), roles, role skills, rule-guard pairing, guards, merge and handover, [design record](docs/orchestrator.md#design-record), [unattended approvals](docs/designs/task-unattended-approvals.md)),
+  [orchestrator](docs/orchestrator.md) ([extra checkouts](docs/orchestrator.md#extra-checkouts), [EGM personas](docs/orchestrator.md#egm-personas), roles, role skills, rule-guard pairing, guards, merge and handover, [design record](docs/orchestrator.md#design-record), [unattended approvals](docs/designs/task-unattended-approvals.md), [per-thread mode card + `!settings`](docs/designs/thread-settings.md)),
   [prompt-eval](docs/prompt-eval.md).
 - **Backends** — [claude](docs/claude.md), [claude-accounts](docs/claude-accounts.md),
   [agy](docs/agy.md), [grok-cli](docs/grok-cli.md), [codex-cli](docs/codex-cli.md), [cli-update](docs/cli-update.md), [cc-api](docs/cc-api.md), [claude-api](docs/claude-api.md), [agy-api](docs/agy-api.md), [opencode-go](docs/opencode-go.md), [opencode-api](docs/opencode-api.md), [grok](docs/grok.md), [chatgpt](docs/chatgpt.md), [api-proxy](docs/api-proxy.md), [llm](docs/llm.md).

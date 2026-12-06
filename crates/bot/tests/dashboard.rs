@@ -827,7 +827,10 @@ async fn the_backend_message_shows_the_resolved_mode_line_on_anvil_only() {
         )),
         "{shown}"
     );
-    assert!(shown.ends_with("\n🎼 Mode: **Orchestrator**"), "{shown}");
+    assert!(
+        shown.ends_with("\n🎼 New thread mode: **Orchestrator**"),
+        "{shown}"
+    );
     *rig.backend.lock().expect("backend") = "claude".to_owned();
     rig.dashboard.update().await;
     settle(&rig.queue).await;
