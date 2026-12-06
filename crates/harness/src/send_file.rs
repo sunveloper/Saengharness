@@ -7,16 +7,17 @@
 
 use std::sync::LazyLock;
 
+use common::send_file::{extract, specs};
 use regex::Regex;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::events::Event;
 use crate::log::Level;
 use crate::tools::files::{BLOCKED, DOES_NOT_EXIST, is_read_allowed};
 use crate::tools::{ToolCtx, ignore, log, paths};
 
-/// Discord's attachment cap without boosts.
-pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+/// Hard cap at marker time; the bot decides the real cap at upload (design F4).
+pub const MAX_FILE_BYTES: u64 = common::send_file::HARD_MAX_BYTES;
 
 /// Extensions a gitignored file may still be sent with (owner 2026-11-06, gate B): screenshots,
 /// reports and build output agents write under ignored dirs. Any other ignored type stays
@@ -30,64 +31,6 @@ fn sendable_when_ignored(path: &std::path::Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| IGNORED_SENDABLE.contains(&e.to_ascii_lowercase().as_str()))
-}
-
-/// Tag name in any case (`<SEND_FILE>`): models vary the case (jobs 3a4746e4, 069c4e79).
-static BLOCK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?is)<send_file>(.*?)</send_file>").unwrap());
-/// Attribute form (thread TH10, deepseek-v4.1-flash 2026-11-13):
-/// `<send_file path=".." caption=".."></send_file>`, `<send_file path='..' />` or an unclosed
-/// `<send_file path="..">`; group 1 = the attribute list.
-static ATTR_BLOCK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?is)<send_file(\s+[^>]*?)\s*/?>(?:\s*</send_file>)?"#).unwrap()
-});
-static ATTR: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(\w+)\s*=\s*(?:"([^"]*)"|'([^']*)')"#).unwrap());
-
-/// One `send_file` marker: the whole block, the body shown in notes, the parsed spec (`None`
-/// = a JSON body that does not parse).
-struct Spec {
-    block: String,
-    raw: String,
-    spec: Option<Value>,
-}
-
-impl Spec {
-    fn path(&self) -> Option<&str> {
-        self.spec.as_ref()?.get("path")?.as_str()
-    }
-}
-
-/// Every `send_file` spec in `text`, both forms, in document order.
-fn specs(text: &str) -> Vec<Spec> {
-    let mut out: Vec<(usize, Spec)> = BLOCK
-        .captures_iter(text)
-        .map(|c| {
-            let raw = c[1].trim().to_string();
-            // silent-ok: bad JSON becomes the `File not sent` note in `deliver`
-            let spec = serde_json::from_str::<Value>(&raw).ok();
-            let block = c[0].to_string();
-            (c.get(0).unwrap().start(), Spec { block, raw, spec })
-        })
-        .collect();
-    for c in ATTR_BLOCK.captures_iter(text) {
-        let mut obj = serde_json::Map::new();
-        for a in ATTR.captures_iter(&c[1]) {
-            let value = a.get(2).or(a.get(3)).map_or("", |m| m.as_str());
-            obj.insert(a[1].to_ascii_lowercase(), Value::String(value.to_string()));
-        }
-        let block = c[0].to_string();
-        out.push((
-            c.get(0).unwrap().start(),
-            Spec {
-                raw: block.clone(),
-                block,
-                spec: Some(Value::Object(obj)),
-            },
-        ));
-    }
-    out.sort_by_key(|(at, _)| *at);
-    out.into_iter().map(|(_, s)| s).collect()
 }
 
 /// The checked absolute path and size, or why the file is refused.
@@ -205,13 +148,7 @@ pub fn deliver_as(
         match check(ctx, path) {
             Ok((full, bytes)) => events.push(Event::SendFile {
                 path: full.to_string_lossy().into_owned(),
-                caption: spec
-                    .spec
-                    .as_ref()
-                    .and_then(|s| s.get("caption")?.as_str())
-                    .unwrap_or_default() // silent-ok: caption is optional
-                    .trim()
-                    .to_string(),
+                caption: spec.caption(),
                 bytes,
             }),
             Err(why) => notes.push(format!("File not sent: {path}: {why}")),
@@ -220,8 +157,7 @@ pub fn deliver_as(
     if events.is_empty() && notes.is_empty() {
         return (text.to_string(), events);
     }
-    let shown = BLOCK.replace_all(text, "");
-    let mut shown = ATTR_BLOCK.replace_all(&shown, "").trim().to_string();
+    let (mut shown, _) = extract(text);
     for note in notes {
         shown.push_str(&format!("\n\n({note})"));
     }

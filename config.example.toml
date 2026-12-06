@@ -346,6 +346,14 @@ max_total = 10
 idle_ttl_min = 240
 log_max_mb = 20
 
+# `<send_file>` uploads from every backend (docs/out.md#file-uploads). max_mb 0 = the server's boost
+# tier decides the cap (10/50/100 MB); a file over the cap gets a LAN download link that lives
+# link_ttl_min minutes. from_links true also sends `[x](file:///path)` links of an answer.
+[send_file]
+max_mb = 0
+link_ttl_min = 1440
+from_links = false
+
 [llamacpp]
 base_url = ""
 

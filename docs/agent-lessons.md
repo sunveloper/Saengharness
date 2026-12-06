@@ -1023,3 +1023,17 @@ this page is only for what bites every task. Append; correct a fact only with "(
 - Root cause (confirmed): `last_embedded` (`xtask/src/install.rs`) only scanned `target/release/build/common-<hash>/out`; cargo 1.100 writes `target/release/build/common/<hash>/out`, so it always returned `None`.
 - Fix: scan both layouts, newest `embedded_config.rs` wins; test `prepare_root` covers the new layout.
 - Lesson: a toolchain bump can move `target/` internals; path scans of cargo's build dir must accept every layout and be tested against the pinned toolchain's real one.
+
+## agy `-p /usage` from Git Bash billed as a prompt (2026-12-06)
+
+- Symptom: the spike `agy -p /usage --output-format json` run from Git Bash returned a model answer with `num_turns` 1 and 17,960 tokens billed, not the usage table.
+- Root cause (confirmed): MSYS path conversion rewrote the `/usage` argument to `C:/Program Files/Git/usage`, so agy got a plain prompt.
+- Fix: run it as `MSYS_NO_PATHCONV=1 agy -p /usage ...`, which returned `num_turns` 0 and 0 tokens. The bot passes `/usage` as a separate argv element with no shell, so it is not affected. `agy::usage` stops probing when `num_turns > 0`.
+- Lesson: in Git Bash, any CLI argument that starts with `/` needs `MSYS_NO_PATHCONV=1`, or it turns into a Windows path.
+
+## Non-harness backends cannot send files (2026-12-06)
+
+- Symptom: an agy answer linked `[app-release.apk](file:///F:/...)` and a scratch PNG. Nothing was uploaded to Discord, and the `file:///` links show as dead text.
+- Root cause (confirmed): only the harness parses `<send_file>`. agy, claude, codex and grok answers pass through `Backends::strip_followups` only, and their prompts never mention the marker. Also, the APK is 43 MB, while the cap is 8 MB and an unboosted Discord server takes about 10 MB.
+- Fix (done 2026-12-06): `common::send_file` parser + `Backends::extract_files` (`backends.rs`, called from `strip_followups_in`, `agy_turn.rs`, `claude_env.rs`), prompt line in `jobs.rs`, tier cap, 413 handling and the LAN link route in `crates/bot/src/send_file.rs` / `jobs.rs` `post_sent_files`; see `docs/out.md#file-uploads`.
+- Lesson: a feature added to the harness prompt or parser reaches no CLI backend. Check every backend path, `strip_followups` included.

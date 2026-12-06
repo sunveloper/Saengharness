@@ -96,7 +96,7 @@ fn no_knowledge_files_means_no_block_and_git_tags_still_render() {
              (a report you wrote, a generated image, a log, a patch), put \
              `<send_file>{\"path\":\"...\",\"caption\":\"...\"}</send_file>` in your final \
              answer, one block per file (path relative to the project root or absolute; \
-             caption optional). Up to 10 files, 8 MB each; they are posted right after your \
+             caption optional). Up to 10 files; files over the server's upload limit get a LAN download link; they are posted right after your \
              answer. Do not paste the file's content as well.\n"
         ),
         "{text}"

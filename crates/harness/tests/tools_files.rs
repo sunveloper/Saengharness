@@ -907,7 +907,7 @@ mod send_file_marker {
             "File not sent: build/key.pem: [BLOCKED]",
             "File not sent: nope.txt: [FILE_DOES_NOT_EXIST]",
             "File not sent: build: Not a file",
-            "at most 8388608 bytes",
+            "at most 104857600 bytes",
             "File not sent: not json: expected {\"path\": \"...\", \"caption\": \"...\"}",
         ] {
             assert!(shown.contains(note), "{note} missing from {shown}");
