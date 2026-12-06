@@ -1118,3 +1118,7 @@ Design [cli-tool-trimming](designs/cli-tool-trimming.md) round 2. Raw: `spikes/g
   - Mount: agy thread TH.., job driven through `POST /api/tasks` (interval 60, deleted after one fire): `op=agy_fast.mount tools=all`; the model called `mcp_fast_batch_search` once (TODO + FIXME over the repo); `agy: card feed done events=8 thoughts=3 tools=1 failed=false`; turn 36 s, `outcome=ok`.
   - Not checked: the Discord card rendering itself (the log shows the tool event fed to the card, not the posted embed); `<data>/agy-fast/` is under the data dir, not `%LOCALAPPDATA%\Saengharness`.
   - Gotcha: `DELETE /api/tasks/{id}` without `content-type: application/json` returns 415 and leaves the task live; an interval-60 task then fires every minute.
+
+## Backend CLI auto-update live check (2026-12-06)
+- OPEN. At 13:48 the bot still ran the 12:44 build (pid 28604; last `install-*.log` 12:44), which predates `cli_update` (main `be15d20`). The log has no `op=cli_update` line.
+- Next: build, install and restart. About 11 min after boot, expect one `op=cli_update.done|skip` line for each of agy, claude, codex and grok. Record the result here.

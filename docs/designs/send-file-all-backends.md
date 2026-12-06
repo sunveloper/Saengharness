@@ -109,3 +109,11 @@ Owner request 2026-12-06 (thread TH.. agy, Gemini): the agy answer named `app-re
 - `cargo test -p bot --test all send_file`
 - Manual (owner): in an agy thread, ask for a screenshot to be sent. The PNG is posted under the
   answer. Then ask for the APK: the thread shows the over-cap line (and the LAN link with B).
+
+## As built: follow-up (2026-12-06)
+- The prompt line (`common::send_file::PROMPT_LINE`, `\n\n` + line) is appended to every turn
+  prompt. 29 `jobs::` tests still asserted the bare prompt; they now build the expected value with
+  a helper from `PROMPT_LINE`. Lesson: grep `crates/bot/tests/jobs.rs` when changing what
+  `jobs.rs` appends to a prompt.
+- The line leaked into the stored transcript. `jobs.rs` `without_file_line` strips it before
+  `append_transcript`, on both the live path and the pending-marker recovery path.
