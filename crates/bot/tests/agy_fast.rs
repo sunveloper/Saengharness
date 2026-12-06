@@ -55,8 +55,8 @@ fn rules_prepend_mapping_line_and_none_when_missing() {
     assert!(rules(checkout(None).path()).is_none());
 }
 
-/// Drive `open_session` against a scripted agent; returns the `session/new` params.
-fn new_params(servers: Vec<Value>) -> Value {
+/// Drive `open_session` against a scripted agent; returns its second request (after initialize).
+fn second_request(init_result: Value, servers: Vec<Value>, saved: Option<&str>) -> Value {
     let (client_in, mut agent_out) = std::io::pipe().unwrap();
     let (agent_in, client_out) = std::io::pipe().unwrap();
     let agent = std::thread::spawn(move || {
@@ -67,7 +67,7 @@ fn new_params(servers: Vec<Value>) -> Value {
         writeln!(
             agent_out,
             "{}",
-            json!({"jsonrpc": "2.0", "id": init["id"], "result": {"protocolVersion": 1}})
+            json!({"jsonrpc": "2.0", "id": init["id"], "result": init_result})
         )
         .unwrap();
         line.clear();
@@ -84,10 +84,29 @@ fn new_params(servers: Vec<Value>) -> Value {
     let mut c = AcpClient::new(BufReader::new(client_in), client_out);
     c.mcp_servers = servers;
     c.initialize().unwrap();
-    c.open_session("C:/work", None).unwrap();
-    let new = agent.join().unwrap();
+    c.open_session("C:/work", saved).unwrap();
+    agent.join().unwrap()
+}
+
+fn new_params(servers: Vec<Value>) -> Value {
+    let new = second_request(json!({"protocolVersion": 1}), servers, None);
     assert_eq!(new["method"], "session/new");
     new["params"].clone()
+}
+
+#[test]
+fn reopen_carries_mcp_servers_on_resume_and_load() {
+    let s = json!({"name": "fast", "command": "node", "args": ["x.mjs"], "env": []});
+    let want = json!({"sessionId": "saved", "cwd": "C:/work", "mcpServers": [s]});
+    let resume = json!({"protocolVersion": 1, "agentCapabilities": {
+        "loadSession": true, "sessionCapabilities": {"resume": {}}}});
+    let r = second_request(resume, vec![s.clone()], Some("saved"));
+    assert_eq!(r["method"], "session/resume");
+    assert_eq!(r["params"], want);
+    let load = json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}});
+    let r = second_request(load, vec![s], Some("saved"));
+    assert_eq!(r["method"], "session/load");
+    assert_eq!(r["params"], want);
 }
 
 #[test]
