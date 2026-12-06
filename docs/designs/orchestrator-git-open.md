@@ -1,6 +1,7 @@
 # Orchestrator shell open: code guard on file tools only, full_shell = approve everything
 
-Status: draft rev 2, 2026-12-06, awaiting owner approval.
+Status: rev 2 approved 2026-12-06 (owner: also sync the role .md rules with the guardrail); implemented 2026-12-07 (W1 code `r7.rs`/`shell_guard.rs`/`run.rs`, W2 texts in `assets/roles/orchestrator.md`, `assets/skills/role-orchestrator/SKILL.md`, `config.example.toml`, `docs/orchestrator.md`), drift review pass, merged to main `761d0e6`. Removed: `ask_command`, `before_call_approved`, `remote_main_violation`; `shell/git.rs` needed no change.
+Live check 2026-12-07 (bot `v2026.12.06.234945`): `echo probe > fullshell-probe.txt` kept, no strike, INFO `what=shell_write paths=["fullshell-probe.txt"]`; an `echo` holding the d-word ran with INFO `decision=auto kind=shell:deploy`. Both lines are in `<data>/sessions/<cid>/.job_<id>.stderr`, not `logs/saengharness.log`.
 
 Owner answers (gate 2026-12-06):
 - rev 1: (1) exempt file writes that come from git; (2) `[orchestrator] full_shell` default true, and true = everything approved, no exception; (3) everything else as today.

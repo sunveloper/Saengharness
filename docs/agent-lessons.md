@@ -1052,3 +1052,25 @@ this page is only for what bites every task. Append; correct a fact only with "(
 - Fix: none in code. Use the Grep or file tools for such text, or write the word as `dep[l]oy`
   in a regex.
 - Lesson: under `bypass_approval_wait` a kind hit never shows a card. Rephrase instead of retrying.
+- Update 2026-12-07 (orchestrator-git-open): with `full_shell` on the orchestrator's hit now runs
+  at once (INFO `decision=auto kind=shell:deploy`); the rephrase is still needed for child roles
+  and with `full_shell` off.
+
+## Reviewer grep for "no leftover text" exits 1: attestation counts the review unverified (2026-12-07)
+- Symptom: W2 reviewer verdict pass, but the attestation said `mismatches: 1 -> counts as
+  pass-unverified ... accept refused until a clean reviewer pass, or give override_reason`;
+  `evidence exit 1: E2 backs B1 as met`.
+- Root cause (confirmed): the evidence was a grep for contradicting leftovers; no match = exit 1,
+  and the report check treats any non-zero evidence backing a met criterion as a mismatch
+  ([orchestrator](orchestrator.md) "evidence exit 1").
+- Fix: accepted with `override_reason` naming the empty grep.
+- Lesson: write an absence check so success exits 0: `! grep -n <pat> <files>` or
+  `grep -c <pat> <files> | grep -q ':0$'`, in both the coder and the reviewer acceptance.
+
+## Parallel child worktrees left as `kept: in use` after merge (2026-12-07)
+- Symptom: two coders ran in parallel; `merge_branch` of each returned `cleanup: kept: in use`, and
+  handover listed both as `leftovers`. In the next turn `git branch -d` would refuse them, because
+  local `main` lagged `origin/main`.
+- Fix: `git merge-base --is-ancestor <b> origin/main`, `git status --porcelain` empty, then
+  `git worktree remove <dir>` + `git branch -D <b>` (both run with `git -C <main checkout>`).
+- Lesson: name each leftover at handover; check it against `origin/main`, not local `main`.

@@ -91,6 +91,7 @@ the existing layer 3-5 checks keep refusing the code classes, every other class 
   Repair keeps an owner's existing value; the floor lifts a lower one at read time.
 
 ### D2 Open shell with an approval tier (orchestrator, `full_shell` on)
+- Superseded 2026-12-07 by [orchestrator-git-open](orchestrator-git-open.md): no class deny and no approval card for the orchestrator's shell under `full_shell`; the text below is history.
 - Layer 3 (`before_call`): in full mode `shell_write_hit_full` results split in two:
   - class denies: kept only for the code classes (`CODE_CLASSES` = `source`, `test`, `script`,
     `build`, `schema`, `ci`, `frontend_asset`) and for `secret`, `vcs`, `agent_state`; a write
