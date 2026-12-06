@@ -1,4 +1,16 @@
-# Design (draft): agy-fast with the agy (Gemini) backend
+# Design: agy-fast with the agy (Gemini) backend
+
+Owner decision 2026-12-06 (gate): option B with all 5 tools, `apply_edits` and `run_checks` included.
+
+## Spike result (2026-12-06, agy CLI on this machine, agy-fast v0.3.4)
+- `initialize` returns no `mcpCapabilities`. Even so, `session/new` with `mcpServers: [{name: "fast",
+  command: <node>, args: ["<dir>/dist/mcp-server.mjs"], env: [{name, value}]}]` is accepted.
+- In one `session/prompt` on `gemini-4-neon-low`, the model called `mcp_fast_batch_search` (title
+  `Run mcp_fast_batch_search`, kind `other`). `session/request_permission` came first; the bot's
+  `permission_answer` would answer it with `allow`. The tool completed, and the model listed all 5 tools.
+  That turn used 19,382 input tokens, 14,461 of them cached.
+- `_meta.antigravity.systemPrompt.append` is advertised. It was not tested; the rules go in the prompt
+  instead (see B).
 
 Source studied 2026-12-06: github.com/INK-Q/agy-fast v0.3.4 (MIT, Node >= 20, zero runtime deps),
 local clone `F:/1/_TypeScript/agy-fast`.
@@ -33,8 +45,8 @@ local clone `F:/1/_TypeScript/agy-fast`.
 - B (recommended): the bot passes agy-fast as an ACP `mcpServers` entry in `session/new` / `session/load`
   (`{name: "fast", command: "node", args: ["<dir>/dist/mcp-server.mjs", "--tools", <list>], env: [...]}`),
   plus `rules/AGENTS.md` added to the turn prompt.
-  - Config: `AGY_FAST_DIR` (empty = off) and `AGY_FAST_TOOLS` (default
-    `batch_search,quick_outline,read_slices`, read only).
+  - Config: `AGY_FAST_DIR` (empty = off), `AGY_FAST_NODE` (`node`) and `AGY_FAST_TOOLS` (`[]` = all 5;
+    the owner chose all 5).
   - Env: `AGY_FAST_AUTO_UPDATE=off`; `AGY_FAST_CACHE_DIR` in the session dir.
   - The plugin is opt-in, works per bot only, and needs no change to `~/.gemini`. The hook snapshot is
     skipped (the bot's own repo prompt covers it).
@@ -52,8 +64,7 @@ local clone `F:/1/_TypeScript/agy-fast`.
 - The per-turn `agy acp` restart re-spawns the MCP server each turn (Node start, ~100 ms).
 
 ## Implementation plan (B)
-1. Spike: run `initialize` and read `mcpCapabilities`. Then run one `session/new` with the fast server,
-   ask for a `batch_search`, and record the result in `docs/spikes.md`.
+1. Spike: done (see above).
 2. Coder: config keys, the `mcpServers` build in `agy/acp.rs`, the rules line in the prompt, and tests in
    `crates/bot/tests/agy_acp.rs`.
 3. Docs: `docs/agy.md` section, `config.example.toml`, `docs/config.md`.
