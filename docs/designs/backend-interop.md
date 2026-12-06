@@ -45,3 +45,15 @@ Status: study 2026-12-06, no code. Source: scout survey S1 (read-only, docs + co
 - Both conflict with AGENTS.md "Backend terms" (no consumer login/OAuth token reuse outside the
   provider's own CLI or app). `grok_api` not checked. Owner decision pending; build no new
   delegation on these paths. Options 4-5 spawn real CLIs, which stays within terms.
+
+## Outcome (2026-12-06)
+- The owner approved a follow-up design, backend-team: a shared prompt block, repo-memory MCP for
+  agy/codex/grok, CLI sub-agents via `agent-run`, and a team MCP server.
+- W1-W3 were built on an integration branch. The owner then cancelled the work before W4 and
+  ordered every commit dropped. Nothing reached `main`, and the design doc went with the branch.
+- Kept knowledge: spike S3. codex mounts a per-turn MCP server with
+  `-c mcp_servers.<n>.command/args` plus `default_tools_approval_mode="approve"`; without that,
+  exec mode cancels the call. grok accepts ACP `mcpServers` on `session/new`: stdio, lazy load,
+  and it needs a permission answer. The spikes.md entry was dropped with the branch, so re-run it
+  before relying on it.
+- Kept code: the grok_acp test fix (count only `Progress::Tool`), redone on `main`.
