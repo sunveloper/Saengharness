@@ -50,14 +50,16 @@ local clone `F:/1/_TypeScript/agy-fast`.
   - Env: `AGY_FAST_AUTO_UPDATE=off`; `AGY_FAST_CACHE_DIR` in the session dir.
   - The plugin is opt-in, works per bot only, and needs no change to `~/.gemini`. The hook snapshot is
     skipped (the bot's own repo prompt covers it).
-  - Prerequisite: check that `agentCapabilities.mcpCapabilities` from `initialize` accepts stdio servers.
+  - Prerequisite (resolved by the spike): agy advertises no `mcpCapabilities`, but it accepts stdio servers
+    anyway, so the bot sends them without checking capabilities.
 - C: use only `dist/benchmark.mjs analyze --local` to measure our agy threads. It is read only, needs no
   integration, and is useful as a baseline before B.
 
 ## Risks
 - `apply_edits` and `run_checks` write files and run shell commands inside the MCP process. The bot sees
   only an MCP tool call, not the command, so its guards cannot judge it. For that reason B starts with
-  the read-only tools; the write tools are a separate owner gate.
+  the read-only tools; the write tools are a separate owner gate. The owner accepted this on 2026-12-06
+  and enabled all 5 tools (`AGY_FAST_TOOLS = []`).
 - Prompt cost: about 3k tokens per turn (rules plus schemas). The read-only subset and a shorter rules
   text reduce it.
 - agy-fast is a third-party repo. Pin a tag or commit; never auto-update.
@@ -66,7 +68,7 @@ local clone `F:/1/_TypeScript/agy-fast`.
 ## Implementation plan (B)
 1. Spike: done (see above).
 2. Coder: config keys, the `mcpServers` build in `agy/acp.rs`, the rules line in the prompt, and tests in
-   `crates/bot/tests/agy_acp.rs`.
+   `crates/bot/tests/agy_fast.rs` (as built; the ACP `mcpServers` test lives there too).
 3. Docs: `docs/agy.md` section, `config.example.toml`, `docs/config.md`.
 
 ## Verification
