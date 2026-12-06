@@ -117,6 +117,8 @@ Design: [agy-acp-backend](designs/agy-acp-backend.md). Wired by `backends/agy_tu
 Design CS.4 ([claude-sdk-protocol](designs/claude-sdk-protocol.md#design-tool-trimming-all-backends)): the CLI's own ACP field only.
 - `AGY_DISABLED_TOOLS` (list, default `["schedule", "run_workflow"]` = OpenBot `acp-flavor-antigravity.ts` `sessionMeta`): `agy_turn.rs` sets `AcpClient::disabled_tools`; `open_session` adds `_meta: {antigravity: {disabledTools: [...]}}` to `session/new` and to the `session/resume`/`session/load` reopen (as OpenBot). Empty list = no `_meta`.
   - Live check 2026-12-05 (agy 1.5.24): the field is accepted but not honored (a disabled `read_file` still ran); the default is kept as harmless ([spikes](spikes.md#cli-tool-trimming-live-checks-2026-12-05)).
+  - Re-checked 2026-12-06 (agy 1.5.25): still not honored (disabled `read_file`, `search_web`, `run_command` still listed, `read_file` ran), with or without `mcpServers: []` ([spikes](spikes.md#agy-acp-permission-and-disabledtools-2026-12-06)).
+- Permission: agy 1.5.25 sent no `session/request_permission` for built-in read, write, command or web search (all ran unprompted); only MCP tools prompt. Details and `tool_call` names/kinds: [spikes](spikes.md#agy-acp-permission-and-disabledtools-2026-12-06).
 - Log: INFO `agy: acp tools disabled` (`tools`, comma-joined) per session open that carries it.
 
 ## Models (`agy/profile.rs` `DbStore`)
