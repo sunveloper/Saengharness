@@ -1126,3 +1126,15 @@ Design [cli-tool-trimming](designs/cli-tool-trimming.md) round 2. Raw: `spikes/g
   - codex: `op=cli_update.done from=0.173.0 to=0.174.0 exit=0 ms=18461`
   - grok: `op=cli_update.done from=1.0.97 to=1.0.104 exit=0 ms=12274`
 - Not seen yet: an agy update (busy at the first check), and the `op=cli_update.wait` path (a job waiting on a running update).
+
+## agy ACP permission and disabledTools (2026-12-06)
+agy 1.5.25 (`agy --version`), `agy acp` over stdio, model default, cwd `C:\example\spikes\agy-perm\work`, `initialize` `clientCapabilities` as the bot (`fs` false, `terminal` false). Raw: `spikes/agy-perm/{disabled,perm}.log` (gitignored, not redacted), driver `drive.py`. Auth fine (no `authRequired`).
+- disabledTools: NOT honored (same as 1.5.24). `session/new` `_meta: {antigravity: {disabledTools: ["read_file","search_web","run_command"]}}`, with `mcpServers: []` and with the key absent (both the same). Asked "list your tools": `read_file, write_file, edit_file, run_command, manage_task, search_web, ask_question, update_steps, define_subagent, invoke_subagent, manage_subagents, send_message, schedule, run_workflow, swarm` (all three disabled names still listed, also `schedule`/`run_workflow`/`swarm`). Then "read hello.txt": `read_file` ran (`tool_call` `completed`, returned the content). No error from `session/new`.
+- Permission: fresh session, no `_meta`, one prompt per tool, answer policy = first option with `kind` starting `reject` (never needed). `session/request_permission` was NEVER sent for any of the four; every tool ran unprompted, so the reject path is untested and nothing could be "kept un-run".
+  - read: `tool_call` title `File hello.txt` (update title `File /C:/.../hello.txt`), name `read_file`, kind `read`, rawInput `{Path}`; no permission; ran.
+  - write: title `File new_spike.txt`, name `write_file`, kind `edit`, rawInput `{Content, Overwrite: true, Path}`; no permission; file was created in the scratch dir.
+  - command: title `echo hi`, name `run_command`, kind `execute`, rawInput `{CommandLine, WaitMsBeforeAsync: 5000, toolSummary}`; no permission; ran (`hi`).
+  - web search: title `"what is the capital of France" on Web`, name `search_web`, kind `search`, rawInput `{query}`; no permission; ran.
+  - Offered options: none seen (no request). Contrast: `mcp_fast_batch_search` (section above) did get a `request_permission`; so far only MCP tools prompt, built-ins run under agy's default policy.
+- Conclusion: the bot cannot gate or trim agy built-ins through ACP (no permission hook, `disabledTools` ignored). `permission_answer` only matters for MCP tools.
+- Open follow-ups: (a) try `clientCapabilities.terminal`/`fs` true or an agy policy/settings file to make built-ins ask; (b) `AGY_DISABLED_TOOLS` is dead weight on 1.5.25, keep or drop by owner decision.
