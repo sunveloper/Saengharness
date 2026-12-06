@@ -195,7 +195,11 @@ fn recorded_resume_tool_turn_answers_permission_and_counts_two_calls() {
             &s.id,
             "Use your file write tool to create a file named hello.txt containing the text hi in the current directory, then reply DONE.",
             PROMPT_TIMEOUT,
-            &mut |p| tools.push(p.clone()),
+            &mut |p| {
+                if matches!(p, Progress::Tool { .. }) {
+                    tools.push(p.clone());
+                }
+            },
         )
         .unwrap();
     assert!(out.text.ends_with(".DONE"), "{}", out.text);
