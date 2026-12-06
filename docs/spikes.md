@@ -1120,5 +1120,9 @@ Design [cli-tool-trimming](designs/cli-tool-trimming.md) round 2. Raw: `spikes/g
   - Gotcha: `DELETE /api/tasks/{id}` without `content-type: application/json` returns 415 and leaves the task live; an interval-60 task then fires every minute.
 
 ## Backend CLI auto-update live check (2026-12-06)
-- OPEN. At 13:48 the bot still ran the 12:44 build (pid 28604; last `install-*.log` 12:44), which predates `cli_update` (main `be15d20`). The log has no `op=cli_update` line.
-- Next: build, install and restart. About 11 min after boot, expect one `op=cli_update.done|skip` line for each of agy, claude, codex and grok. Record the result here.
+- PASS (build from main `e36c188`, boot 14:18:41, first check 14:28:42 = `CLI_UPDATE_FIRST_DELAY_S` 600):
+  - agy: `op=cli_update.skip reason=busy` (an `agy.exe` was running; an agy job also started at 14:30). Retry comes after `CLI_UPDATE_RETRY_MIN` = 30 min.
+  - claude: `op=cli_update.done from=2.1.334 to=2.1.337 exit=0 ms=12575`
+  - codex: `op=cli_update.done from=0.173.0 to=0.174.0 exit=0 ms=18461`
+  - grok: `op=cli_update.done from=1.0.97 to=1.0.104 exit=0 ms=12274`
+- Not seen yet: an agy update (busy at the first check), and the `op=cli_update.wait` path (a job waiting on a running update).
