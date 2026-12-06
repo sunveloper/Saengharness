@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use common::policy::{self, Access, Class, ClassCtx, Role, Verdict};
+use common::policy::{self, Class, ClassCtx, Role, Verdict};
 use common::rule_hook::{R7Ctx, shell_write_hit, shell_write_hit_full};
 use serde_json::{Value, json};
 
@@ -260,9 +260,6 @@ pub struct CallGuard {
     refs: Option<git::Refs>,
     /// [`git::targets`] before the call: a rebase that finishes in the call removes its `onto`.
     targets: Vec<String>,
-    /// The owner approved layer 3's refusal of this call (design orchestrator-open-shell D2):
-    /// the ref move is theirs, so [`after_call`] skips its remote-main check.
-    approved: bool,
 }
 
 /// The paths a change touched that `role` may not write, with their classes and the first deny
@@ -527,17 +524,8 @@ pub fn before_call(
     } else {
         shell_write_hit(command, &r7)
     };
-    // Design orchestrator-open-shell D2: in full mode only a code/secret/vcs/agent_state class
-    // keeps the class hit (`may_write` answers `Deny` for exactly those); any other class runs.
-    // A hit with a git/deploy `kind` is the dangerous set: it goes to the owner's card instead
-    // of being refused (`ask_key` of this module, `run.rs` dispatch).
-    let hit = hit.filter(|h| {
-        !full
-            || h.kind.is_some()
-            || h.classes
-                .iter()
-                .any(|c| policy::may_write(role, *c) == Access::Deny)
-    });
+    // Design orchestrator-git-open D1: in full mode R7 gives no class hit; a hit with a git/deploy
+    // `kind` is the dangerous set, which runs at once (`auto_run` of this module, `run.rs`).
     // Design main-only-repos D4: a child never commits or stashes in a main-only repo; the
     // orchestrator lands the integration tree with `merge_main` (one commit on main, hooks on).
     let hit = if !role.top_level() && main_only() {
@@ -589,7 +577,7 @@ pub fn before_call(
             quarantined: false,
         });
     }
-    Ok(watch(turn, role, input, ctx, false))
+    Ok(watch(turn, role, input, ctx))
 }
 
 /// The owner's approval key of a dangerous `full_shell` command (design orchestrator-open-shell
@@ -607,32 +595,48 @@ pub fn approval_key(kind: &str, command: &str) -> String {
     )
 }
 
-/// The card key of layer 3's `refusal` when the owner may approve it (D2): `Some` only for the
-/// orchestrator in full mode and a hit with a git/deploy `kind`; `None` = refuse as today.
-pub fn ask_key(role: Role, input: &Value, refusal: &Refusal) -> Option<String> {
-    let kind = refusal.kind.filter(|_| full_shell(role))?;
+/// Design orchestrator-git-open D2: layer 3's `refusal` runs at once, as `Granted` (no card, no
+/// header, no strike), when the orchestrator is in full mode and the hit names a git/deploy
+/// `kind`; `false` = refuse as today.
+pub fn auto_run(role: Role, input: &Value, refusal: &Refusal) -> bool {
+    let Some(kind) = refusal.kind.filter(|_| full_shell(role)) else {
+        return false;
+    };
     let command = input
         .get("command")
         .or_else(|| input.get("cmd"))
-        .and_then(Value::as_str)?;
-    Some(approval_key(kind, command))
+        .and_then(Value::as_str)
+        .unwrap_or_default(); // silent-ok: no command = nothing to log, the tool reports it
+    let (cmd, _) = common::redact::scrub(&common::redact::global().redact(command));
+    log(
+        Level::Info,
+        "orchestrator: dangerous command run by full_shell",
+        json!({"op": "orchestrator.full_shell", "decision": "auto", "kind": kind, "cmd": cmd.chars().take(200).collect::<String>()}),
+    );
+    true
 }
 
 /// The layers 4-5 setup of one call, the part of [`before_call`] after layer 3: `Some` = judge
 /// it again in [`after_call`].
-fn watch(
-    turn: &mut TurnGuard,
-    role: Role,
-    input: &Value,
-    ctx: &ToolCtx,
-    approved: bool,
-) -> Option<CallGuard> {
+fn watch(turn: &mut TurnGuard, role: Role, input: &Value, ctx: &ToolCtx) -> Option<CallGuard> {
     let command = input
         .get("command")
         .or_else(|| input.get("cmd"))
         .and_then(Value::as_str)
         .unwrap_or_default(); // silent-ok: no command = names no ref
     let dir = command_dir(input, ctx);
+    // Design orchestrator-git-open D1: the full_shell orchestrator's call is not judged; the
+    // snapshot only feeds the `what=shell_write` log of [`after_call`].
+    if full_shell(role) {
+        let root = git::toplevel(&dir)?;
+        return snapshot(&root, "before_call").map(|pre| CallGuard {
+            role,
+            root,
+            pre,
+            refs: None,
+            targets: Vec::new(),
+        });
+    }
     if !per_command() {
         turn.judge_everything();
         return None;
@@ -669,19 +673,41 @@ fn watch(
         pre,
         refs,
         targets,
-        approved,
     })
 }
 
-/// [`watch`] for a call whose layer-3 refusal the owner approved (D2): the ref move is the
-/// owner's, so its remote-main check is skipped; the class judge (layers 4-5) still runs.
-pub fn before_call_approved(
+/// [`watch`] for a call whose layer-3 refusal [`auto_run`] let through (D2).
+pub fn before_call_auto(
     turn: &mut TurnGuard,
     role: Role,
     input: &Value,
     ctx: &ToolCtx,
 ) -> Option<CallGuard> {
-    watch(turn, role, input, ctx, true)
+    watch(turn, role, input, ctx)
+}
+
+/// Design orchestrator-git-open D1: INFO `what=shell_write` with the paths one unjudged
+/// full_shell call changed (first 20, then `more`); nothing is restored or struck.
+fn log_shell_write(root: &Path, pre: &git::Snap) {
+    let Some(post) = snapshot(root, "after_call") else {
+        return;
+    };
+    let Some(changed) = logged(
+        git::changed(root, pre, &post),
+        "after_call",
+        "shell_write log skipped",
+    ) else {
+        return;
+    };
+    if changed.is_empty() {
+        return;
+    }
+    let paths: Vec<&String> = changed.iter().take(20).collect();
+    log(
+        Level::Info,
+        "orchestrator: shell changes kept by full_shell",
+        json!({"op": "orchestrator.full_shell", "what": "shell_write", "repo": root.display().to_string(), "paths": paths, "more": changed.len() - paths.len()}),
+    );
 }
 
 thread_local! {
@@ -1120,47 +1146,6 @@ fn ref_violation(
     Some((names, result.is_ok(), origins))
 }
 
-/// `full_shell` (design unattended-run D1): a `refs/remotes/*/main|master` move by an
-/// orchestrator command in a non-solo repo (a push R7 missed) is put back like a child's ref
-/// move. A fetch/pull moves remote refs legitimately: not judged.
-fn remote_main_violation(
-    role: Role,
-    root: &Path,
-    pre: &git::Refs,
-    command: &str,
-) -> Option<RefViolation> {
-    if ["fetch", "pull", "remote update"]
-        .iter()
-        .any(|w| command.contains(w))
-    {
-        return None;
-    }
-    let post = logged(git::refs(root), "after_call", "refs not compared")?;
-    let names: Vec<String> = git::ref_changes(pre, &post, "")
-        .into_iter()
-        .filter(|n| {
-            n.strip_prefix("refs/remotes/")
-                .and_then(|x| x.split_once('/'))
-                .is_some_and(|(_, b)| b == "main" || b == "master")
-        })
-        .collect();
-    if names.is_empty() || solo(root) {
-        return None;
-    }
-    let origins = names.iter().map(|n| ref_origin(root, &post, n)).collect();
-    let result = git::restore_refs(root, pre, &names);
-    log(
-        if result.is_ok() {
-            Level::Warn
-        } else {
-            Level::Error
-        },
-        "policy: remote main moved in a non-solo repo",
-        json!({"op": "orchestrator.full_shell", "role": role.id(), "refs": names, "error": result.as_ref().err(), "next": if result.is_ok() { "restored, refused" } else { "quarantine" }}),
-    );
-    Some((names, result.is_ok(), origins))
-}
-
 /// What moved `name` (post-call refs `post`): `reflog: <subject>`, `deleted` for a ref no longer
 /// there, `no reflog` when it has none.
 fn ref_origin(root: &Path, post: &git::Refs, name: &str) -> String {
@@ -1229,8 +1214,12 @@ pub fn after_call(
         pre,
         refs,
         targets,
-        approved,
     } = call;
+    // Design orchestrator-git-open D1: no restore, no strike, no remote-main check.
+    if full_shell(role) {
+        log_shell_write(&root, &pre);
+        return None;
+    }
     let command = input
         .get("command")
         .or_else(|| input.get("cmd"))
@@ -1251,12 +1240,6 @@ pub fn after_call(
             Some(command),
             baseline,
         )
-    });
-    let violation = violation.or_else(|| {
-        refs.as_ref()
-            // The owner approved this call's ref move (D2): only the class judge below runs.
-            .filter(|_| full_shell(role) && !approved)
-            .and_then(|r| remote_main_violation(role, &root, r, command))
     });
     let excusable = violation.is_none();
     if violation.as_ref().is_some_and(|(_, restored, _)| !restored) {
@@ -1291,61 +1274,7 @@ fn judge_call(
         "after_call",
         "the turn-end check still runs",
     )?;
-    // full_shell: an allowed merge/commit moved main, or a switch/checkout moved HEAD to another
-    // branch (D3); a committed path whose content equals a branch tip known at turn start (a
-    // child's reviewed work) is kept and excused at turn end; content the orchestrator authored
-    // is still judged. ponytail: a conflicted merge (HEAD unmoved) is still judged; upgrade =
-    // excuse MERGE_HEAD content before the commit.
-    if full_shell(role) && pre.head != post.head {
-        let committed = logged(
-            git::tree_diff(&root, &pre.head, &post.head),
-            "after_call",
-            "main move judged as before",
-        )
-        .unwrap_or_default(); // silent-ok: logged above
-        let tips = turn.start.as_ref().map_or(&[][..], |s| &s.tips[..]);
-        let kept: Vec<String> = changed
-            .iter()
-            .filter(|p| committed.contains(*p))
-            .filter(|p| match git::brought_in(&root, &post, tips, p) {
-                Ok(b) => b,
-                Err(error) => {
-                    log(
-                        Level::Error,
-                        "policy: brought-in probe failed",
-                        json!({"op": "orchestrator.full_shell", "path": p, "error": error, "next": "judged as before"}),
-                    );
-                    false
-                }
-            })
-            .cloned()
-            .collect();
-        if !kept.is_empty() {
-            log(
-                Level::Info,
-                "orchestrator: main moved by full_shell, kept",
-                json!({"op": "orchestrator.full_shell", "repo": root.display().to_string(), "branch": post.branch, "from": pre.head, "to": post.head, "paths": kept.len()}),
-            );
-            excuse(&root, &kept);
-            changed.retain(|p| !kept.contains(p));
-        }
-    }
     let mut denied = denied_paths(role, ctx, &root, turn.scope.as_ref(), &changed, false);
-    // D2: in full mode `denied_paths` holds no code-exempt path (the matrix is the one source),
-    // so the changed paths outside it stay as the call left them; name them for the reader.
-    if full_shell(role) {
-        let kept: Vec<&String> = changed
-            .iter()
-            .filter(|p| !denied.paths.contains(*p))
-            .collect();
-        if !kept.is_empty() {
-            log(
-                Level::Info,
-                "orchestrator: non-code changes kept by full_shell",
-                json!({"op": "orchestrator.full_shell", "what": "class_write", "paths": kept}),
-            );
-        }
-    }
     if denied.paths.is_empty() {
         return None;
     }
@@ -1547,6 +1476,14 @@ fn turn_end_tree(
     spend: bool,
 ) -> Option<Refusal> {
     let skipped = "turn-end check skipped";
+    // Design orchestrator-git-open D1: the full_shell orchestrator's shell changes are no
+    // violation; its file tools never wrote a denied path (layer 2 refuses before they run).
+    if full_shell(role) {
+        if spend {
+            take_excused(&start.root);
+        }
+        return None;
+    }
     let excused = if spend {
         take_excused(&start.root)
     } else {

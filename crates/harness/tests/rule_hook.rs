@@ -97,3 +97,41 @@ async fn denied_command_never_runs_and_hook_fails_open() {
     run(p, "echo x > ran").await;
     assert!(marker.exists());
 }
+
+/// Design orchestrator-git-open G1: full_shell opens the shell only; the orchestrator's
+/// `write_file`/`str_replace` on a code path is still refused before it runs (layer 2).
+#[test]
+fn full_shell_orchestrator_write_file_on_code_is_still_refused() {
+    use common::policy::{Class, Role};
+    use harness::policy_guard::{Judgement, judge};
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ToolCtx {
+        cwd: dir.path().to_path_buf(),
+        session_dir: dir.path().join("session"),
+        read_allow: Vec::new(),
+        read_allow_all: false,
+    };
+    harness::shell_guard::full_shell_for_test(Some(true));
+    let write = judge(
+        Role::Orchestrator,
+        "write_file",
+        &json!({"path": "src/x.rs", "content": "fn x() {}\n"}),
+        &ctx,
+        None,
+    );
+    let replace = judge(
+        Role::Orchestrator,
+        "str_replace",
+        &json!({"path": "src/x.rs", "replacements": [{"oldString": "a", "newString": "b"}]}),
+        &ctx,
+        None,
+    );
+    harness::shell_guard::full_shell_for_test(None);
+    for got in [write, replace] {
+        match got {
+            Judgement::Refused(r) => assert_eq!(r.classes, [Class::Source], "{r:?}"),
+            _ => panic!("not refused"),
+        }
+    }
+    assert!(!dir.path().join("src/x.rs").exists());
+}
