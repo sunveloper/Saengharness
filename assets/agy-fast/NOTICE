@@ -1,0 +1,15 @@
+agy-fast (embedded copy)
+
+Source: https://github.com/INK-Q/agy-fast
+Tag: v0.3.4
+Commit: 55160df9fc9ca47030f38f67d9c948fd1480025d
+License: MIT (see LICENSE)
+
+Files, copied byte for byte (LF, no edits):
+  mcp-server.mjs  <- dist/mcp-server.mjs   sha256 3f3d41ec397e47cae618759ff33fc43d2c969045e6b97bf382c86355215ad2da
+  AGENTS.md       <- rules/AGENTS.md       sha256 571af117862fdd427496cc589135b90656e80da64d49f97e143495dd27c525a6
+  LICENSE         <- LICENSE               sha256 aa90776067e37068a2f9ad3c88e626ea0143c7dc07e3ddf1fa793c3811970cc0
+
+Upgrade: copy the three files from the new tag, update the tag, commit and sha256 here,
+bump VERSION in crates/bot/src/agy/fast.rs, and docs/agy.md#agy-fast in the same change.
+Check: sha256sum assets/agy-fast/* after git add must match this file.
