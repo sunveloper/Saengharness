@@ -293,158 +293,178 @@ async fn without_full_shell_a_main_merge_is_refused_before_it_runs() {
     assert_eq!(git(&r.root, &["rev-parse", "main"]), pre);
 }
 
-/// D2 (docs/designs/orchestrator-open-shell.md rev 3, option B): with `full_shell` on the
-/// orchestrator's shell writes any class but the code ones; a class write stays layer 3.
+/// Design orchestrator-git-open D1: with `full_shell` on the orchestrator's shell is not judged
+/// by class: a code write (parsed or hidden behind a variable) runs and is kept, no strike, and
+/// the turn-end check counts nothing.
 #[tokio::test]
-async fn full_shell_lets_the_orchestrator_write_docs_and_unknown_files() {
+async fn full_shell_orchestrator_shell_writes_are_kept_with_no_strike() {
     let r = repo();
     shell_guard::full_shell_for_test(Some(true));
-    for (command, path) in [
-        ("echo x > docs/a.md", "docs/a.md"),
-        ("echo x > data.bin2", "data.bin2"),
-    ] {
-        let out = orchestrator_run(&r, command).await;
-        assert!(out.is_none(), "`{command}`: {out:?}");
-        assert_eq!(r.read(path).unwrap().trim(), "x", "`{command}`");
-    }
     let mut turn = shell_guard::turn_start(Some(Role::Orchestrator), &r.ctx());
-    let refusal = run(&mut turn, Role::Orchestrator, &r, "echo x > src/lib.rs")
-        .await
-        .expect_err("layer 3");
+    let mut outs = Vec::new();
+    for command in [
+        "echo x > docs/a.md",
+        "echo x > data.bin2",
+        "echo x > src/lib.rs",
+        "sed -i s/one/two/ src/lib.rs",
+        "f=src/new.rs; echo y > $f",
+    ] {
+        outs.push((
+            command,
+            run(&mut turn, Role::Orchestrator, &r, command).await,
+        ));
+    }
+    let end = shell_guard::turn_end(turn, Some(Role::Orchestrator), &r.ctx());
     shell_guard::full_shell_for_test(None);
-    assert_eq!(refusal.layer, 3, "{refusal:?}");
-    assert_eq!(refusal.classes, [Class::Source]);
-    assert_eq!(r.read("src/lib.rs").unwrap(), LIB);
+    for (command, out) in outs {
+        assert_eq!(out, Ok(None), "`{command}`");
+    }
+    assert_eq!(end, None, "turn end counts no shell change");
+    assert_eq!(r.read("docs/a.md").unwrap().trim(), "x");
+    assert_eq!(r.read("src/lib.rs").unwrap().trim(), "x");
+    assert_eq!(r.read("src/new.rs").unwrap().trim(), "y");
 }
 
-/// D2 layers 4-5: a code write layer 3 cannot parse (a shell variable hides the path, which the
-/// classifier reads as `unknown`) is still restored and struck after it ran.
+/// D1: `git reset --hard` over a dirty code file by the full_shell orchestrator runs (no
+/// restore); off it stays a layer-3 refusal.
 #[tokio::test]
-async fn full_shell_an_unparsed_code_write_is_restored_after_it_ran() {
+async fn full_shell_orchestrator_reset_hard_runs_and_off_is_refused() {
     let r = repo();
+    r.write("src/lib.rs", "dirty\n");
+    shell_guard::full_shell_for_test(Some(false));
+    let off = orchestrator_layer3(&r, "git reset --hard");
     shell_guard::full_shell_for_test(Some(true));
-    let out = orchestrator_run(&r, "f=src/lib.rs; echo broken > $f").await;
+    let on = orchestrator_run(&r, "git reset --hard").await;
     shell_guard::full_shell_for_test(None);
-    assert_restored(&out.expect("layer 4"), 4, &["src/lib.rs"]);
-    assert_eq!(r.read("src/lib.rs").unwrap(), LIB);
+    assert_eq!(off.expect("off: layer 3").classes, [Class::Source]);
+    assert_eq!(on, None);
+    assert_eq!(r.read("src/lib.rs").unwrap(), LIB, "the reset ran");
 }
 
-/// D2: a dangerous command names one stable card key (`shell:<kind>:<12 hex>`) for the
-/// orchestrator in full mode only; a class write asks nothing and a child never asks.
+/// Layer 3 alone for the orchestrator: `Some` = refused before it runs.
+fn orchestrator_layer3(r: &Repo, command: &str) -> Option<Refusal> {
+    let mut turn = shell_guard::turn_start(Some(Role::Orchestrator), &r.ctx());
+    let input = json!({"command": command, "timeout_seconds": 30});
+    shell_guard::before_call(
+        &mut turn,
+        Role::Orchestrator,
+        "run_terminal_command",
+        &input,
+        &r.ctx(),
+    )
+    .err()
+}
+
+/// D2: every dangerous kind runs at once for the full_shell orchestrator (`auto_run` true);
+/// a child and the orchestrator with full_shell off are refused as today.
 #[tokio::test]
-async fn a_dangerous_full_shell_command_gets_one_stable_ask_key() {
+async fn full_shell_dangerous_kinds_run_with_no_ask() {
     let r = repo();
-    let ctx = r.ctx();
-    let ask = |role: Role, command: &str| -> Option<String> {
+    let auto = |role: Role, command: &str| -> Option<(Option<&'static str>, bool)> {
         let mut turn = shell_guard::turn_start(Some(role), &r.ctx());
         let input = json!({"command": command, "timeout_seconds": 30});
-        match shell_guard::before_call(&mut turn, role, "run_terminal_command", &input, &ctx) {
-            Err(refusal) => shell_guard::ask_key(role, &input, &refusal),
-            Ok(_) => None,
-        }
+        shell_guard::before_call(&mut turn, role, "run_terminal_command", &input, &r.ctx())
+            .err()
+            .map(|refusal| (refusal.kind, shell_guard::auto_run(role, &input, &refusal)))
     };
+    git(&r.root, &["branch", "-m", "main"]);
     shell_guard::full_shell_for_test(Some(true));
-    let key = ask(Role::Orchestrator, "cargo xtask deploy").expect("deploy asks");
-    assert_eq!(
-        key,
-        ask(Role::Orchestrator, "cargo xtask deploy").expect("again")
-    );
-    assert!(key.starts_with("shell:deploy-"), "{key}");
-    assert_eq!(key.len(), "shell:deploy-".len() + 12, "{key}");
-    // D1 (review W4/R1): the key is a valid grant key, so an owner "approve for session"
-    // click survives the bot's grant list into the next turn instead of being dropped.
-    assert!(common::approval::is_valid_key(&key), "{key}");
-    assert_eq!(
-        common::approval::parse_grants(Some(&format!("[\"{key}\"]"))),
-        [key.as_str()],
-        "the grant env keeps the key"
-    );
-    assert_ne!(
-        ask(Role::Orchestrator, "deploy --prod").as_deref(),
-        Some(key.as_str()),
-        "another command text is another key"
-    );
-    assert!(
-        ask(Role::Orchestrator, "git push -f origin main")
-            .unwrap()
-            .starts_with("shell:force_push-")
-    );
-    // D2 (review W4/R1): a reset or rebase of main names its own kind, not a push.
-    let rewrite = shell_guard::approval_key("shell:main_rewrite", "git reset --hard");
-    assert!(rewrite.starts_with("shell:main_rewrite-"), "{rewrite}");
-    assert!(common::approval::is_valid_key(&rewrite), "{rewrite}");
-    // A class write is never a card.
-    assert_eq!(ask(Role::Orchestrator, "echo x > src/lib.rs"), None);
-    // A child never asks, and neither does the orchestrator with full_shell off.
-    assert_eq!(ask(Role::Coder, "git push origin feat"), None);
+    let rows = [
+        ("cargo xtask deploy", "shell:deploy"),
+        ("git push -f origin main", "shell:force_push"),
+        ("git reset --hard", "shell:main_rewrite"),
+        ("git send-pack origin main", "shell:full_shell_form"),
+        ("cd .. && git merge feat", "shell:full_shell_form"),
+    ];
+    let on: Vec<_> = rows
+        .iter()
+        .map(|(c, _)| auto(Role::Orchestrator, c))
+        .collect();
+    let child = auto(Role::Coder, "git push -f origin main");
     shell_guard::full_shell_for_test(Some(false));
-    assert_eq!(ask(Role::Orchestrator, "git push -f origin main"), None);
+    let off = auto(Role::Orchestrator, "git push -f origin main");
     shell_guard::full_shell_for_test(None);
+    for ((command, kind), got) in rows.iter().zip(on) {
+        assert_eq!(got, Some((Some(*kind), true)), "`{command}`");
+    }
+    assert!(matches!(child, Some((Some(_), false))), "{child:?}");
+    assert!(matches!(off, Some((Some(_), false))), "{off:?}");
 }
 
+/// D2: a coder's `sed -i` outside its write scope is still refused with full_shell on.
 #[tokio::test]
-async fn full_shell_a_remote_main_move_in_a_non_solo_repo_is_restored() {
+async fn full_shell_a_coder_sed_outside_scope_is_still_refused() {
+    let r = repo();
+    shell_guard::full_shell_for_test(Some(true));
+    let mut turn = coder_turn(&r);
+    let out = noop_run(&mut turn, Role::Coder, &r, "sed -i s/one/two/ src/lib.rs").await;
+    shell_guard::full_shell_for_test(None);
+    assert_restored(&out.expect("coder refused"), 4, &["src/lib.rs"]);
+    assert_eq!(r.read("src/lib.rs").unwrap(), LIB);
+}
+
+/// D2: layer 5's remote-main check is skipped under full_shell: a remote main move is kept.
+#[tokio::test]
+async fn full_shell_a_remote_main_move_is_kept() {
     let r = main_with_feat();
     git(
         &r.root,
         &["remote", "add", "origin", "https://dev.azure.com/acme/repo"],
     );
     git(&r.root, &["update-ref", "refs/remotes/origin/main", "main"]);
-    let pre = git(&r.root, &["rev-parse", "origin/main"]);
     shell_guard::full_shell_for_test(Some(true));
     let out = orchestrator_run(&r, "git update-ref refs/remotes/origin/main feat").await;
     shell_guard::full_shell_for_test(None);
-    let refusal = out.expect("remote main judged");
-    assert_eq!(refusal.layer, 5, "{refusal:?}");
-    assert!(refusal.restored, "{refusal:?}");
-    assert_eq!(refusal.paths, ["refs/remotes/origin/main"]);
-    assert_eq!(git(&r.root, &["rev-parse", "origin/main"]), pre);
+    assert_eq!(out, None);
+    assert_eq!(
+        git(&r.root, &["rev-parse", "origin/main"]),
+        git(&r.root, &["rev-parse", "feat"])
+    );
 }
 
-/// Owner-emails (design owner-emails D3): two authors on the owner's origin are solo once the
-/// context file of env `SAENGHARNESS_RULE_HOOK` marks both; without it the repo is not solo.
+/// Re-exec target for `full_shell_logs_the_shell_write_paths`; a no-op unless
+/// `SHELL_WRITE_PROBE` is set (the env stays in the child process).
 #[tokio::test]
-async fn full_shell_owner_emails_make_a_two_author_repo_solo() {
-    let r = main_with_feat();
-    git(
-        &r.root,
-        &[
-            "remote",
-            "add",
-            "origin",
-            "https://github.com/sunveloper/demo.git",
-        ],
-    );
-    git(
-        &r.root,
-        &[
-            "-c",
-            "user.email=b@example.invalid",
-            "commit",
-            "--allow-empty",
-            "-qm",
-            "b",
-        ],
-    );
-    git(&r.root, &["update-ref", "refs/remotes/origin/main", "main"]);
-    let ctx_file = r.session.join(common::rule_hook::CONTEXT_NAME);
-    let ctx = common::rule_hook::Context {
-        owner_emails: vec!["t@example.invalid".into(), "b@example.invalid".into()],
-        ..Default::default()
-    };
-    std::fs::write(&ctx_file, serde_json::to_string(&ctx).unwrap()).unwrap();
-    let cmd = "git update-ref refs/remotes/origin/main feat";
+#[ignore]
+async fn shell_write_log_probe_child() {
+    if std::env::var("SHELL_WRITE_PROBE").is_err() {
+        return;
+    }
+    let r = repo();
     shell_guard::full_shell_for_test(Some(true));
-    // SAFETY: the env is this test's alone (other tests here never set it).
-    unsafe { std::env::remove_var(common::rule_hook::ENV) };
-    let without = orchestrator_run(&r, cmd).await;
-    git(&r.root, &["update-ref", "refs/remotes/origin/main", "main"]);
-    unsafe { std::env::set_var(common::rule_hook::ENV, &ctx_file) };
-    let with = orchestrator_run(&r, cmd).await;
-    unsafe { std::env::remove_var(common::rule_hook::ENV) };
+    let out = orchestrator_run(&r, "for i in $(seq 1 23); do echo x > src/f$i.rs; done").await;
     shell_guard::full_shell_for_test(None);
-    assert!(without.is_some(), "two authors, empty set: not solo");
-    assert_eq!(with, None, "both marked: solo");
+    assert_eq!(out, None);
+    println!("probe ok");
+}
+
+/// D1: one INFO `op=orchestrator.full_shell what=shell_write` per call, paths capped at 20.
+#[test]
+fn full_shell_logs_the_shell_write_paths() {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "shell_guard::shell_write_log_probe_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("SHELL_WRITE_PROBE", "1")
+        .env("HARNESS_LOG_LEVEL", "info")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    assert!(stdout.contains("probe ok"), "probe did not run: {stdout}");
+    let lines: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.contains(r#""what":"shell_write""#))
+        .collect();
+    assert_eq!(lines.len(), 1, "{stderr}");
+    let json: Value = serde_json::from_str(&lines[0][lines[0].find('{').unwrap()..]).unwrap();
+    assert_eq!(json["op"], "orchestrator.full_shell");
+    assert_eq!(json["paths"].as_array().unwrap().len(), 20, "{json}");
+    assert_eq!(json["more"], 3, "{json}");
 }
 
 #[tokio::test]
@@ -2192,10 +2212,10 @@ async fn a_coder_rebase_continue_on_its_own_branch_keeps_the_moved_ref_and_broug
     );
 }
 
-/// D3: under full_shell an orchestrator switch to a branch known at turn start is kept; what it
-/// authors after the switch is still judged.
+/// D3: under full_shell an orchestrator switch to a branch known at turn start is kept; since
+/// design orchestrator-git-open D1 what it authors after the switch is kept too.
 #[tokio::test]
-async fn full_shell_a_switch_to_a_known_branch_is_kept_and_authored_content_judged() {
+async fn full_shell_a_switch_to_a_known_branch_and_authored_content_are_kept() {
     let r = repo();
     with_other(&r);
     shell_guard::full_shell_for_test(Some(true));
@@ -2210,10 +2230,9 @@ async fn full_shell_a_switch_to_a_known_branch_is_kept_and_authored_content_judg
     .await;
     shell_guard::full_shell_for_test(None);
     assert_eq!(kept, None);
-    let refusal = authored.expect("authored content is judged");
-    assert_restored(&refusal, 5, &["src/lib.rs"]);
-    assert_eq!(git(&r.root, &["symbolic-ref", "HEAD"]), "refs/heads/other");
-    assert_eq!(r.read("src/lib.rs").unwrap(), OTHER_LIB);
+    assert_eq!(authored, None);
+    assert_eq!(git(&r.root, &["symbolic-ref", "HEAD"]), "refs/heads/feat");
+    assert_eq!(r.read("src/lib.rs").unwrap(), "x");
 }
 
 /// Design main-only-repos D4 (layer 3): in a main-only repo a child's `git commit`/`stash`/

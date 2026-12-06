@@ -30,7 +30,7 @@ use harness::tools::{Tool, ToolCtx, ToolError};
 use serde_json::{Value, json};
 
 use crate::agent_loop::{Reply, connect_to, serve, text_reply};
-use crate::policy_guard::{calls_reply, payload, run_as, tool_output, violations};
+use crate::policy_guard::{calls_reply, run_as, tool_output, violations};
 
 /// `deploy {}`: counts its runs.
 struct Deploy(Arc<Mutex<u32>>);
@@ -449,98 +449,35 @@ async fn danger_turn(rig: &Rig, mut s: Settings) -> RunState {
     state
 }
 
+/// Design orchestrator-git-open D2: under `full_shell` a dangerous command runs at once as
+/// `Granted` whatever the approval settings (attended, unattended, owner-ordered): no card, no
+/// header, no `[NO_DECISION]`, no strike.
 #[tokio::test]
-async fn an_approved_dangerous_command_runs_and_is_not_struck() {
-    let rig = rig();
-    let (s, _events) = settings(&[]);
-    decide_when_asked(&rig.session, DecisionKind::Once);
-    let state = danger_turn(&rig, s).await;
-    let out = tool_output(&state, "c1");
-    let h = header(&out, approval::APPROVED);
-    assert!(
-        h["key"]
-            .as_str()
-            .unwrap_or_default()
-            .starts_with("shell:deploy-"),
-        "{out}"
-    );
-    assert_eq!(h["by"], "owner", "{out}");
-    assert!(rig.cwd.join("out.txt").exists(), "the command ran: {out}");
-    assert!(!violations_file(&rig.session).exists(), "no strike: {out}");
-    assert_eq!(requests(&rig.session), 1);
-}
-
-#[tokio::test]
-async fn a_rejected_dangerous_command_does_not_run_and_is_not_struck() {
-    let rig = rig();
-    let (s, _events) = settings(&[]);
-    decide_when_asked(&rig.session, DecisionKind::Reject);
-    let state = danger_turn(&rig, s).await;
-    let out = tool_output(&state, "c1");
-    let h = header(&out, approval::REJECTED);
-    assert_eq!(h["by"], "owner", "{out}");
-    assert!(!rig.cwd.join("out.txt").exists(), "not run: {out}");
-    assert!(!violations_file(&rig.session).exists(), "no strike: {out}");
-}
-
-#[tokio::test]
-async fn an_unattended_dangerous_command_does_not_run_and_is_not_struck() {
-    let rig = rig();
-    let (mut s, events) = settings(&[]);
-    s.attended = false;
-    let state = danger_turn(&rig, s).await;
-    let out = tool_output(&state, "c1");
-    let h = header(&out, approval::NO_DECISION);
-    assert_eq!(h["cause"], "unattended", "{out}");
-    assert!(!rig.cwd.join("out.txt").exists(), "not run: {out}");
-    assert!(!violations_file(&rig.session).exists(), "no strike: {out}");
-    assert!(!proto::dir(&rig.session).exists(), "no card");
-    assert!(events.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn an_owner_ordered_key_asks_even_unattended() {
-    let rig = rig();
-    let (mut s, _events) = settings(&[]);
-    s.attended = false;
-    s.ordered = vec!["shell:deploy".into()];
-    decide_when_asked(&rig.session, DecisionKind::Once);
-    let state = danger_turn(&rig, s).await;
-    let out = tool_output(&state, "c1");
-    let h = header(&out, approval::APPROVED);
-    assert_eq!(h["by"], "owner", "{out}");
-    assert!(rig.cwd.join("out.txt").exists(), "the command ran: {out}");
-    assert_eq!(requests(&rig.session), 1);
-}
-
-#[tokio::test]
-async fn an_unordered_key_stays_no_decision_with_ordered_set() {
-    let rig = rig();
-    let (mut s, _events) = settings(&[]);
-    s.attended = false;
-    s.ordered = vec!["shell:push_main_non_solo".into()];
-    let state = danger_turn(&rig, s).await;
-    let out = tool_output(&state, "c1");
-    assert_eq!(
-        header(&out, approval::NO_DECISION)["cause"],
-        "unattended",
-        "{out}"
-    );
-    assert!(!rig.cwd.join("out.txt").exists(), "not run: {out}");
-    assert!(!proto::dir(&rig.session).exists(), "no card");
-}
-
-#[tokio::test]
-async fn an_owner_ordered_key_rejected_does_not_run() {
-    let rig = rig();
-    let (mut s, _events) = settings(&[]);
-    s.attended = false;
-    s.ordered = vec!["shell:deploy".into()];
-    decide_when_asked(&rig.session, DecisionKind::Reject);
-    let state = danger_turn(&rig, s).await;
-    let out = tool_output(&state, "c1");
-    assert_eq!(header(&out, approval::REJECTED)["by"], "owner", "{out}");
-    assert!(!rig.cwd.join("out.txt").exists(), "not run: {out}");
+async fn a_dangerous_full_shell_command_runs_at_once_with_no_card() {
+    for (attended, ordered) in [(true, false), (false, false), (false, true)] {
+        let rig = rig();
+        let (mut s, events) = settings(&[]);
+        s.attended = attended;
+        if ordered {
+            s.ordered = vec!["shell:deploy".into()];
+        }
+        let state = danger_turn(&rig, s).await;
+        let out = tool_output(&state, "c1");
+        let case = format!("attended={attended} ordered={ordered}: {out}");
+        for tag in [
+            approval::APPROVED,
+            approval::REJECTED,
+            approval::NO_DECISION,
+            VIOLATION,
+        ] {
+            assert!(!out.starts_with(tag), "{case}");
+        }
+        assert!(rig.cwd.join("out.txt").exists(), "the command ran: {case}");
+        assert!(!violations_file(&rig.session).exists(), "no strike: {case}");
+        assert_eq!(requests(&rig.session), 0, "{case}");
+        assert!(!proto::dir(&rig.session).exists(), "no card: {case}");
+        assert!(events.lock().unwrap().is_empty(), "{case}");
+    }
 }
 
 /// A temp git repo with `src/lib.rs` committed: layers 4-5 need a tree to judge.
@@ -584,13 +521,12 @@ fn git_rig() -> GitRig {
     }
 }
 
-/// D3 (review W4/R1): an approval covers the dangerous command, never the class judge — the code
-/// file that command wrote is restored and struck.
+/// Design orchestrator-git-open D1+D2: the full_shell orchestrator's dangerous command that also
+/// writes code runs with no card, and the code write is kept: no restore, no strike.
 #[tokio::test]
-async fn an_approved_dangerous_command_that_writes_code_is_restored_and_struck() {
+async fn a_full_shell_dangerous_command_that_writes_code_is_kept_with_no_strike() {
     let rig = git_rig();
     let (s, _events) = settings(&[]);
-    decide_when_asked(&rig.session, DecisionKind::Once);
     let (base, _mock) = serve(vec![
         calls_reply(&[(
             "c1",
@@ -611,21 +547,17 @@ async fn an_approved_dangerous_command_that_writes_code_is_restored_and_struck()
     .0;
     shell_guard::full_shell_for_test(None);
     let out = tool_output(&state, "c1");
-    assert!(out.starts_with(VIOLATION), "not the approval header: {out}");
-    let p = payload(&out);
-    assert_eq!(p["class"], "source", "{out}");
-    assert_eq!(p["strike"], 1, "{out}");
-    assert!(p["targets"].to_string().contains("src/lib.rs"), "{out}");
-    assert!(
-        p["state"].as_str().unwrap_or_default().contains("restored"),
-        "{out}"
-    );
-    // The approved command ran; its code write was undone and counted.
+    assert!(!out.starts_with(VIOLATION), "{out}");
+    assert!(!out.starts_with(approval::APPROVED), "{out}");
     assert_eq!(
-        std::fs::read_to_string(rig.cwd.join("src/lib.rs")).unwrap(),
-        LIB
+        std::fs::read_to_string(rig.cwd.join("src/lib.rs"))
+            .unwrap()
+            .trim(),
+        "x",
+        "kept: {out}"
     );
-    assert_eq!(violations(&rig.session).len(), 1, "one strike");
+    assert!(violations(&rig.session).is_empty(), "no strike");
+    assert_eq!(requests(&rig.session), 0, "no card");
 }
 
 /// D1 (review W4/R1): a `shell:` card key is a valid grant key, so the owner's session click
