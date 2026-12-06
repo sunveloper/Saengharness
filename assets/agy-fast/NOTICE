@@ -13,3 +13,4 @@ Files, copied byte for byte (LF, no edits):
 Upgrade: copy the three files from the new tag, update the tag, commit and sha256 here,
 bump VERSION in crates/bot/src/agy/fast.rs, and docs/agy.md#agy-fast in the same change.
 Check: sha256sum assets/agy-fast/* after git add must match this file.
+The bot may run a newer, SHA256SUMS-verified release from <data>/agy-fast/ (docs/agy.md#agy-fast).
