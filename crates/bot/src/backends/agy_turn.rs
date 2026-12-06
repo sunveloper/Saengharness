@@ -146,6 +146,37 @@ impl Backends {
         self.strip_followups_in(channel_id, text, Some(brain))
     }
 
+    /// `AGY_FAST_DIR` set: put the agy-fast MCP server on `client` and return its rules text.
+    /// A failure logs and leaves the turn without agy-fast.
+    fn mount_fast<W: std::io::Write>(
+        &self,
+        client: &mut AcpClient<W>,
+        session_dir: &std::path::Path,
+        job: &str,
+    ) -> Option<String> {
+        use common::config::keys;
+        let dir = self.d.settings.str(keys::AGY_FAST_DIR);
+        let dir = dir.trim();
+        if dir.is_empty() {
+            return None;
+        }
+        let node = self.d.settings.str(keys::AGY_FAST_NODE);
+        let node = node.trim(); // default "node" comes from config.example.toml
+        let tools = self.d.settings.list(keys::AGY_FAST_TOOLS);
+        let dir = std::path::Path::new(dir);
+        match crate::agy::fast::server(dir, node, &tools, &session_dir.join("agy-fast-cache")) {
+            Ok(server) => {
+                tracing::info!(op = "agy_fast.mount", job, tools = %if tools.is_empty() { "all".to_string() } else { tools.join(",") }, "agy: agy-fast mounted");
+                client.mcp_servers = vec![server];
+                crate::agy::fast::rules(dir)
+            }
+            Err(error) => {
+                tracing::error!(op = "agy_fast.server", job, dir = %dir.display(), error = %error, next = "turn runs without agy-fast", "agy: agy-fast server failed");
+                None
+            }
+        }
+    }
+
     /// Spawn `agy acp`, handshake, open or reopen the session (saved when `keep`), send the pick,
     /// one prompt; the process ends with the turn. `Err` = the owner-visible failure text.
     #[allow(clippy::too_many_arguments)]
@@ -183,6 +214,11 @@ impl Backends {
             .d
             .settings
             .list(common::config::keys::AGY_DISABLED_TOOLS);
+        let fast_rules = self.mount_fast(&mut client, &launch.cwd, job);
+        let text = &match fast_rules {
+            Some(rules) => format!("{rules}\n\n{text}"),
+            None => text.to_string(),
+        };
         let cwd = launch.cwd.to_string_lossy().into_owned();
         let result = (|| {
             let guard = Watchdog::arm(conn.pid, HANDSHAKE_LIMIT);

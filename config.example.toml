@@ -2,6 +2,10 @@ AGY_COMMAND = ""
 # agy tools the bot drops (docs/agy.md#tool-trimming): sent as ACP `session/new`
 # `_meta.antigravity.disabledTools`. [] = trim nothing.
 AGY_DISABLED_TOOLS = ["schedule", "run_workflow"]
+# agy-fast MCP server (docs/agy.md#agy-fast): checkout dir ("" = off), node exe, tool subset ([] = all 5).
+AGY_FAST_DIR = ""
+AGY_FAST_NODE = "node"
+AGY_FAST_TOOLS = []
 AGY_MODEL = ""
 AGY_SUBAGENT_TIMEOUT_S = 180
 AGY_TIMEOUT_MS = 3600000
