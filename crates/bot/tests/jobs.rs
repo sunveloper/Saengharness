@@ -618,7 +618,21 @@ impl Rig {
     fn reactions(&self) -> Vec<(u64, String, bool)> {
         self.rec.reactions.lock().unwrap().clone()
     }
+    /// The prompts the backend got, without the `<send_file>` line every non-harness turn carries
+    /// (design send-file-all-backends F2); `raw_prompts` keeps it for the ordering tests.
     fn prompts(&self) -> Vec<String> {
+        let line = format!(
+            "
+
+{}",
+            common::send_file::PROMPT_LINE
+        );
+        self.raw_prompts()
+            .into_iter()
+            .map(|p| p.replace(&line, ""))
+            .collect()
+    }
+    fn raw_prompts(&self) -> Vec<String> {
         self.backend
             .calls
             .lock()
@@ -630,6 +644,17 @@ impl Rig {
 }
 
 // ---- new thread: prime + language anchor (`_prime_new_thread`) ----
+
+/// `s` as a non-harness turn sends it: the design's F2 line follows the prompt and the memory
+/// suffix, before the language anchor.
+fn with_file_line(s: &str) -> String {
+    format!(
+        "{s}
+
+{}",
+        common::send_file::PROMPT_LINE
+    )
+}
 
 const RULES: &str = "### Project rules
 
@@ -659,11 +684,12 @@ async fn a_new_thread_is_primed_then_its_first_turn_ends_with_the_language_ancho
     assert!(prompts[0].starts_with(&anchor) && prompts[0].ends_with(&anchor));
     assert!(prompts[0].contains(RULES), "{}", prompts[0]);
     assert_eq!(
-        prompts[1],
+        r.raw_prompts()[1],
         format!(
-            "hi
+            "{}
 
-{anchor}"
+{anchor}",
+            with_file_line("hi")
         )
     );
     let sent = r.sent();
@@ -705,13 +731,16 @@ async fn the_memory_suffix_sits_between_the_prompt_and_the_language_anchor() {
     settle(&r.jobs).await;
     let anchor = reply_language_directive("Thai");
     assert_eq!(
-        r.prompts(),
+        r.raw_prompts(),
         [format!(
-            "hi
+            "{}
 
-MEM
+{anchor}",
+            with_file_line(
+                "hi
 
-{anchor}"
+MEM"
+            )
         )]
     );
     // The suffix is built from the bare prompt.
@@ -728,11 +757,12 @@ async fn a_resumed_turn_gets_the_memory_suffix_without_the_anchor() {
     r.jobs.start(job("again", Some(901)), 0);
     settle(&r.jobs).await;
     assert_eq!(
-        r.prompts(),
-        ["again
+        r.raw_prompts(),
+        [with_file_line(
+            "again
 
 MEM"
-        .to_owned()]
+        )]
     );
     assert_eq!(
         *r.backend.suffix_calls.lock().unwrap(),
@@ -755,11 +785,12 @@ async fn a_new_thread_without_sections_skips_the_prime_but_keeps_the_anchor() {
     settle(&r.jobs).await;
     let anchor = reply_language_directive("Thai");
     assert_eq!(
-        r.prompts(),
+        r.raw_prompts(),
         [format!(
-            "hi
+            "{}
 
-{anchor}"
+{anchor}",
+            with_file_line("hi")
         )]
     );
 }
@@ -2180,13 +2211,15 @@ async fn memory_hooks_nudge_the_prompt_and_apply_the_reply_markers() {
     *r.backend.memory.lock().unwrap() = Some(ui.clone());
     r.jobs.start(job("hi", Some(900)), 0);
     settle(&r.jobs).await;
-    let ran = r.backend.calls.lock().unwrap()[0].1.clone();
+    let ran = r.raw_prompts()[0].clone();
+    // The memory nudge is added after the send_file line (`before_turn` runs last).
     assert_eq!(
         ran,
         format!(
-            "hi
+            "{}
 
-{MEMORY_NUDGE}"
+{MEMORY_NUDGE}",
+            with_file_line("hi")
         )
     );
     let answer = r.answer();

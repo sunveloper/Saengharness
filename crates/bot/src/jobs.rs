@@ -591,6 +591,12 @@ impl Drop for Running {
 /// A turn of the goal loop: its own continuation (`TurnKind::GoalLoop`) or the scheduled retry
 /// of a failed one, which the scheduler starts as a `Bot` turn with the exact loop prompt
 /// ([`as_loop_retry`] relabels it `GoalLoop` at start).
+/// The transcript keeps the owner's part: drop the `<send_file>` prompt line (design
+/// send-file-all-backends F2), which `strip_injected_blocks` does not know.
+fn without_file_line(prompt: &str) -> String {
+    prompt.replace(&format!("\n\n{}", common::send_file::PROMPT_LINE), "")
+}
+
 fn is_loop_turn(job: &Job) -> bool {
     job.kind == TurnKind::GoalLoop || job.prompt == goal::GOAL_LOOP_PROMPT
 }
@@ -2417,7 +2423,7 @@ impl Jobs {
                 "transcript: append skipped"
             );
         } else {
-            sessions.append_transcript(cid, backend, &prompt, &result);
+            sessions.append_transcript(cid, backend, &without_file_line(&prompt), &result);
             tracing::info!(
                 job = %id,
                 channel = cid,
@@ -4321,7 +4327,7 @@ impl Jobs {
                 self.p.shared.sessions.append_transcript(
                     marker.channel_id,
                     &marker.backend,
-                    &marker.prompt,
+                    &without_file_line(&marker.prompt),
                     &result,
                 );
                 tracing::info!(
