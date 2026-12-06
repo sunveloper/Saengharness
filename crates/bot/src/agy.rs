@@ -6,6 +6,7 @@
 //! Doc: `docs/agy.md`.
 
 pub mod acp;
+pub mod fast;
 pub mod login;
 pub mod profile;
 pub mod run;

@@ -1108,3 +1108,8 @@ Design: [claude-sdk-protocol](designs/claude-sdk-protocol.md) step 1 (CS.1). Thr
 Design [cli-tool-trimming](designs/cli-tool-trimming.md) round 2. Raw: `spikes/grok_tools/`, `spikes/agy_tools/` (gitignored, not redacted).
 - grok 1.0.97: `--tools` is a top-level flag only (`grok agent [stdio] --tools` = `error: unexpected argument '--tools' found`); top-level `--tools`, `--disallowed-tools`, `--deny` leave `tool_definitions_tokens=9662` (`--debug-file`, `session_context_snapshot`) and turn `inputTokens=18514` unchanged; `--disable-web-search` drops it to 9534 / 17898. Built-in tool list and ACP `_meta."x.ai/tool".name`: see the design.
 - agy 1.5.24: `session/new` `_meta.antigravity.disabledTools` naming `read_file`, `search_web`, `schedule`, `swarm` changed nothing (model listed them, `read_file` ran). ACP `tool_call` has top-level `name`. agy reports no usage in `session/prompt` `_meta`.
+
+## ACP `mcpServers` with agy-fast (2026-12-06)
+- agy CLI on this machine, agy-fast v0.3.4. `initialize` returns no `mcpCapabilities`, yet `session/new` with `mcpServers: [{name: "fast", command: <node>, args: ["<dir>/dist/mcp-server.mjs"], env: [{name, value}]}]` is accepted.
+- One `session/prompt` on `gemini-4-neon-low`: the model called `mcp_fast_batch_search` (title `Run mcp_fast_batch_search`, kind `other`). `session/request_permission` came first; the bot's `permission_answer` answers `allow`. The tool completed and the model listed all 5 tools. Turn: 19,382 input tokens, 14,461 cached.
+- `_meta.antigravity.systemPrompt.append` is advertised, untested; the rules go in the prompt instead. Design: [agy-fast](designs/agy-fast.md).

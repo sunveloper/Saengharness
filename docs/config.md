@@ -221,6 +221,7 @@
   `agy` backend runs over ACP since 2026-12-05 ([agy](agy.md#wiring-backendsagy_turnrs)).
 - `AGY_COMMAND`: agy exe path, spawned as `agy acp` for a turn and `agy acp --login` for `!agy login`, trimmed; unset or blank = `resolve_agy_command` lookup (`<exe dir>\agy.exe`, `~\AppData\Local\agy\bin\agy.exe`, `~\.local\bin\agy.exe`, then PATH via `Program::Agy`). Set = used as-is; a dead absolute path is `ProcessError::NotFound` at spawn ([agy](agy.md)).
 - `AGY_DISABLED_TOOLS` (list) `["schedule", "run_workflow"]`: sent as ACP `_meta.antigravity.disabledTools` on `session/new` and a reopen; `[]`/`""` = no `_meta` ([agy](agy.md#tool-trimming)).
+- `AGY_FAST_DIR` (str) `""`: agy-fast checkout; set = its MCP server goes in `mcpServers` and its rules in the agy prompt, `""` = off. `AGY_FAST_NODE` (str) `node`: node exe. `AGY_FAST_TOOLS` (list) `[]`: tool subset, `[]` = all 5 ([agy](agy.md#agy-fast)).
 - `AGY_MODEL`, trimmed, blank = no `--model` (agy's own `settings.json` decides): kept as the agy env default for the retained `subagent_env` seam only (2026-12-02: no turn runs agy any more).
 - `AGY_TIMEOUT_MS` 3 600 000, clamped 1000..: the limit on one ACP `session/prompt` (past it: `session/cancel`, then the process tree is killed) ([agy](agy.md)).
 - `SAENGHARNESS_GLOBAL_RULES_SYNC` (`[saengharness] global_rules_sync`), default on: on = a new agy conversation rewrites `~/.gemini/GEMINI.md` from the rules payload (`agy::sync_global_rules`); off = global files untouched.
