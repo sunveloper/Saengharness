@@ -7,6 +7,7 @@
 
 pub mod acp;
 pub mod fast;
+pub mod fast_update;
 pub mod login;
 pub mod profile;
 pub mod run;

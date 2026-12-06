@@ -69,7 +69,17 @@ pub fn resolve(enabled: bool, dir_override: &str, data_dir: &Path) -> Option<io:
     if !o.is_empty() {
         return Some(Ok(PathBuf::from(o)));
     }
-    Some(materialize(data_dir))
+    Some(updated_dir(data_dir).map_or_else(|| materialize(data_dir), Ok))
+}
+
+/// The dir `current.json` names (auto-update), when newer than the embedded copy and both files exist.
+fn updated_dir(data_dir: &Path) -> Option<PathBuf> {
+    let ver = super::fast_update::current_version(data_dir)?;
+    if !super::fast_update::newer(&ver, VERSION) {
+        return None;
+    }
+    let dir = data_dir.join("agy-fast").join(ver);
+    (dir.join(ENTRY).is_file() && dir.join(RULES).is_file()).then_some(dir)
 }
 
 /// The server entry point inside an agy-fast checkout.
