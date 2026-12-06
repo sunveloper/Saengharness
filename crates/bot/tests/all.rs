@@ -44,6 +44,7 @@ mod claude_stream;
 mod claude_usage;
 mod claude_warmup;
 mod clear;
+mod cli_update;
 mod codex_app_server;
 mod codex_login;
 mod codex_profile;

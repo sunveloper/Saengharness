@@ -15,6 +15,14 @@ AGY_SUBAGENT_TIMEOUT_S = 180
 AGY_TIMEOUT_MS = 3600000
 AUTO_FOLLOWUP = false
 CLEAR_MAIN_CHANNEL_ON_START = true
+# Backend CLI auto-update (docs/cli-update.md): runs each CLI's own `<cli> update` only while it is not running.
+# Hours between updates (0 = off), minutes between retries of a busy/failed CLI, per-command timeout,
+# delay after boot of the first pass, and the CLIs to keep current (drop a name to leave it alone).
+CLI_UPDATE_CLIS = ["agy", "claude", "codex", "grok"]
+CLI_UPDATE_FIRST_DELAY_S = 600
+CLI_UPDATE_HOURS = 24
+CLI_UPDATE_RETRY_MIN = 30
+CLI_UPDATE_TIMEOUT_S = 300
 # codex backend (docs/codex-cli.md): `codex` exe path, "" = `codex` on PATH.
 CODEX_APPROVAL_POLICY = "never"
 CODEX_COMMAND = ""

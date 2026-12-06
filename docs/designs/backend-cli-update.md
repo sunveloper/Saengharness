@@ -1,6 +1,6 @@
 # Backend CLI auto-update
 
-Status: draft, waiting for owner approval (2026-12-06).
+Status: approved 2026-12-06, built.
 
 ## Goals
 - The bot keeps the 4 backend CLIs current: `agy`, `claude`, `codex`, `grok`.
