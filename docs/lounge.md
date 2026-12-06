@@ -30,7 +30,10 @@ AI Lounge + scheduled tasks. Code:
   -> 201 task, first run `now + interval`. 400: `channel_id must be a non-negative integer`,
   `prompt is required`, `interval_seconds must be an integer >= 60`.
 - DELETE `/api/tasks/{id}` -> `{"status":"deactivated"}` (row deleted); 404 `task not found`;
-  400 `task_id must be an integer`.
+  400 `task_id must be an integer`. Without `content-type: application/json` the request gets
+  415 and the task stays live (seen 2026-12-06: an interval-60 task kept firing).
+- Driving one agent turn from a script: POST a task with `interval_seconds` 60, then DELETE it
+  (with the content-type header) right after the first `scheduler: task fired` log line.
 - `/api/codegraph` dropped (404).
 
 ## Scheduler (`scheduler.rs`)
