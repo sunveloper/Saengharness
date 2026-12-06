@@ -716,6 +716,8 @@ pub struct AcpClient<W: Write> {
     /// `AGY_DISABLED_TOOLS`: sent as `_meta.antigravity.disabledTools` when opening a session;
     /// empty = no `_meta`. Agy only: the Grok flavor sends no `_meta`.
     pub disabled_tools: Vec<String>,
+    /// ACP `mcpServers` sent on every session open (agy-fast, `agy::fast::server`); empty = none.
+    pub mcp_servers: Vec<Value>,
     /// Set by [`AcpClient::with_flavor`]; [`Flavor::Agy`] for [`AcpClient::new`].
     pub flavor: Flavor,
     /// Env lookup for the Grok `authenticate` choice (`XAI_API_KEY`); the process env by default.
@@ -769,6 +771,7 @@ impl<W: Write> AcpClient<W> {
             init: InitInfo::default(),
             cancel_grace: CANCEL_GRACE,
             disabled_tools: Vec::new(),
+            mcp_servers: Vec::new(),
             flavor,
             // silent-ok: unset or non-unicode env var = no API key
             env: Box::new(|k| std::env::var(k).ok()),
@@ -1074,7 +1077,8 @@ impl<W: Write> AcpClient<W> {
             None
         };
         if let (Some(id), Some(method)) = (saved.filter(|s| !s.is_empty()), reopen) {
-            let params = self.with_meta(json!({"sessionId": id, "cwd": cwd, "mcpServers": []}));
+            let params = self
+                .with_meta(json!({"sessionId": id, "cwd": cwd, "mcpServers": self.mcp_servers}));
             match self.request(method, params) {
                 Ok(r) => {
                     acp_log!(self.flavor, info, "session reopened", session = id, method,);
@@ -1089,7 +1093,7 @@ impl<W: Write> AcpClient<W> {
                 }
             }
         }
-        let params = self.with_meta(json!({"cwd": cwd, "mcpServers": []}));
+        let params = self.with_meta(json!({"cwd": cwd, "mcpServers": self.mcp_servers}));
         let r = self.request("session/new", params)?;
         let id = r
             .get("sessionId")
