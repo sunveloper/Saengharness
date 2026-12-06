@@ -96,6 +96,8 @@ fn secrets_dir_missing_refused() {
         "id_rsa",
         "id_ed25519.pub",
         "a.sqlite",
+        "a.db3",
+        "a.sqlite3",
     ] {
         std::fs::write(root.join(name), "s").unwrap();
         assert_eq!(

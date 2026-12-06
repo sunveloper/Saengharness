@@ -131,6 +131,8 @@ fn is_secret_name(path: &Path) -> bool {
         || n.ends_with(".db")
         || n.contains(".db-")
         || n.ends_with(".sqlite")
+        || n.ends_with(".db3")
+        || n.ends_with(".sqlite3")
         || n.ends_with(".pem")
         || n.ends_with(".key")
         || n.starts_with("id_rsa")
