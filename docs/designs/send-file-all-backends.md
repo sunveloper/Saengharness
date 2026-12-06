@@ -83,6 +83,9 @@ Owner request 2026-12-06 (thread TH.. agy, Gemini): the agy answer named `app-re
   the answer are treated as markers (same checks, F3).
 - Risk: a model links files it never meant to send, such as a 43 MB build or a log with tokens.
   The explicit marker is the safe default.
+- Owner 2026-12-06: keep it off. Turning it on, or adding a per-extension link list, was declined.
+  The trigger was an agy answer that linked 5 source files it planned to edit and sent nothing.
+  Links to source files are references, not files to send. A file the owner wants needs `<send_file>`.
 
 ### F7: logging
 - INFO `op=send_file.parse backend=<b> count=<n>`, `op=send_file.upload name size cap outcome`.
