@@ -1074,3 +1074,24 @@ this page is only for what bites every task. Append; correct a fact only with "(
 - Fix: `git merge-base --is-ancestor <b> origin/main`, `git status --porcelain` empty, then
   `git worktree remove <dir>` + `git branch -D <b>` (both run with `git -C <main checkout>`).
 - Lesson: name each leftover at handover; check it against `origin/main`, not local `main`.
+- 2026-12-07: `git branch -d` also refuses a branch whose upstream `origin/<b>` was deleted
+  (`not yet merged to refs/remotes/origin/<b>`) even when merged to HEAD; after the
+  `--is-ancestor origin/main` check, `-D` is safe.
+
+## `cargo xtask test --all` failures that were stale tests, not product bugs (2026-12-07)
+- `session_rules::main_payload_stays_in_budget_and_has_no_leanrea_block`: `backend_rules.md is
+  21665 B, budget 21000 B`. Root cause (confirmed): `include_str!` of a CRLF checkout (`* text=auto`)
+  counts one `\r` per line (~300 B), plus real growth. Fix: the test counts bytes without `\r`;
+  `backend_rules.md` trimmed to 20,863 B. Lesson: a byte budget on a text asset counts LF bytes.
+- `web_docs::every_source_that_mounts_a_route_is_scanned`: new routers (`keeper/api.rs`,
+  `send_file.rs`) shipped without rows in `SOURCES`, `web_docs::ROUTES`, `docs/web-routes.md`,
+  `docs/openapi.yaml`. Lesson: a new `.route(` updates all four in the same change.
+- `tools_exec::bash::stdin_feeds_the_process_body_without_shell_quoting`: stdout `4` not `1` under a
+  bot turn. Root cause (confirmed): `terminal.rs` `KEPT_ENV_VARS` keeps `SAENGHARNESS_KEEP_URL|TOKEN|EXE`
+  through `scrub_env`; the test's grep did not exclude them. Lesson: a host-env test excludes every
+  kept var; adding to `KEPT_ENV_VARS` updates that test.
+- `diag_cli::smoke_agy_retries_a_capacity_error_once`: `no model x effort combo matches the filters`.
+  Root cause (confirmed): hardcoded `gemini-3.8-flash`, dropped from `agy::profile::MODELS`. Fix: the
+  test reads the id from `MODELS`. Lesson: tests name models from the live table, never a literal.
+- Brief gotcha: root-package tests aggregate under `--test all` (`tests/diag_cli.rs` is a module);
+  the `agent` tool refuses `--test diag_cli`.

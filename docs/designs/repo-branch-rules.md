@@ -1,4 +1,4 @@
-# Design: follow the repo's own branch rules (rev 1)
+# Design: follow the repo's own branch rules (rev 1, approved and built 2026-12-07)
 
 Owner gate 2026-12-07: some repos forbid a direct commit or push on `main` and enforce a
 branch-name format with git hooks. The bot does not guard this itself; the repo's hooks are the
