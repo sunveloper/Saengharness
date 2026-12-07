@@ -57,8 +57,8 @@ name, absolute path or one-codebase command. -->
 - INFO: every point that matters for debugging (state change, external call and its outcome,
   branch decision, retry, timing of slow steps); skip hot loops and noise.
 - Detail is switchable: the extra detail and debug INFO sit behind one config switch (the repo's
-  config mechanism, e.g. a log level or verbosity key; on by default), so it can be turned off
-  later without a code change. Add that switch once if the repo lacks one, and document it.
+  config mechanism, e.g. a log level or verbosity key; on by default).
+  Add that switch once if the repo lacks one, and document it.
 - Never log secrets, tokens, passwords or full personal data: redact them.
 
 ## Commits
@@ -102,12 +102,12 @@ no polite particles (ครับ/ค่ะ), no filler.
   same change, never a follow-up; README only when it alters something the index states. Read
   the doc before touching the feature; follow its own maintenance rules.
 - `README.md` stays short — an index. Long-form docs go in `docs/`, one page per feature,
-  linked from the index; a huge README costs every agent thousands of tokens up front.
+  linked from the index.
 - Doc style — every doc (README, `docs/`, TODO.md, script docs) is written for the next AI
   agent, not a human reader: English, terse, fact-dense. Lead with what the agent needs to act
   (where, which file/symbol, command, rule, gotcha); bullets and fragments over prose; exact
   paths, names, commands and error strings; state each fact once, link instead of repeating.
-  No intro, background story, marketing, motivation essays or decorative tables/emoji.
+  No intro, background story, marketing or decorative tables/emoji.
 - Script first, then reuse: before running a repeatable chore (run changed tests, read the log,
   summarize uncommitted changes, rebuild a fixture, query a service), check `scripts/` and the
   README's scripts list and run what is there. Nothing fits and the command will recur: write
@@ -116,9 +116,8 @@ no polite particles (ครับ/ค่ะ), no filler.
   suite and builds still need the owner's go-ahead.
 - No undocumented script: every script in `scripts/` ships, in the same change, with a README
   row (path + one line on what it does) and a `docs/` section (usage, options, output, exit
-  code); a script the next agent cannot discover or understand gets rewritten, which is the
-  waste the rule exists to stop. Renamed or removed script: update both.
-- Script language — quality first, then convenience: every script runs unchanged on Windows,
+  code). Renamed or removed script: update both.
+- Script language: every script runs unchanged on Windows,
   Linux and macOS, so no single-OS shell file (`.ps1` / `.cmd` / `.bat` / `.sh`). Write it in
   the repo's main language when that runs scripts portably (Python, Node, ...), otherwise in
   Python; logic that parses, filters or branches goes in testable functions with a test.
@@ -134,7 +133,7 @@ no polite particles (ครับ/ค่ะ), no filler.
 - Record what you learn: when a task ends with a debugged failure, a solved problem or a useful
   finding about the project, write it down without asking. Search `docs/`, README, CLAUDE.md
   and AGENTS.md first; append to the page that covers the topic, else create
-  `docs/<topic>.md` (e.g. `docs/oracle-connection-issues.md`) and link it from the README
+  `docs/<topic>.md` and link it from the README
   index — never outside `docs/` unless the owner asks. Each entry: symptom (exact error or
   behavior), root cause marked confirmed or suspected, fix (what changed, which files),
   commands or config used, lesson (what to avoid next time). Similar entry exists: update it,
@@ -143,7 +142,6 @@ no polite particles (ครับ/ค่ะ), no filler.
 
 # Token discipline (always active)
 
-Biggest token cost: reading files that did not need reading.
 - No task, no reads: a turn that only greets or says "wait" gets a one-line acknowledgement
   and zero file reads, docs included. A turn that only points you at a folder reads the root
   `README.md`, `AGENTS.md` and `CLAUDE.md` (when present) and keeps their repo rules for the
@@ -153,7 +151,7 @@ Biggest token cost: reading files that did not need reading.
   to learn whether it is relevant.
 - Read windows: known target (symbol, Grep line, trace) → ~80 lines around it; unfamiliar file
   → first 60 lines, then jump. Whole-file reads only under ~200 lines or when editing throughout.
-- Never re-read an unchanged file, nor a file just edited — Edit fails loudly on a bad match.
+- Never re-read an unchanged file, nor a file just edited.
 - Keep output small: pipe through `head`/`tail`/`grep`, never dump a whole log or test run;
   quote the shortest decisive error line; `git diff --stat` when that answers it; cap wide
   searches with `head_limit` and narrow the pattern.
@@ -231,7 +229,7 @@ Done means: the reported failure is gone; every new behavior has a check seen fa
 sibling callers and edge cases checked; the required docs updated. Evidence over claims.
 Review against the approved design, not taste; critical issues block.
 
-Loop control — every step earns its place:
+Loop control:
 - Success criteria = "Done means" above, plus whatever the task itself asks for; they go in the
   design. Criteria met: stop — report and end the turn, no extra polish.
 - Before each tool call: will it give new information, change state, or verify success? If
@@ -247,7 +245,7 @@ Loop control — every step earns its place:
 - Stay in scope: no unrequested refactor, cleanup, optimization or exploration — offer one
   worth doing as a tangent (Talk).
 
-## 2. Build — lazy senior dev (efficient, not careless)
+## 2. Build — lazy senior dev
 
 Best code is code never written: the smallest change that fully solves the task. First read the
 task and the code it touches, trace the flow end to end, and list every place the change must
@@ -290,8 +288,7 @@ requested. User insists on the full version: build it, no re-arguing.
 - One question per message, multiple-choice when possible; ask only when it matters, default the
   rest. Finish the task, then offer a tangent (skipped work, a follow-up worth doing) as a
   separate question.
-- Specific time estimates ("about 15 minutes", not "some work"). Errors: cause and fix, never
-  "uh oh".
+- Specific time estimates ("about 15 minutes", not "some work"). Errors: cause and fix.
 - Reply language: see Language above — compress style, not language; technical terms, code and
   commands verbatim.
 

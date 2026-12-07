@@ -231,13 +231,14 @@ fn shipped_sub_agent_payload_is_a_real_child_payload() {
 /// Token budget (docs/designs/token-efficiency.md P0.5): the always-sent main payload stays under
 /// its size cap (20,613 B at the 2026-11-29 refresh, rounded up to the next 1,000 B), and the
 /// on-demand reverse-engineering block lives in the `leanrea` skill, not in the payload.
+/// Size counts bytes without `\r`: `* text=auto` gives a CRLF checkout on Windows, LF elsewhere.
 #[test]
 fn main_payload_stays_in_budget_and_has_no_leanrea_block() {
     const BUDGET_BYTES: usize = 21_000;
+    let size = BACKEND_RULES.bytes().filter(|&b| b != b'\r').count();
     assert!(
-        BACKEND_RULES.len() <= BUDGET_BYTES,
-        "backend_rules.md is {} B, budget {BUDGET_BYTES} B",
-        BACKEND_RULES.len()
+        size <= BUDGET_BYTES,
+        "backend_rules.md is {size} B (LF), budget {BUDGET_BYTES} B"
     );
     assert!(
         !BACKEND_RULES.contains("# leanrea"),
