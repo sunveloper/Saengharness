@@ -1450,7 +1450,7 @@ impl Bot {
     /// every thread under `channel` idle for `THREAD_IDLE_DELETE_DAYS`. Returns (deleted,
     /// failed); None when the listing failed.
     pub async fn clean_idle_threads(&self, channel: Id<ChannelMarker>) -> Option<(usize, usize)> {
-        let threads = match self.out.threads(channel).await {
+        let threads = match crate::thread_presence::listed(&self.out, channel).await {
             Ok(threads) => threads,
             Err(error) => {
                 tracing::warn!(

@@ -23,7 +23,7 @@ use crate::kanban::{
 };
 use crate::kanban_api::Hooks;
 use crate::kill_job::JobProcs;
-use crate::out::{ChannelState, DISCORD_CHUNK_SIZE, Message, Out, chunk_text};
+use crate::out::{DISCORD_CHUNK_SIZE, Message, Out, chunk_text};
 use crate::session::SessionStore;
 use crate::t;
 use crate::thread_naming::format_thread_name;
@@ -915,10 +915,9 @@ impl Host for LiveHost {
             let Some(channel) = channel_id(thread) else {
                 return false;
             };
-            matches!(
-                self.out.channel_state(channel).await,
-                Ok(ChannelState::Open)
-            )
+            crate::thread_presence::presence(&self.out, channel)
+                .await
+                .is_ok_and(crate::thread_presence::accepts_posts)
         })
     }
 

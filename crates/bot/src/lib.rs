@@ -125,6 +125,7 @@ pub mod storage_cleanup;
 pub mod tag_block;
 pub mod terminal;
 pub mod thread_naming;
+pub mod thread_presence;
 pub mod thread_settings;
 pub mod tool_ui;
 pub mod tray;

@@ -149,7 +149,7 @@ impl Host for LiveHost {
             let Some(id) = channel_id(channel) else {
                 return Some(ChannelState::Gone);
             };
-            self.out.channel_state(id).await.ok()
+            crate::thread_presence::presence(&self.out, id).await.ok()
         })
     }
 
