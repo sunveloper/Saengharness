@@ -1168,7 +1168,12 @@ Phase 2 of [thread-settings](designs/thread-settings.md) (P0-P10, built 2026-12-
   repo-agnostic exceptions in `assets/prompts/{backend_rules,sub_agent_rules}.md` and
   `skills/self-repair/SKILL.md`.
 - Known limits: the env is a convention (a hand-set env passes the hooks; the push card is the
-  hard gate); owner edits during a task mix with the agent's (the card says so; the drift base
+  hard gate); a foreign repo whose hooks forbid commits on `main` or enforce a branch-name format
+  rejects the in-place commit on `main`, and a worktree branch name `YYYY-MM-DD-HHMMSS` is
+  hardcoded (`phase::integration_worktree`, `worktree::next_free_name`); a renamed integration
+  branch breaks `merge_branch`/`merge_main`/cleanup (they compare `task.work_branch`). Planned:
+  [repo-branch-rules](designs/repo-branch-rules.md) (no bot guard, the LLM follows the repo's
+  rules); owner edits during a task mix with the agent's (the card says so; the drift base
   hides only edits before intake).
 - Tests: harness `tools_agents::{in_place_bare_editing_child_is_allowed_and_cwd_new_is_refused,
   editor_lock_refuses_a_second_editor_fg_and_bg_but_not_a_reader, editor_lock_is_released_after_kill,
