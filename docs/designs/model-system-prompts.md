@@ -1,6 +1,6 @@
 # Design: per-model system prompt files (Anvil)
 
-Status: revision 2, proposed 2026-12-07. Owner answers so far: the file goes first in the system message (gate A); files are embedded at build time (revise 1); the file has the highest priority, nothing may override it (revise 1).
+Status: revision 2, approved and built 2026-12-07 (W1 harness, W2 embed/pin/env, W3 dashboard; branch `2026-12-07-224558`). Owner answers so far: the file goes first in the system message (gate A); files are embedded at build time (revise 1); the file has the highest priority, nothing may override it (revise 1).
 
 ## Goals
 - The owner keeps system prompt files in `assets/system-prompts/<name>.md`, one per model (first: `GLM-5.3-Flash.md`). They are embedded in the exe at build time.

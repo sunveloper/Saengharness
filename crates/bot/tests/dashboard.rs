@@ -2095,3 +2095,151 @@ async fn pin_the_dashboard_components() {
     let dir = rig.dir.path().display().to_string();
     crate::components::pin("dashboard", &sent, &[&dir]);
 }
+
+// ── 📝 system prompt select ──────────────────────────────────────────────
+
+const PROMPTS: &[(&str, &str)] = &[("A.md", "x"), ("B.md", "y")];
+
+/// The `default` option value of the 📝 select; `None` = no such select.
+fn sysprompt_default(components: &[Component]) -> Option<String> {
+    components
+        .iter()
+        .flat_map(|component| match component {
+            Component::ActionRow(row) => row.components.clone(),
+            _ => Vec::new(),
+        })
+        .find_map(|component| match component {
+            Component::SelectMenu(menu) if menu.custom_id == id("sysprompt") => Some(
+                menu.options
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|option| option.default)
+                    .map(|option| option.value),
+            ),
+            _ => None,
+        })
+        .map(|value| value.unwrap_or_default())
+}
+
+/// D3: anvil + 2 embedded files = a 📝 select (none, A, B) after the profile selects, default =
+/// the stored name; a click writes `[anvil] system_prompt` and the repaint (select default and
+/// embed line, one resolver) shows it.
+#[tokio::test(start_paused = true)]
+async fn anvil_system_prompt_select_lists_the_files_and_a_pick_writes_the_key() {
+    let _en = bot::i18n::scoped(bot::i18n::Lang::En);
+    bot::system_prompts::set_embedded_for_thread(Some(PROMPTS));
+    let mut env = models_fake::blank();
+    let config =
+        models_fake::with_profiles(&mut env, &["a"], "[anvil]\nsystem_prompt = \"A.md\"\n", "a");
+    let (rig, _env) = rig_on("anvil", env);
+    rig.dashboard.update().await;
+    {
+        let state = rig.fake.lock();
+        let components = &state.sent[1].1.components;
+        assert_eq!(
+            options_of(components, "sysprompt"),
+            ["__none__", "A.md", "B.md"]
+        );
+        assert_eq!(sysprompt_default(components).as_deref(), Some("A.md"));
+        let status = description(&state.sent[1].1);
+        assert!(status.contains("\n📝 System prompt: **A**"), "{status}");
+    }
+    let mut pick = click(&id("sysprompt"), 1002, OWNER);
+    pick.values = vec!["B.md".to_owned()];
+    rig.router().click(pick).await;
+    settle(&rig.queue).await;
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(text.contains("system_prompt = \"B.md\""), "{text}");
+    {
+        let state = rig.fake.lock();
+        let edit = edit_of(&state.edits, BACKEND);
+        assert_eq!(
+            sysprompt_default(edit.components.as_ref().expect("components")).as_deref(),
+            Some("B.md")
+        );
+        let status = edit.embeds.as_ref().expect("embeds")[0]
+            .description
+            .clone()
+            .unwrap_or_default();
+        assert!(status.contains("📝 System prompt: **B**"), "{status}");
+    }
+    let mut clear = click(&id("sysprompt"), 1002, OWNER);
+    clear.values = vec!["__none__".to_owned()];
+    rig.router().click(clear).await;
+    settle(&rig.queue).await;
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(text.contains("system_prompt = \"\""), "{text}");
+    bot::system_prompts::set_embedded_for_thread(None);
+}
+
+/// AGENTS.md "UI state comes from one source": a stored name that is not embedded renders as
+/// none in the select AND the embed line.
+#[tokio::test(start_paused = true)]
+async fn a_stored_system_prompt_that_is_not_embedded_renders_none_in_both_places() {
+    let _en = bot::i18n::scoped(bot::i18n::Lang::En);
+    bot::system_prompts::set_embedded_for_thread(Some(PROMPTS));
+    let mut env = models_fake::blank();
+    models_fake::with_profiles(
+        &mut env,
+        &["a"],
+        "[anvil]\nsystem_prompt = \"Gone.md\"\n",
+        "a",
+    );
+    let (rig, _env) = rig_on("anvil", env);
+    rig.dashboard.update().await;
+    {
+        let state = rig.fake.lock();
+        assert_eq!(
+            sysprompt_default(&state.sent[1].1.components).as_deref(),
+            Some("__none__")
+        );
+        let status = description(&state.sent[1].1);
+        assert!(status.contains("📝 System prompt: **none**"), "{status}");
+    }
+    bot::system_prompts::set_embedded_for_thread(None);
+}
+
+/// No embedded file = no select and no line; any other backend = none either.
+#[tokio::test(start_paused = true)]
+async fn the_system_prompt_select_needs_anvil_and_embedded_files() {
+    bot::system_prompts::set_embedded_for_thread(Some(&[]));
+    let mut env = models_fake::blank();
+    models_fake::with_profiles(&mut env, &["a"], "", "a");
+    let (rig, _env) = rig_on("anvil", env);
+    rig.dashboard.update().await;
+    {
+        let state = rig.fake.lock();
+        assert_eq!(sysprompt_default(&state.sent[1].1.components), None);
+        assert!(!description(&state.sent[1].1).contains("📝"));
+    }
+    bot::system_prompts::set_embedded_for_thread(Some(PROMPTS));
+    let (rig, _env) = rig_on("claude", models_fake::env("gemini-3.8-flash"));
+    rig.dashboard.update().await;
+    {
+        let state = rig.fake.lock();
+        assert_eq!(sysprompt_default(&state.sent[1].1.components), None);
+        assert!(!description(&state.sent[1].1).contains("📝"));
+    }
+    bot::system_prompts::set_embedded_for_thread(None);
+}
+
+/// anvil + a provider with efforts + files = backend, provider, model, effort, system prompt.
+#[tokio::test(start_paused = true)]
+async fn anvil_with_efforts_and_system_prompts_fills_exactly_five_rows() {
+    bot::system_prompts::set_embedded_for_thread(Some(PROMPTS));
+    let mut env = models_fake::blank();
+    models_fake::with_config(
+        &mut env,
+        &ZAI_CC.replace("default_profile = \"gone\"", "default_profile = \"cc\""),
+        "",
+    );
+    let (rig, _env) = rig_on("anvil", env);
+    rig.dashboard.update().await;
+    {
+        let state = rig.fake.lock();
+        let rows = &state.sent[1].1.components;
+        assert_eq!(rows.len(), 5, "{rows:?}");
+        assert_eq!(sysprompt_default(rows).as_deref(), Some("__none__"));
+    }
+    bot::system_prompts::set_embedded_for_thread(None);
+}

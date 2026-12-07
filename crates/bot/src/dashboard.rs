@@ -29,6 +29,7 @@ use crate::profile_panel::{self, Target};
 use crate::profiles::{self, Resolved};
 use crate::report::{self, Daily, Outcome};
 use crate::router::Click;
+use crate::system_prompts;
 use crate::t;
 use crate::thread_naming;
 use common::config::profiles::Catalog;
@@ -89,8 +90,17 @@ const EFFORT: &str = "effort";
 /// Action of the provider select (harness): a pick restores that provider's last profile
 /// ([`profiles::Profiles::set_provider`]).
 const PROVIDER: &str = "provider";
+/// Action of the 📝 system prompt select (anvil): a pick writes `[anvil] system_prompt`
+/// ([`system_prompts::set_pick`]).
+const SYSPROMPT: &str = "sysprompt";
+/// The 📝 select value for "no system prompt".
+const SYSPROMPT_NONE: &str = "__none__";
 /// The select value that clears the stored pick (back to the backend's env default).
 const MODEL_DEFAULT: &str = "__default__";
+/// A system prompt file name as shown: without `.md`.
+fn prompt_label(name: &str) -> &str {
+    name.strip_suffix(".md").unwrap_or(name)
+}
 /// The model line when a backend gets no model flag.
 fn no_model() -> &'static str {
     t!(th: "default ของ CLI (ไม่ส่ง --model)", en: "CLI default (no --model)")
@@ -558,6 +568,7 @@ impl Dashboard {
             }
             BACKEND => self.pick_backend(&click).await,
             PROVIDER => self.pick_provider(&click).await,
+            SYSPROMPT => self.pick_system_prompt(&click).await,
             MODEL => self.pick_model(&click).await,
             EFFORT => self.pick_effort(&click).await,
             REPORT => self.daily_report(&click).await,
@@ -611,6 +622,24 @@ impl Dashboard {
     /// The profile file handle, whatever the backend (the ⚙️ panel edits it on any backend).
     fn profile_file(&self) -> Option<&profiles::Profiles> {
         self.panel.models.as_ref()?.profiles.as_ref()
+    }
+
+    /// 📝 `(embedded names, the pick a new thread gets)` for anvil with a profile file wired and
+    /// at least one embedded file; `None` otherwise. The one resolver the 📝 select and the
+    /// embed line both read ([`system_prompts::new_thread_pick_at`], also the turn's reader).
+    fn system_prompt_pick(&self) -> Option<(Vec<String>, Option<String>)> {
+        if (self.panel.backend)() != ANVIL {
+            return None;
+        }
+        let file = self.profile_file()?;
+        let names = system_prompts::names();
+        if names.is_empty() {
+            return None;
+        }
+        Some((
+            names,
+            system_prompts::new_thread_pick_at(file.config_file()),
+        ))
     }
 
     /// [`select_prices`] of the profile file; none = the embedded table.
@@ -824,6 +853,17 @@ impl Dashboard {
             .map(|label| format!("\n🧮 Model: **{label}**"))
             // silent-ok: no model label means no model line
             .unwrap_or_default();
+        // 📝 line after the model line, before the mode line; anvil with embedded files only.
+        let model_line = match self.system_prompt_pick() {
+            Some((_, pick)) => {
+                let shown = pick.as_deref().map_or_else(
+                    || t!(th: "ไม่ใช้", en: "none").to_owned(),
+                    |name| prompt_label(name).to_owned(),
+                );
+                format!("{model_line}\n📝 System prompt: **{shown}**")
+            }
+            None => model_line,
+        };
         // Same resolution as `Backends::agent_mode`: an unresolved profile keeps today's `true`.
         let profile_ok = self
             .harness_profile()
@@ -1236,6 +1276,37 @@ impl Dashboard {
         self.repaint().await;
     }
 
+    /// 📝 select (anvil): the system prompt file a NEW thread gets (`__none__` = none), written to
+    /// `[anvil] system_prompt`; then a repaint from the resolver.
+    async fn pick_system_prompt(&self, click: &Click) {
+        self.ack(&click.interaction).await;
+        let value = click.values.first().map_or("", String::as_str);
+        let name = (value != SYSPROMPT_NONE && !value.is_empty()).then_some(value);
+        let picked = self
+            .profile_file()
+            .ok_or_else(|| t!(th: "❌ ไม่มีไฟล์ profile", en: "❌ No profile file").to_owned())
+            .and_then(|file| system_prompts::set_pick(file.config_file(), name));
+        match picked {
+            Ok(()) => tracing::info!(
+                op = "system_prompt.pick",
+                file = name.unwrap_or("none"),
+                outcome = "saved",
+                "dashboard: system prompt picked"
+            ),
+            Err(error) => {
+                tracing::warn!(
+                    op = "system_prompt.pick",
+                    file = name.unwrap_or("none"),
+                    outcome = "rejected",
+                    error,
+                    "dashboard: system prompt pick rejected"
+                );
+                self.reply_error(error).await;
+            }
+        }
+        self.repaint().await;
+    }
+
     /// 🤖 select: the backend new threads in the main channel get (`!<backend>` there). Then a
     /// repaint from the resolver.
     async fn pick_backend(&self, click: &Click) {
@@ -1411,7 +1482,51 @@ impl Dashboard {
                 ));
             }
         }
+        if let Some((names, pick)) = self.system_prompt_pick() {
+            // Discord allows 5 action rows; anvil holds backend, provider, model, effort + this.
+            if rows.len() >= 5 {
+                tracing::warn!(
+                    op = "system_prompt.select",
+                    outcome = "skipped",
+                    rows = rows.len(),
+                    "dashboard: no room for the system prompt select"
+                );
+            } else {
+                rows.push(self.system_prompt_select(&names, pick.as_deref()));
+            }
+        }
         rows
+    }
+
+    /// 📝 select: "none" then one option per embedded file; `default` = `pick`
+    /// ([`Self::system_prompt_pick`]), none when it is `None`.
+    fn system_prompt_select(&self, names: &[String], pick: Option<&str>) -> Component {
+        let choice = |label: &str, value: &str, default: bool| model_pick::SelectChoice {
+            label: label.to_owned(),
+            value: value.to_owned(),
+            emoji: String::new(),
+            description: None,
+            default,
+        };
+        let mut choices = vec![choice(
+            t!(th: "ไม่ใช้ system prompt", en: "No system prompt"),
+            SYSPROMPT_NONE,
+            pick.is_none(),
+        )];
+        choices.extend(
+            names
+                .iter()
+                .map(|name| choice(prompt_label(name), name, pick == Some(name.as_str()))),
+        );
+        let current = pick.map_or_else(|| t!(th: "ไม่ใช้", en: "none"), prompt_label);
+        select(
+            SYSPROMPT,
+            t!(
+                th: format!("📝 System prompt (ปัจจุบัน: {current})"),
+                en: format!("📝 System prompt (now: {current})"),
+            ),
+            options(choices),
+        )
     }
 
     /// 🤖 select options: each backend, default = the resolved one.

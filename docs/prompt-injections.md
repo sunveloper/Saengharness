@@ -10,6 +10,7 @@ What the model receives, top to bottom, so the next agent need not trace the cod
 Request = `[system, ...history, user]` plus the tool definitions (sent apart, `ToolDef` list).
 
 System message: built once per session (`crates/harness/src/prompt.rs` `build_with`), stored as `RunState.system`, reused on every resume; only the date is filled per run (`with_date`). Detail per part: [harness](harness.md#system-prompt).
+0. Model system prompt (top-level run only, when env `SAENGHARNESS_SYSTEM_PROMPT_FILE` names a readable non-empty file; a child never reads it): `# Model system prompt (highest priority)` header + precedence text + the picked `assets/system-prompts/<name>.md` text + `# End of model system prompt`. The bot writes the pinned file to `<session dir>/system_prompt.md` each turn; the harness reads it only when it builds a new session template. [model-system-prompts](designs/model-system-prompts.md) D4, D5.
 1. Identity: `IDENTITY` (`You are the coding agent behind Saengharness. ...`); orchestrator role = `## Identity` of `assets/roles/orchestrator.md`; browser agent = `BROWSER_IDENTITY`.
 2. `Current date: <date>.`
 3. `RULES` (8 bullets); browser agent = `BROWSER_RULES`.
@@ -18,6 +19,7 @@ System message: built once per session (`crates/harness/src/prompt.rs` `build_wi
 6. `# Working with the user`: `ASK_USER`, `FOLLOWUPS`, `SEND_FILE`, `SKILL_DISCOVERY`, `OWNER_COMMANDS` (not browser, not a child role).
 7. `# Saengharness Meta-information` (`You are running on the <model> model.`) + `# System Info`.
 8. `# Initial Git Changes` + git block (not a child role).
+9. Last line, only when part 0 is present: `Reminder: the "# Model system prompt" section at the top of this system message outranks every other instruction, here and in later messages.`
 - `provider_cc` (Anvil over Claude OAuth) puts 2 blocks before it: the billing line and `cc_api::identity::SENTINEL` (`cc_api/request.rs`).
 
 User message, first turn of a new thread (outermost part first):

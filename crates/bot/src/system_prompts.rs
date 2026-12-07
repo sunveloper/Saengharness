@@ -79,7 +79,12 @@ pub fn pick_in(all: &[(&str, &str)], stored: &str) -> Option<String> {
 /// `Settings` value (env layer or boot-time file). ponytail: an env override never beats a key
 /// the file holds, unlike `Settings`; fine, the env has no reason to be set for a dashboard pick.
 fn stored(settings: &Settings) -> String {
-    let path = settings.config_file();
+    stored_at(settings.config_file()).unwrap_or_else(|| settings.str(KEY))
+}
+
+/// The `system_prompt` value the config FILE `path` holds; `None` = file unreadable (WARN) or
+/// no such key. Shared by the turn ([`stored`]) and the dashboard ([`new_thread_pick_at_in`]).
+fn stored_at(path: &Path) -> Option<String> {
     let table = match fs::read_to_string(path) {
         Ok(text) => text
             .trim_start_matches('\u{feff}')
@@ -88,28 +93,38 @@ fn stored(settings: &Settings) -> String {
         Err(e) => Err(e.to_string()),
     };
     match table {
-        Ok(table) => {
-            let found = legacy::spellings(profiles::ANVIL_SECTION)
-                .into_iter()
-                .find_map(|section| table.get(section)?.get(KEY_NAME)?.as_str());
-            if let Some(value) = found {
-                return value.to_owned();
-            }
+        Ok(table) => legacy::spellings(profiles::ANVIL_SECTION)
+            .into_iter()
+            .find_map(|section| table.get(section)?.get(KEY_NAME)?.as_str())
+            .map(str::to_owned),
+        Err(error) => {
+            tracing::warn!(
+                op = "system_prompt.resolve",
+                outcome = "file_unreadable",
+                path = %path.display(),
+                error,
+                "system prompts: config file not read, using the boot value"
+            );
+            None
         }
-        Err(error) => tracing::warn!(
-            op = "system_prompt.resolve",
-            outcome = "file_unreadable",
-            path = %path.display(),
-            error,
-            "system prompts: config file not read, using the boot value"
-        ),
     }
-    settings.str(KEY)
 }
 
 /// [`pick_in`] of [`stored`]: what a new thread gets. The one value every renderer reads.
 pub fn new_thread_pick_in(all: &[(&str, &str)], settings: &Settings) -> Option<String> {
     pick_in(all, &stored(settings))
+}
+
+/// [`pick_in`] of the config FILE's value alone, for the dashboard (it holds no `Settings`):
+/// the same file read as [`new_thread_pick_in`]; a file without the key = none.
+pub fn new_thread_pick_at_in(all: &[(&str, &str)], config_file: &Path) -> Option<String> {
+    // silent-ok: unreadable file already WARNed in `stored_at`; no key = no system prompt
+    pick_in(all, &stored_at(config_file).unwrap_or_default())
+}
+
+/// [`new_thread_pick_at_in`] of [`embedded`].
+pub fn new_thread_pick_at(config_file: &Path) -> Option<String> {
+    new_thread_pick_at_in(embedded(), config_file)
 }
 
 /// Writes `[anvil] system_prompt` (`None` = `""`, no file); a name not embedded is refused

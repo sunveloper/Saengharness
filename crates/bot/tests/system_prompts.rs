@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use bot::system_prompt_pack::{CODE_FILE, build, code, list};
 use bot::system_prompts::{
-    MAX_NAMES, NONE_PIN, names_in, new_thread_pick_in, pick_in, pin_value, set_pick_in, text_in,
-    turn_file,
+    MAX_NAMES, NONE_PIN, names_in, new_thread_pick_at_in, new_thread_pick_in, pick_in, pin_value,
+    set_pick_in, text_in, turn_file,
 };
 use common::config::{load, picks};
 
@@ -139,6 +139,33 @@ fn set_pick_writes_a_covered_key_and_the_resolver_reads_the_file_each_call() {
     assert!(picks::covers("harness", "system_prompt"), "old spelling");
     set_pick_in(FILES, &config, None).unwrap();
     assert_eq!(new_thread_pick_in(FILES, &settings), None);
+}
+
+/// The dashboard reads the file alone (no `Settings`), the turn reads `Settings` + the file: both
+/// give one answer, also for a name not embedded and for a file without the key.
+#[test]
+fn the_dashboard_reader_and_the_turn_reader_agree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("config.toml");
+    for text in [
+        "[anvil]\nsystem_prompt = \"A.md\"\n",
+        "[anvil]\nsystem_prompt = \"Gone.md\"\n",
+        "[harness]\nsystem_prompt = \"B.md\"\n",
+        "[anvil]\nvision = true\n",
+    ] {
+        std::fs::write(&config, text).unwrap();
+        let settings = load(&config, |_| None).unwrap();
+        assert_eq!(
+            new_thread_pick_at_in(FILES, &config),
+            new_thread_pick_in(FILES, &settings),
+            "{text}"
+        );
+    }
+    std::fs::write(&config, "[anvil]\nsystem_prompt = \"B.md\"\n").unwrap();
+    assert_eq!(
+        new_thread_pick_at_in(FILES, &config).as_deref(),
+        Some("B.md")
+    );
 }
 
 #[test]

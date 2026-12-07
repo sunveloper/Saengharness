@@ -8,7 +8,7 @@ result with measured numbers; a fully ticked section moves verbatim to `docs/don
 ## Open work — per-model system prompt files, Anvil (owner 2026-12-07, design approved rev 2: docs/designs/model-system-prompts.md, branch 2026-12-07-224558)
 - [x] W1 harness prepends `SAENGHARNESS_SYSTEM_PROMPT_FILE` with a highest-priority header + closing reminder (D5) — verify: `cargo test -p harness --test all system_prompt`. Done 2026-12-07: reviewer pass, `a51ceaf`.
 - [x] W2 embed `assets/system-prompts/*.md` at build, `[anvil] system_prompt` resolver, thread pin, turn env (D1, D2, D4) — verify: `cargo test -p bot --test all system_prompts backends`. Done 2026-12-07: system_prompts 9, config_picks 7, backends 165 passed; reviewer pass; `3cdf25a`. Test seam: `system_prompts::set_embedded_for_thread`.
-- [ ] W3 dashboard select + embed line (D3) — verify: `cargo test -p bot --test all dashboard`.
+- [x] W3 dashboard select + embed line (D3) — verify: `cargo test -p bot --test all dashboard`. Done 2026-12-07: dashboard 106, system_prompts 11 passed; reviewer pass. Open: no live Discord click; no real `.md` file built in yet (owner adds `GLM-5.3-Flash.md`, then `cargo xtask install`).
 
 ## Open work — agy ACP backend (owner 2026-12-04, design docs/designs/agy-acp-backend.md)
 - [x] W1 ACP client `crates/bot/src/agy/acp.rs` (design steps 1-2): handshake, session open/reopen with fallback, one prompt turn, permission answers, timeout cancel, `authRequired`, quota/verification text classes — verify: `cargo test -p bot --test all agy_acp`. Done 2026-12-04: 13 passed, 0 failed. Spike: CLI not signed in, only `initialize` + `authRequired` recorded ([spikes](docs/spikes.md#agy-acp-2026-12-04)).
