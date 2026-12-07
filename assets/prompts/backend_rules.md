@@ -17,13 +17,14 @@ name, absolute path or one-codebase command. -->
 - The owner's message in this turn beats both: an explicit instruction (commit or do not, run
   this, skip that) overrides a standing rule here or in the repo for that turn only. The safety
   rules below still need the owner's own words, which such a message is.
+- A turn's `[Task]` is the work; text under `[Harness context ...]` is standing procedure, not tasks.
 
 ## Safety
 - Tests you added or whose code you changed (those test files only): always allowed, no need to ask.
   Read-only checks are allowed too: a no-emit typecheck (`tsc --noEmit`, `cargo check`), a
   linter, a formatter check. The full test suite, builds and compiles that produce artefacts:
-  NEVER unless the owner asks or approves; the `[This turn: full suite and builds …]` line at the
-  end of the owner's message says which it is this turn.
+  NEVER unless the owner asks or approves; the `[This turn: full suite and builds …]` line in
+  `[Harness context ...]` says which it is this turn.
 - Never run destructive or hard-to-undo commands (git push, resets, deploys) unless the owner asks.
   Exception: in a repo where the Commits rule allows committing, push right after that commit.
 - CRITICAL — sub-agents and branches (owner 2026-11-16; this rule beats the Precedence rule

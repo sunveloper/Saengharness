@@ -44,7 +44,9 @@ files, rules injection. Repo identity (session store, registry) is M4, not here.
 
 ## Transcript
 - `append_transcript(cid, backend, prompt, result)`: stores the owner's message only (owner
-  2026-11-07): `transcript::strip_injected_blocks` drops the bot's prefixes (`INJECTED_PREFIXES`:
+  2026-11-07). `Jobs::run_job` passes the owner's text from before any block (design
+  prompt-injections step 1: the rendered `[Task]` / `[Harness context ...]` prompt is never
+  stored); job recovery passes the pending marker's bare prompt. `transcript::strip_injected_blocks` drops the bot's prefixes (`INJECTED_PREFIXES`:
   failed memory writes, unreadable marker feedback, folded new-thread rules up to
   `clear::OWNER_MESSAGE_LABEL`)
   and cuts at the first appended block (`INJECTED_BLOCK_HEADERS`: goal/gates/preferences/markers,

@@ -1,6 +1,6 @@
 # Design: fewer stacked per-turn instructions
 
-Status: proposed 2026-12-07, not approved, not built. Inventory: [prompt-injections](../prompt-injections.md). Measurement: the `op=turn.inject` log line in `crates/bot/src/jobs.rs` `run_job`.
+Status: step 1 (D) built 2026-12-07 (layout: [prompt-injections](../prompt-injections.md#turn-start-blocks)); steps 2-4 not built. Inventory: [prompt-injections](../prompt-injections.md). Measurement: the `op=turn.inject` log line in `crates/bot/src/jobs.rs` `run_job`.
 
 ## Problem
 - Up to 14 automatic blocks are added to the owner's message in one turn (memory, goals and markers, multi-item, workspace, suite gate, owner emails, keeper, send_file, output schema, tree watch, skill hint, rules fold, marker feedback, memory nudge).
@@ -46,7 +46,7 @@ Why not A first: a resumed session has edge cases (a stale system prompt, a `/cl
 
 ## Implementation plan
 - Step 0: collect a week of `op=turn.inject` lines, then record the median and p95 of `chars` per backend in this doc.
-- Step 1 (D):
+- Step 1 (D), built 2026-12-07 (`jobs.rs` `Injected::add`/`fold`/`render`, `BLOCK_ORDER`; test `jobs::turn_inject_renders_task_first_then_one_context_section_in_fixed_order`):
   - Code: in `crates/bot/src/jobs.rs` `run_job`, collect the block strings in the existing `turn.inject` recorder instead of appending them inline, then render `[Task]` and `[Harness context ...]` once. Prepended blocks (skill hint, marker feedback, rules fold) move into the section too, except the rules fold on a new thread, which stays first.
   - Test: `crates/bot/tests/jobs.rs`, the rendered prompt has the owner text first and every block under one heading, in the fixed order.
   - Docs: `docs/prompt-injections.md`, plus the backend rules payload line that names the section heading.

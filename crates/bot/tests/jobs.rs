@@ -66,18 +66,65 @@ fn durations_read_as_short_units() {
 
 #[test]
 fn turn_inject_lists_added_blocks_in_order() {
-    let mut prompt = String::from("do it");
-    let mut inj = bot::jobs::Injected::new(&prompt);
-    prompt.push_str("\n\nmemo");
-    inj.step("memory", &prompt);
-    inj.step("goals", &prompt); // nothing added: skipped
-    prompt = format!("[hint]\n\n{prompt}");
-    inj.step("skill_hint", &prompt);
+    let mut inj = bot::jobs::Injected::new("do it");
+    inj.add("skill_hint", "[hint]");
+    inj.add("goals", "  "); // nothing added: skipped
+    inj.add("memory", "memo");
     assert_eq!(inj.owner_chars(), 5);
     assert_eq!(inj.names(), "memory,skill_hint");
-    assert_eq!(inj.sizes(), "memory:6,skill_hint:8");
-    assert_eq!(inj.total(), 14);
-    assert_eq!(prompt.chars().count(), 5 + 14);
+    assert_eq!(inj.sizes(), "memory:4,skill_hint:6");
+    assert_eq!(inj.total(), 10);
+}
+
+/// Design prompt-injections step 1 (D): the owner's text right after `[Task]`, every injected
+/// block under one `[Harness context ...]` heading in the inventory order whatever order the job
+/// added them in; only a new thread's folded rules sit before `[Task]`, its language anchor last.
+#[test]
+fn turn_inject_renders_task_first_then_one_context_section_in_fixed_order() {
+    use bot::jobs::{HARNESS_CONTEXT_HEADER, TASK_HEADER};
+    let mut inj = bot::jobs::Injected::new("fix it");
+    for (name, text) in [
+        ("memory_nudge", "NUDGE"),
+        ("rules_fold", "ANCHOR"),
+        ("marker_feedback", "FEEDBACK"),
+        ("skill_hint", "HINT"),
+        ("tree_watch", "TREE"),
+        ("output_schema", "SCHEMA"),
+        ("send_file", "FILE"),
+        ("keeper", "KEEP"),
+        ("owner_emails", "EMAILS"),
+        ("suite_gate", "SUITE"),
+        ("workspace", "WS"),
+        ("multi_item", "MULTI"),
+        ("goals", "GOALS"),
+        ("memory", "MEM"),
+    ] {
+        inj.add(name, text);
+    }
+    let want = format!(
+        "{TASK_HEADER}\nfix it\n\n{HARNESS_CONTEXT_HEADER}\n\nMEM\n\nGOALS\n\nMULTI\n\nWS\n\nSUITE\n\nEMAILS\n\nKEEP\n\nFILE\n\nSCHEMA\n\nTREE\n\nHINT\n\nFEEDBACK\n\nNUDGE\n\nANCHOR"
+    );
+    assert_eq!(inj.render(true), want);
+    assert_eq!(
+        inj.names(),
+        "memory,goals,multi_item,workspace,suite_gate,owner_emails,keeper,send_file,output_schema,tree_watch,skill_hint,marker_feedback,memory_nudge,rules_fold"
+    );
+    // A new thread's folded rules alone go before `[Task]`; they count toward `rules_fold`.
+    inj.fold("RULES\n\nThe owner's message:\n\n");
+    assert_eq!(
+        inj.render(true),
+        format!("RULES\n\nThe owner's message:\n\n{want}")
+    );
+    assert!(inj.sizes().ends_with("rules_fold:35"), "{}", inj.sizes());
+    // No block at all: the owner's text goes as it is.
+    assert_eq!(bot::jobs::Injected::new("plain").render(true), "plain");
+    // A `!browser` turn keeps its own prefix first (no `[Task]` label).
+    let mut browser = bot::jobs::Injected::new("Use the agent tool. Task:\nopen it");
+    browser.add("keeper", "KEEP");
+    assert_eq!(
+        browser.render(false),
+        format!("Use the agent tool. Task:\nopen it\n\n{HARNESS_CONTEXT_HEADER}\n\nKEEP")
+    );
 }
 
 #[test]
@@ -655,17 +702,13 @@ impl Rig {
         self.rec.reactions.lock().unwrap().clone()
     }
     /// The prompts the backend got, without the `<send_file>` line every non-harness turn carries
-    /// (design send-file-all-backends F2); `raw_prompts` keeps it for the ordering tests.
+    /// (design send-file-all-backends F2); `raw_prompts` keeps it for the ordering tests. A
+    /// prompt whose only block was that line reads as the owner's text alone (no `[Task]` label,
+    /// no empty `[Harness context ...]` section).
     fn prompts(&self) -> Vec<String> {
-        let line = format!(
-            "
-
-{}",
-            common::send_file::PROMPT_LINE
-        );
         self.raw_prompts()
             .into_iter()
-            .map(|p| p.replace(&line, ""))
+            .map(|p| without_file_line(&p))
             .collect()
     }
     fn raw_prompts(&self) -> Vec<String> {
@@ -681,14 +724,45 @@ impl Rig {
 
 // ---- new thread: prime + language anchor (`_prime_new_thread`) ----
 
-/// `s` as a non-harness turn sends it: the design's F2 line follows the prompt and the memory
-/// suffix, before the language anchor.
-fn with_file_line(s: &str) -> String {
-    format!(
-        "{s}
+/// `p` without the `<send_file>` block and the `[Task]` label, so the owner's text leads; a
+/// section left empty collapses to the owner's text alone.
+fn without_file_line(p: &str) -> String {
+    use bot::jobs::{HARNESS_CONTEXT_HEADER, TASK_HEADER};
+    let p = p.replace(&format!("\n\n{}", common::send_file::PROMPT_LINE), "");
+    let p = p.strip_prefix(&format!("{TASK_HEADER}\n")).unwrap_or(&p);
+    p.strip_suffix(&format!("\n\n{HARNESS_CONTEXT_HEADER}"))
+        .unwrap_or(p)
+        .to_owned()
+}
 
-{}",
-        common::send_file::PROMPT_LINE
+/// The owner's part of a rendered prompt: the text before the `[Harness context ...]` section.
+fn owner_part(p: &str) -> &str {
+    let p = p
+        .strip_prefix(&format!("{}\n", bot::jobs::TASK_HEADER))
+        .unwrap_or(p);
+    p.split(&format!("\n\n{}", bot::jobs::HARNESS_CONTEXT_HEADER))
+        .next()
+        .unwrap_or(p)
+}
+
+/// The `[Harness context ...]` section of a rendered prompt (`""` without one).
+fn context_part(p: &str) -> &str {
+    p.split_once(bot::jobs::HARNESS_CONTEXT_HEADER)
+        .map_or("", |(_, c)| c)
+}
+
+/// A non-harness turn as `Jobs` renders it: `[Task]` + `owner`, then the context section with
+/// `blocks` around the `<send_file>` line (design prompt-injections step 1, fixed order: the
+/// blocks named before `send_file` in `before`, the rest in `after`).
+fn rendered(owner: &str, before: &[&str], after: &[&str]) -> String {
+    let mut blocks: Vec<&str> = before.to_vec();
+    blocks.push(common::send_file::PROMPT_LINE);
+    blocks.extend(after);
+    format!(
+        "{}\n{owner}\n\n{}\n\n{}",
+        bot::jobs::TASK_HEADER,
+        bot::jobs::HARNESS_CONTEXT_HEADER,
+        blocks.join("\n\n")
     )
 }
 
@@ -719,15 +793,7 @@ async fn a_new_thread_is_primed_then_its_first_turn_ends_with_the_language_ancho
     );
     assert!(prompts[0].starts_with(&anchor) && prompts[0].ends_with(&anchor));
     assert!(prompts[0].contains(RULES), "{}", prompts[0]);
-    assert_eq!(
-        r.raw_prompts()[1],
-        format!(
-            "{}
-
-{anchor}",
-            with_file_line("hi")
-        )
-    );
+    assert_eq!(r.raw_prompts()[1], rendered("hi", &[], &[&anchor]));
     let sent = r.sent();
     assert!(sent.iter().all(|s| !s.contains("ack")), "{sent:?}");
     assert!(sent.iter().any(|s| s.ends_with("hello owner")), "{sent:?}");
@@ -756,7 +822,18 @@ async fn a_new_harness_thread_folds_the_rules_into_its_first_turn_without_a_prim
     let first = &prompts[0];
     assert!(first.contains(RULES), "{first}");
     assert!(!first.contains("don't do anything else"), "{first}");
-    assert!(first.ends_with(&format!("hi\n\n{anchor}")), "{first}");
+    // The folded rules alone sit before `[Task]`; the anchor stays the last line.
+    let task = first.find(bot::jobs::TASK_HEADER).expect("task label");
+    assert!(first[..task].contains(RULES), "{first}");
+    assert!(
+        first[task..].starts_with(&format!(
+            "{}\nhi\n\n{}",
+            bot::jobs::TASK_HEADER,
+            bot::jobs::HARNESS_CONTEXT_HEADER
+        )),
+        "{first}"
+    );
+    assert!(first.ends_with(&anchor), "{first}");
 }
 
 #[tokio::test]
@@ -766,19 +843,7 @@ async fn the_memory_suffix_sits_between_the_prompt_and_the_language_anchor() {
     r.jobs.start(new_thread("hi"), 0);
     settle(&r.jobs).await;
     let anchor = reply_language_directive("Thai");
-    assert_eq!(
-        r.raw_prompts(),
-        [format!(
-            "{}
-
-{anchor}",
-            with_file_line(
-                "hi
-
-MEM"
-            )
-        )]
-    );
+    assert_eq!(r.raw_prompts(), [rendered("hi", &["MEM"], &[&anchor])]);
     // The suffix is built from the bare prompt.
     assert_eq!(
         *r.backend.suffix_calls.lock().unwrap(),
@@ -792,14 +857,7 @@ async fn a_resumed_turn_gets_the_memory_suffix_without_the_anchor() {
     *r.backend.suffix.lock().unwrap() = "MEM".into();
     r.jobs.start(job("again", Some(901)), 0);
     settle(&r.jobs).await;
-    assert_eq!(
-        r.raw_prompts(),
-        [with_file_line(
-            "again
-
-MEM"
-        )]
-    );
+    assert_eq!(r.raw_prompts(), [rendered("again", &["MEM"], &[])]);
     assert_eq!(
         *r.backend.suffix_calls.lock().unwrap(),
         [("again".to_owned(), false)]
@@ -820,15 +878,7 @@ async fn a_new_thread_without_sections_skips_the_prime_but_keeps_the_anchor() {
     r.jobs.start(new_thread("hi"), 0);
     settle(&r.jobs).await;
     let anchor = reply_language_directive("Thai");
-    assert_eq!(
-        r.raw_prompts(),
-        [format!(
-            "{}
-
-{anchor}",
-            with_file_line("hi")
-        )]
-    );
+    assert_eq!(r.raw_prompts(), [rendered("hi", &[], &[&anchor])]);
 }
 
 #[tokio::test]
@@ -1370,10 +1420,7 @@ async fn an_enumerated_order_rides_with_the_multi_item_block_after_the_goal_bloc
     );
     assert_eq!(prompt.matches(bot::multi_item::HEADER).count(), 1);
     // The transcript keeps the owner's words only.
-    assert_eq!(
-        bot::session::transcript::strip_injected_blocks(&prompt),
-        order
-    );
+    assert_eq!(owner_part(&prompt), order);
 
     // No repo, still injected; one item, not.
     r.jobs.start(job("A. one\nB. two", Some(901)), 0);
@@ -1510,7 +1557,10 @@ async fn an_unreadable_goal_marker_is_fed_back_and_a_backend_goal_is_not() {
     let prompts = r.prompts();
     assert_eq!(prompts.len(), 3, "{prompts:?}");
     let second = &prompts[1];
-    assert!(second.starts_with(bot::marker_feedback::HEADER), "{second}");
+    assert!(
+        context_part(second).contains(bot::marker_feedback::HEADER),
+        "{second}"
+    );
     assert!(
         second.contains(&bad) && second.contains("SAENGHARNESS_GOAL {\"met\": [\"a1\"]}"),
         "{second}"
@@ -2191,7 +2241,10 @@ async fn an_unreadable_gate_or_preference_marker_is_fed_back_on_the_next_turn() 
         prompts[0]
     );
     let second = &prompts[1];
-    assert!(second.starts_with(bot::marker_feedback::HEADER), "{second}");
+    assert!(
+        context_part(second).contains(bot::marker_feedback::HEADER),
+        "{second}"
+    );
     assert!(
         second.contains(&bad_gate) && second.contains(&bad_pref),
         "{second}"
@@ -2201,7 +2254,6 @@ async fn an_unreadable_gate_or_preference_marker_is_fed_back_on_the_next_turn() 
             && second.contains("SAENGHARNESS_PREFERENCE {\"rule\":"),
         "{second}"
     );
-    assert!(second.contains("\n\ntwo"), "{second}");
     assert!(
         !prompts[2].contains(bot::marker_feedback::HEADER),
         "once only: {}",
@@ -2213,10 +2265,7 @@ async fn an_unreadable_gate_or_preference_marker_is_fed_back_on_the_next_turn() 
             .all(|s| !s.contains(bot::gate::MARKER) && !s.contains(preference::MARKER)),
         "marker text reached Discord: {sent:?}"
     );
-    assert_eq!(
-        bot::session::transcript::strip_injected_blocks(second),
-        "two"
-    );
+    assert_eq!(owner_part(second), "two");
 }
 
 #[tokio::test]
@@ -2248,16 +2297,8 @@ async fn memory_hooks_nudge_the_prompt_and_apply_the_reply_markers() {
     r.jobs.start(job("hi", Some(900)), 0);
     settle(&r.jobs).await;
     let ran = r.raw_prompts()[0].clone();
-    // The memory nudge is added after the send_file line (`before_turn` runs last).
-    assert_eq!(
-        ran,
-        format!(
-            "{}
-
-{MEMORY_NUDGE}",
-            with_file_line("hi")
-        )
-    );
+    // The memory nudge sits after the send_file line (fixed section order).
+    assert_eq!(ran, rendered("hi", &[], &[MEMORY_NUDGE]));
     let answer = r.answer();
     let answer = answer.expect("answer sent");
     assert!(!answer.contains(MARKER), "{answer}");
@@ -3895,7 +3936,7 @@ async fn auto_mode_pauses_on_a_gate_an_earlier_turn_left_open() {
     let owner_words: Vec<String> = r
         .prompts()
         .iter()
-        .map(|p| bot::session::transcript::strip_injected_blocks(p).to_string())
+        .map(|p| owner_part(p).to_string())
         .collect();
     assert_eq!(owner_words, ["one"], "no auto turn while a gate is open");
     // ROADMAP §3 P2: the pause is said in the thread, not only logged.
@@ -4304,10 +4345,16 @@ async fn a_missing_or_wrong_typed_output_line_is_fed_back_on_the_next_turn() {
     assert!(std::fs::read(bot::output_schema::last_output_path(&dir)).is_err());
     let prompts = r.prompts();
     let second = &prompts[1];
-    assert!(second.starts_with(bot::marker_feedback::HEADER), "{second}");
+    assert!(
+        context_part(second).contains(bot::marker_feedback::HEADER),
+        "{second}"
+    );
     assert!(second.contains("- got: no marker at all"), "{second}");
     let third = &prompts[2];
-    assert!(third.starts_with(bot::marker_feedback::HEADER), "{third}");
+    assert!(
+        context_part(third).contains(bot::marker_feedback::HEADER),
+        "{third}"
+    );
     assert!(
         third.contains("- got: SAENGHARNESS_OUTPUT {\"data\": {\"count\": \"three\"}}"),
         "{third}"
@@ -4321,7 +4368,7 @@ async fn a_missing_or_wrong_typed_output_line_is_fed_back_on_the_next_turn() {
         )),
         "{third}"
     );
-    assert!(third.contains("\n\nthree"), "{third}");
+    assert_eq!(owner_part(third), "three");
     // A thread without a schema gets no feedback and no block.
     let r = rig(&["plain", "after"]);
     r.jobs.start(job("one", Some(900)), 0);
@@ -4397,7 +4444,10 @@ async fn a_bad_gate_and_a_bad_output_line_in_one_turn_are_both_fed_back() {
     }
     let prompts = r.prompts();
     let second = &prompts[1];
-    assert!(second.starts_with(bot::marker_feedback::HEADER), "{second}");
+    assert!(
+        context_part(second).contains(bot::marker_feedback::HEADER),
+        "{second}"
+    );
     assert!(second.contains(&bad_gate), "gate feedback kept: {second}");
     assert!(
         second.contains("- got: SAENGHARNESS_OUTPUT {\"data\": {\"count\": \"x\"}}"),
@@ -4438,7 +4488,10 @@ async fn an_empty_reply_feeds_back_an_empty_got_line() {
     }
     let prompts = r.prompts();
     let second = &prompts[1];
-    assert!(second.starts_with(bot::marker_feedback::HEADER), "{second}");
+    assert!(
+        context_part(second).contains(bot::marker_feedback::HEADER),
+        "{second}"
+    );
     assert!(second.contains("- got: \n"), "empty got: {second}");
     assert!(
         second.contains(&format!(
@@ -4553,10 +4606,7 @@ async fn the_prompt_names_the_suite_gate_from_the_same_flag_the_hook_reads() {
         prompt.matches(bot::rule_check::SUITE_GATE_HEADER).count(),
         1
     );
-    assert_eq!(
-        bot::session::transcript::strip_injected_blocks(&prompt),
-        "tidy the parser"
-    );
+    assert_eq!(owner_part(&prompt), "tidy the parser");
 
     r.jobs.start(
         Job::synthetic(Id::new(CID), "carry on", bot::dispatch::TurnKind::GoalLoop),
@@ -4920,7 +4970,7 @@ async fn two_threads_on_one_repo_each_keep_the_goal_loop_they_started() {
             .lock()
             .unwrap()
             .iter()
-            .map(|c| (c.1.chars().take(30).collect(), c.2))
+            .map(|c| (without_file_line(&c.1).chars().take(30).collect(), c.2))
             .collect()
     };
     let loop_channels = |r: &Rig, skip: usize| -> Vec<u64> {
