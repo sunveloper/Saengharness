@@ -92,5 +92,14 @@ Status: revision 2, approved and built 2026-12-07 (W1 harness, W2 embed/pin/env,
 - `cargo xtask gate --only check-config`, `cargo xtask gate --only check-lang`
 - Manual (owner): put `GLM-5.3-Flash.md` in the dir, `cargo xtask install`, 🔄 dashboard, pick it, open a new Anvil thread; log line `op=system_prompt.prepend`; ask the model something the file rules on that the identity contradicts.
 
+## As built (drift review 2026-12-07, differences from D1-D6)
+- D5 seam: `build_with` keeps its 6 arguments; `prompt::with_system_file(prompt, file)` wraps the built prompt instead, called from `build_for`.
+- D5: the browser agent (`agent::BROWSER_AGENT`) never gets the file either, like a child run (its answer goes to the agent that started it).
+- D5: a literal `{{HARNESS_CURRENT_DATE}}` in the file is spaced out (`{{ HARNESS_CURRENT_DATE }}`), so `with_date` still fills the `Current date:` line.
+- D2: `system_prompts::new_thread_pick_at(config_file)` reads `[anvil] system_prompt` from the config file on every call (the dashboard writes it at runtime); the turn's `new_thread_pick(settings)` uses the same read, then falls back to `Settings` when the file lacks the key.
+- D2: `[anvil] system_prompt` is in `common::config::picks::RUNTIME_PICKS`, so a reinstall keeps the pick.
+- D3: the select and the embed line need a wired profile file (the pick writes through it); labels drop `.md`; a sixth row is skipped with WARN `op=system_prompt.select outcome=skipped`.
+- Tests: `system_prompts::set_embedded_for_thread` (thread-local) replaces `EMBEDDED` in the bot tests; the real slice is empty while the dir holds only `.gitkeep`.
+
 ## Open
 - Git tracking of the `.md` files: the repo is public. The owner decides whether to commit them or list `assets/system-prompts/*.md` in `.gitignore` (the build embeds local files either way). Agents never stage them.
