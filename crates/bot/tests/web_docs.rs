@@ -8,7 +8,7 @@ use std::path::Path;
 use bot::web_docs::ROUTES;
 
 /// Every file whose non-test code mounts a route on the web socket (path from `src/`).
-const SOURCES: [(&str, &str); 10] = [
+const SOURCES: [(&str, &str); 12] = [
     ("kanban_api.rs", include_str!("../src/kanban_api.rs")),
     ("lounge.rs", include_str!("../src/lounge.rs")),
     ("cc_api/mod.rs", include_str!("../src/cc_api/mod.rs")),
@@ -31,6 +31,8 @@ const SOURCES: [(&str, &str); 10] = [
         "work_board_api.rs",
         include_str!("../src/work_board_api.rs"),
     ),
+    ("keeper/api.rs", include_str!("../src/keeper/api.rs")),
+    ("send_file.rs", include_str!("../src/send_file.rs")),
 ];
 /// Route files of another server (the one-shot key link on `[anvil] key_link_port`).
 const OTHER_SERVERS: [&str; 1] = ["key_entry.rs"];
@@ -47,10 +49,15 @@ fn mounted() -> BTreeSet<(String, String)> {
     let mut out = BTreeSet::new();
     for (name, source) in SOURCES {
         let code = non_test(source);
+        // `{BASE}` is each module's own `BASE` const.
+        let base = match name {
+            "keeper/api.rs" => bot::keeper::api::BASE,
+            _ => bot::kanban_api::BASE,
+        };
         for chunk in code.split(".route(").skip(1) {
             let literal = chunk.split('"').nth(1).unwrap_or_else(|| panic!("{name}"));
             let path = literal
-                .replace("{BASE}", bot::kanban_api::BASE)
+                .replace("{BASE}", base)
                 .replace("{{", "{")
                 .replace("}}", "}");
             let call = chunk.split(".route(").next().unwrap();

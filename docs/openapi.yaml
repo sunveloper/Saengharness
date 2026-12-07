@@ -83,6 +83,10 @@ tags:
     description: Memory API for the bot's own MCP server and hooks (loopback, per-launch bearer). docs/memory-api.md
   - name: docs
     description: This spec and the HTML route table. docs/web-routes.md
+  - name: keep
+    description: Kept processes of a thread, for the bot's own turn shells (per-thread bearer). docs/keeper.md
+  - name: files
+    description: Expiring download links of files over Discord's upload cap. docs/out.md#file-uploads
 paths:
   /docs:
     x-lan: true
@@ -1573,6 +1577,189 @@ paths:
           description: Wrong or missing bearer.
         "403":
           description: Not loopback, or a foreign Host/Origin.
+  /api/keep/start:
+    x-lan: true
+    post:
+      tags: [keep]
+      operationId: keepStart
+      summary: Start a named process that outlives the turn (only while `[keep] enabled`).
+      security:
+        - keepBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, program]
+              properties:
+                name:
+                  type: string
+                  pattern: "^[A-Za-z0-9._-]{1,40}$"
+                cwd:
+                  type: string
+                  description: Relative to the turn cwd, or absolute; must stay inside the turn cwd / repo / `<repo>-wt`.
+                program: {type: string}
+                args:
+                  type: array
+                  items: {type: string}
+      responses:
+        "200":
+          description: Started.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name: {type: string}
+                  pid: {type: integer}
+                  log: {type: string}
+        "400":
+          $ref: "#/components/responses/SimpleBadRequest"
+        "401":
+          $ref: "#/components/responses/KeepUnauthorized"
+        "403":
+          description: Foreign Host/Origin (empty body), or the command hits the owner's rules (`error`).
+        "409":
+          description: A process of that name already runs in this thread.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SimpleError"
+        "413":
+          description: Body over 64 KiB.
+        "415":
+          $ref: "#/components/responses/NotJson"
+  /api/keep/list:
+    x-lan: true
+    get:
+      tags: [keep]
+      operationId: keepList
+      summary: This thread's kept processes.
+      security:
+        - keepBearer: []
+      responses:
+        "200":
+          description: Processes.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  processes:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: {type: string}
+                        pid: {type: integer}
+                        state:
+                          type: string
+                          description: '`running`, `exited` or `exited code=<n>`.'
+                        uptime_s: {type: integer}
+                        log: {type: string}
+        "401":
+          $ref: "#/components/responses/KeepUnauthorized"
+        "403":
+          $ref: "#/components/responses/HostRefused"
+  /api/keep/stop:
+    x-lan: true
+    post:
+      tags: [keep]
+      operationId: keepStop
+      summary: Stop one of this thread's kept processes.
+      security:
+        - keepBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string}
+      responses:
+        "200":
+          description: Stopped.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name: {type: string}
+                  pid: {type: integer}
+        "400":
+          $ref: "#/components/responses/SimpleBadRequest"
+        "401":
+          $ref: "#/components/responses/KeepUnauthorized"
+        "403":
+          $ref: "#/components/responses/HostRefused"
+        "404":
+          $ref: "#/components/responses/SimpleNotFound"
+        "415":
+          $ref: "#/components/responses/NotJson"
+  /api/keep/log:
+    x-lan: true
+    get:
+      tags: [keep]
+      operationId: keepLog
+      summary: Tail of a kept process's log.
+      security:
+        - keepBearer: []
+      parameters:
+        - name: name
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: lines
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 50
+      responses:
+        "200":
+          description: The last lines.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  text: {type: string}
+        "400":
+          $ref: "#/components/responses/SimpleBadRequest"
+        "401":
+          $ref: "#/components/responses/KeepUnauthorized"
+        "403":
+          $ref: "#/components/responses/HostRefused"
+        "404":
+          $ref: "#/components/responses/SimpleNotFound"
+  /files/{token}:
+    x-lan: true
+    get:
+      tags: [files]
+      operationId: sendFileLink
+      summary: Download a file the bot could not upload to Discord (over the cap). The token is the credential.
+      parameters:
+        - name: token
+          in: path
+          required: true
+          description: 64 hex chars, in memory only, expires after `SEND_FILE_LINK_TTL_MIN` minutes.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 'The file, `Content-Disposition: attachment`.'
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "404":
+          description: Unknown or expired token, or the file is gone. Empty body.
 components:
   securitySchemes:
     lanBearer:
@@ -1600,6 +1787,10 @@ components:
       type: http
       scheme: bearer
       description: Per-launch random token, given only to the bot's own child processes (env SAENGHARNESS_MEMORY_TOKEN).
+    keepBearer:
+      type: http
+      scheme: bearer
+      description: Per-thread random token, given only to that thread's turn (env SAENGHARNESS_KEEP_TOKEN).
   parameters:
     IntId:
       name: id
@@ -1615,6 +1806,12 @@ components:
       schema:
         $ref: "#/components/schemas/KanbanStatus"
   responses:
+    KeepUnauthorized:
+      description: Wrong or missing thread bearer, or the keeper is off.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/SimpleError"
     HostRefused:
       description: Host or Origin is not loopback or an IP literal on the port (DNS-rebinding guard). Empty body.
     SecretMissing:
