@@ -664,10 +664,14 @@ impl Backends {
         // In-process tool logs (`craft: called`, ...) go to the bot's file (`log::init_tool`).
         extra.extend(common::log::child_env());
         // `[orchestrator]` strikes, post-diff mode, digest cap (docs/orchestrator.md).
+        // The thread's workspace (thread-settings P0): the one resolver the card and the prompt
+        // line read too.
+        let workspace = self.workspace(channel_id);
         extra.extend(harness::orchestrator_env(
             &d.settings,
             &dir,
             repo.as_deref().map(Path::new),
+            workspace,
         ));
         // `[efficiency]` tool-output compaction (docs/efficiency.md#wiring).
         extra.extend(harness::efficiency_env(&d.settings));

@@ -887,6 +887,7 @@ impl LlmRunner {
                 // ROADMAP M3 layers 3-5 (docs/orchestrator.md#shell-guard-and-restore): judged
                 // before the call runs and again after it ran.
                 Some((role, Judgement::Run)) => {
+                    let mut header = None;
                     let after =
                         match shell_guard::before_call(turn_guard, role, &call.name, &input, ctx) {
                             Ok(after) => after,
@@ -895,9 +896,30 @@ impl LlmRunner {
                             Err(refusal) if shell_guard::auto_run(role, &input, &refusal) => {
                                 shell_guard::before_call_auto(turn_guard, role, &input, ctx)
                             }
-                            Err(refusal) => return Dispatch::Refused(call, input, refusal),
+                            // Design thread-settings P7: an always-card kind (in-place push)
+                            // waits for the owner's card, attended or not.
+                            Err(refusal) => match shell_guard::owner_card(role, &input, &refusal) {
+                                Some(key) => {
+                                    match self.owner_card(&key, &call.name, &input, ctx).await {
+                                        Ok(h) => {
+                                            header = h;
+                                            shell_guard::before_call_auto(
+                                                turn_guard, role, &input, ctx,
+                                            )
+                                        }
+                                        Err(text) => return Dispatch::Done(call, input, text),
+                                    }
+                                }
+                                None => return Dispatch::Refused(call, input, refusal),
+                            },
                         };
-                    let result = self.call_tool(tool.as_ref(), &call.name, &input, ctx).await;
+                    let result = self
+                        .call_tool(tool.as_ref(), &call.name, &input, ctx)
+                        .await
+                        .map(|out| match header {
+                            Some(h) => format!("{h}\n{out}"),
+                            None => out,
+                        });
                     if let Some(refusal) = after.and_then(|after| {
                         shell_guard::after_call(turn_guard, after, &call.name, &input, ctx)
                     }) {
@@ -939,6 +961,49 @@ impl LlmRunner {
 }
 
 impl LlmRunner {
+    /// The owner's card for an always-card shell `key` (design thread-settings P7): `Ok(header)`
+    /// = run (`None` = a session grant, no header); `Err` = the whole tool result, not run.
+    async fn owner_card(
+        &self,
+        key: &str,
+        name: &str,
+        input: &Value,
+        ctx: &ToolCtx,
+    ) -> Result<Option<String>, String> {
+        let do_instead = "leave the push undone and name it in your final answer";
+        let Some(gate) = crate::approval::gate(&ctx.session_dir) else {
+            crate::log::Logger::from_env().stderr(
+                Level::Error,
+                "approval: no gate for this turn",
+                Some(
+                    json!({"key": key, "tool": name, "next": "approval_timeout cause unavailable"}),
+                ),
+            );
+            return Err(crate::approval::unavailable(key, do_instead));
+        };
+        let preview = crate::approval::preview(input);
+        match gate
+            .ask(
+                key,
+                name,
+                &preview,
+                "in-place push: the owner approves every push",
+                do_instead,
+            )
+            .await
+        {
+            crate::approval::Answer::Granted => Ok(None),
+            crate::approval::Answer::Approved {
+                session,
+                by,
+                waited_s,
+            } => Ok(Some(crate::approval::approved_header(
+                key, session, &by, waited_s, None,
+            ))),
+            crate::approval::Answer::Refused(text) => Err(text),
+        }
+    }
+
     /// Runs a call the policy guard let through; an ask-tier `tool:<name>` key first waits for
     /// the owner (design Part 2, Lifecycle 2-6). Not listed = the plain call.
     async fn call_tool(

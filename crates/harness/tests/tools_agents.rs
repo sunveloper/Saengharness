@@ -2291,3 +2291,311 @@ fn review_brief_with_another_cwd_is_refused_naming_the_right_path() {
     );
     assert_eq!(got, Ok(None));
 }
+
+fn error_text(out: &str) -> String {
+    serde_json::from_str::<Value>(out).unwrap_or_else(|_| panic!("not json: {out}"))["errorMessage"]
+        .as_str()
+        .unwrap_or_else(|| panic!("not an error: {out}"))
+        .to_owned()
+}
+
+/// Waits for a background agent result of `out` (a `{taskId}` JSON).
+async fn wait_task(out: &str) {
+    let run: Value = serde_json::from_str(out).unwrap_or_else(|_| panic!("not json: {out}"));
+    let id = run["taskId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no task: {out}"));
+    harness::tools::background::global()
+        .output(id, std::time::Duration::from_secs(30))
+        .await
+        .unwrap();
+}
+
+/// Design thread-settings P6: in place a bare editing child runs in the parent's tree (even on
+/// `main`), and `cwd: "new"` or any dir is refused `[guard: workspace]` with nothing started.
+#[tokio::test]
+async fn in_place_bare_editing_child_is_allowed_and_cwd_new_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    repo_and_worktree(tmp.path());
+    let c = ctx(tmp.path());
+    let _ip = crate::in_place_seam();
+    for cwd in ["new", "wt/2026-11-16-120000"] {
+        let out = AgentTool
+            .call(
+                json!({"description": "d", "prompt": "p", "name": "ip-cwd", "cwd": cwd}),
+                &c,
+            )
+            .await
+            .unwrap();
+        let why = error_text(&out);
+        assert!(why.contains("works in place"), "{why}");
+        assert!(why.ends_with("[guard: workspace]"), "{why}");
+        assert!(!agents::agents_dir(&c.session_dir).join("ip-cwd").exists());
+    }
+    let out = AgentTool
+        .call(
+            json!({"description": "d", "prompt": "p", "name": "ip-bare", "run_in_background": true}),
+            &c,
+        )
+        .await
+        .unwrap();
+    let run: Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("not json: {out}"));
+    assert_eq!(
+        std::fs::canonicalize(run["cwd"].as_str().unwrap()).unwrap(),
+        std::fs::canonicalize(&c.cwd).unwrap(),
+        "{out}"
+    );
+    // The spawn snapshot is the child's base tree.
+    assert!(
+        harness::tools::notebook::agent_base_tree(&c.session_dir, "ip-bare").is_some(),
+        "{out}"
+    );
+    wait_task(&out).await;
+    // The finished child no longer holds the lock.
+    assert_eq!(harness::tools::editor_lock::holder(&c.session_dir), None);
+}
+
+/// P4: while an editor holds the lock a second editing child is refused in the foreground and
+/// the background, naming the holder; a read-only child still starts.
+#[tokio::test]
+async fn editor_lock_refuses_a_second_editor_fg_and_bg_but_not_a_reader() {
+    let tmp = tempfile::tempdir().unwrap();
+    repo_and_worktree(tmp.path());
+    let c = ctx(tmp.path());
+    let _ip = crate::in_place_seam();
+    let held = harness::tools::editor_lock::take(&c.session_dir, &c.cwd, "coder-1").unwrap();
+    for bg in [false, true] {
+        let out = AgentTool
+            .call(
+                json!({"description": "d", "prompt": "p", "name": "el-two", "run_in_background": bg}),
+                &c,
+            )
+            .await
+            .unwrap();
+        let why = error_text(&out);
+        assert!(why.contains("editor `coder-1`"), "{why}");
+        assert!(why.contains("wait with task_output"), "{why}");
+        assert!(why.ends_with("[guard: workspace]"), "{why}");
+        assert!(!agents::agents_dir(&c.session_dir).join("el-two").exists());
+    }
+    let out = AgentTool
+        .call(
+            json!({"description": "d", "prompt": "p", "name": "el-reader", "read_only": true, "run_in_background": true}),
+            &c,
+        )
+        .await
+        .unwrap();
+    assert!(out.contains("taskId"), "a reader starts: {out}");
+    wait_task(&out).await;
+    assert_eq!(
+        harness::tools::editor_lock::holder(&c.session_dir).as_deref(),
+        Some("coder-1"),
+        "a reader never takes the lock"
+    );
+    drop(held);
+    assert_eq!(harness::tools::editor_lock::holder(&c.session_dir), None);
+}
+
+/// P4: a killed editor's task frees the lock at once, before its guard drops.
+#[tokio::test]
+async fn editor_lock_is_released_after_kill() {
+    let tmp = tempfile::tempdir().unwrap();
+    repo_and_worktree(tmp.path());
+    let c = ctx(tmp.path());
+    let guard = harness::tools::editor_lock::take(&c.session_dir, &c.cwd, "el-killed").unwrap();
+    let (program, args) = if cfg!(windows) {
+        (
+            "powershell",
+            ["-NoProfile", "-Command", "Start-Sleep 30"].as_slice(),
+        )
+    } else {
+        ("sh", ["-c", "sleep 30"].as_slice())
+    };
+    let child = tokio::process::Command::new(program)
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let registry = harness::tools::background::global();
+    let id = registry.adopt(
+        "agent el-killed",
+        child,
+        Some(harness::tools::background::AgentTask {
+            name: "el-killed".into(),
+            session_file: tmp.path().join("main.json"),
+            events_file: tmp.path().join("events.jsonl"),
+            notebook: None,
+            brief: None,
+        }),
+    );
+    guard.started();
+    assert_eq!(
+        harness::tools::editor_lock::holder(&c.session_dir).as_deref(),
+        Some("el-killed")
+    );
+    registry.stop(&id).await.unwrap();
+    assert_eq!(
+        harness::tools::editor_lock::holder(&c.session_dir),
+        None,
+        "killed: free"
+    );
+    drop(guard);
+    assert!(
+        harness::tools::editor_lock::take(&c.session_dir, &c.cwd, "next").is_ok(),
+        "a new editor may start"
+    );
+}
+
+/// P4: the advisory file drops rows whose pid is gone, names live editors of other threads and
+/// never refuses; the release removes this editor's row.
+#[tokio::test]
+async fn editor_lock_advisory_file_drops_stale_rows_and_never_refuses() {
+    use harness::tools::editor_lock::{self, Row};
+    let tmp = tempfile::tempdir().unwrap();
+    repo_and_worktree(tmp.path());
+    let c = ctx(tmp.path());
+    let path = editor_lock::advisory_path(&c.cwd).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let row = |session: &str, pid: u32| Row {
+        thread: "t".into(),
+        session: session.into(),
+        agent: "other".into(),
+        pid,
+        since: "2026-12-07T00:00:00Z".into(),
+    };
+    // A dead pid (no process has an id this high) and a live editor of another thread.
+    let stale = row("/s/stale", 0x7fff_fff0);
+    let live = row("/s/other", std::process::id());
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&vec![stale.clone(), live.clone()]).unwrap(),
+    )
+    .unwrap();
+    let guard = editor_lock::take(&c.session_dir, &c.cwd, "coder-9").expect("never refuses");
+    let rows = editor_lock::live_rows(&path);
+    assert!(rows.contains(&live), "{rows:?}");
+    assert!(rows.iter().any(|r| r.agent == "coder-9"), "{rows:?}");
+    if cfg!(windows) {
+        let raw: Vec<Row> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(!raw.contains(&stale), "stale row dropped: {raw:?}");
+    }
+    drop(guard);
+    let rows = editor_lock::live_rows(&path);
+    assert!(!rows.iter().any(|r| r.agent == "coder-9"), "{rows:?}");
+    assert!(rows.contains(&live), "{rows:?}");
+    // An unreadable advisory path (a dir) is logged, the lock still taken.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir_all(&path).unwrap();
+    assert!(editor_lock::take(&c.session_dir, &c.cwd, "coder-10").is_ok());
+}
+
+/// P4/P8: an in-place editing spawn names live editors of other sessions from the advisory file
+/// in a one-line notice; a row of this session or of a dead pid adds none; nothing is refused.
+#[tokio::test]
+async fn in_place_spawn_notice_names_other_live_editors() {
+    use harness::tools::editor_lock::{self, Row};
+    let tmp = tempfile::tempdir().unwrap();
+    repo_and_worktree(tmp.path());
+    let c = ctx(tmp.path());
+    let _ip = crate::in_place_seam();
+    let path = editor_lock::advisory_path(&c.cwd).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let row = |session: String, agent: &str, pid: u32| Row {
+        thread: "TH02".into(),
+        session,
+        agent: agent.into(),
+        pid,
+        since: "2026-12-07T00:00:00Z".into(),
+    };
+    let own = c.session_dir.display().to_string();
+    let mut rows = vec![row(own, "mine", std::process::id())];
+    if cfg!(windows) {
+        // Pid liveness is only checked where a process census exists.
+        rows.push(row("/s/dead".into(), "ghost", 0x7fff_fff0));
+    }
+    std::fs::write(&path, serde_json::to_vec(&rows).unwrap()).unwrap();
+    let spawn = |name: &'static str| {
+        let c = &c;
+        async move {
+            let out = AgentTool
+                .call(
+                    json!({"description": "d", "prompt": "p", "name": name, "run_in_background": true}),
+                    c,
+                )
+                .await
+                .unwrap();
+            let task = out.split("\nOther live editors").next().unwrap().to_owned();
+            wait_task(&task).await;
+            out
+        }
+    };
+    let out = spawn("ip-n1").await;
+    assert!(!out.contains("Other live editors"), "{out}");
+    rows.push(row("/s/other".into(), "coder-7", std::process::id()));
+    std::fs::write(&path, serde_json::to_vec(&rows).unwrap()).unwrap();
+    let out = spawn("ip-n2").await;
+    assert!(
+        out.contains("Other live editors on this checkout: coder-7 (thread TH02, since 2026-12-07T00:00:00Z). They may change files you touch: check git status before and after."),
+        "{out}"
+    );
+    assert!(!out.contains("ghost") && !out.contains("mine"), "{out}");
+}
+
+/// P1: in place the parent's own file write is refused while an editor runs, and allowed after.
+#[tokio::test]
+async fn in_place_parent_file_write_is_refused_while_an_editor_runs() {
+    use harness::tools::edit::WriteFile;
+    let tmp = tempfile::tempdir().unwrap();
+    repo_and_worktree(tmp.path());
+    let c = ctx(tmp.path());
+    let _ip = crate::in_place_seam();
+    let guard = harness::tools::editor_lock::take(&c.session_dir, &c.cwd, "coder-1").unwrap();
+    let out = WriteFile
+        .call(json!({"path": "notes.md", "content": "x"}), &c)
+        .await
+        .unwrap();
+    assert!(out.contains("[guard: workspace]"), "{out}");
+    assert!(out.contains("editor `coder-1`"), "{out}");
+    assert!(!c.cwd.join("notes.md").exists());
+    drop(guard);
+    let out = WriteFile
+        .call(json!({"path": "notes.md", "content": "x"}), &c)
+        .await
+        .unwrap();
+    assert!(!out.contains("errorMessage"), "{out}");
+    assert!(c.cwd.join("notes.md").exists());
+}
+
+/// P3: in place a review brief runs in the parent's tree and diffs the coder's spawn snapshot.
+#[test]
+fn in_place_review_brief_carries_the_tree_base() {
+    let tmp = tempfile::tempdir().unwrap();
+    let c = ctx(tmp.path());
+    let mut b = review_setup(&c, "");
+    harness::tools::notebook::set_base_tree(&c.session_dir, "coder-1", "feedc0de");
+    let _ip = crate::in_place_seam();
+    let got = agents::review_cwd(
+        &c.session_dir,
+        &c.cwd,
+        "orchestrator",
+        true,
+        None,
+        Some(&mut b),
+    );
+    let cwd = c.cwd.to_string_lossy().into_owned();
+    assert_eq!(got, Ok(Some(cwd.clone())));
+    assert!(
+        b.context
+            .contains(&format!("Run every command with cwd = {cwd}")),
+        "{:?}",
+        b.context
+    );
+    assert!(
+        b.context
+            .iter()
+            .any(|l| l.starts_with("Diff to review: `git diff feedc0de`")),
+        "{:?}",
+        b.context
+    );
+}

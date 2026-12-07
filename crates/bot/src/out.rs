@@ -1489,8 +1489,8 @@ pub async fn send_job_result(
         summary = summary.is_some(),
         "out: job result delivery"
     );
-    match out.channel_state(channel).await {
-        Ok(ChannelState::Open) => {
+    match crate::thread_presence::presence(out, channel).await {
+        Ok(state) if crate::thread_presence::accepts_posts(state) => {
             let pinged = summary.is_some();
             if let Some(summary) = summary {
                 let message = Message {
@@ -1547,7 +1547,7 @@ pub async fn send_job_result(
                 }
             }
         }
-        Ok(state @ (ChannelState::Closed | ChannelState::Gone)) => {
+        Ok(state) => {
             tracing::warn!(
                 %channel,
                 state = ?state,

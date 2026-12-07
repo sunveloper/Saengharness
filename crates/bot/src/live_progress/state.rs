@@ -26,9 +26,7 @@ use crate::cards::{PREFIX, disable_buttons};
 use crate::claude::usage::Limits;
 use crate::jobs::summary::Summary;
 use crate::out::edit_queue::EditQueue;
-use crate::out::{
-    ChannelState, DISCORD_CHUNK_SIZE, DeleteButton, Edit, Error, Message, MessageRef, chunk_text,
-};
+use crate::out::{DISCORD_CHUNK_SIZE, DeleteButton, Edit, Error, Message, MessageRef, chunk_text};
 use crate::router::Click;
 
 /// Tables this module owns; `CREATE ... IF NOT EXISTS`, so running it on every open is safe.
@@ -681,7 +679,10 @@ impl LiveProgress {
                 tracing::warn!(channel = channel.get(), error = %error, "progress: previous narration post panicked");
             }
             // Archived or locked mid-job: a send would unarchive it.
-            if !matches!(out.channel_state(channel).await, Ok(ChannelState::Open)) {
+            if !crate::thread_presence::presence_quiet(&out, channel)
+                .await
+                .is_ok_and(crate::thread_presence::accepts_posts)
+            {
                 tracing::info!(
                     channel = channel.get(),
                     reason = "thread not open",

@@ -186,6 +186,7 @@ mod storage_cleanup;
 mod tag_block;
 mod terminal;
 mod thread_naming;
+mod thread_presence;
 mod thread_settings;
 mod tray;
 mod tree_watch;

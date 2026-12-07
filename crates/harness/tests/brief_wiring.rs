@@ -980,7 +980,7 @@ fn a_main_only_brief_diffs_from_the_seeded_base_tree() {
     assert_eq!(run.record.base, base, "the base is the seeded snapshot");
     assert!(
         run.prompt.contains(
-            "This repo is main-only: never commit or stash; leave every change uncommitted in your worktree; your report lists the changed paths."
+            "Leave changes uncommitted: never commit or stash; your report lists the changed paths."
         ),
         "{}",
         run.prompt

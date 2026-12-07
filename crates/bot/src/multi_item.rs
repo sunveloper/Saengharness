@@ -20,10 +20,17 @@ pub const MIN_ITEMS: usize = 2;
 /// ([`crate::orchestrator::Mode`]), whose children take a `brief`. English only: a prompt to a
 /// backend never follows the UI language ([i18n](../../docs/i18n.md#prompts-to-backends)).
 pub fn block(n: usize, orchestrator: bool) -> String {
-    let (parallel, integrate) = if orchestrator {
-        (ORCHESTRATOR_PARALLEL, ORCHESTRATOR_INTEGRATE)
-    } else {
-        (DIRECT_PARALLEL, DIRECT_INTEGRATE)
+    block_at(n, orchestrator, false)
+}
+
+/// [`block`] for the thread's resolved workspace (`thread_settings::workspace`): `in_place` =
+/// items run one editor at a time in the shared tree, read-only items beside it (P5).
+pub fn block_at(n: usize, orchestrator: bool, in_place: bool) -> String {
+    let (parallel, integrate) = match (orchestrator, in_place) {
+        (true, false) => (ORCHESTRATOR_PARALLEL, ORCHESTRATOR_INTEGRATE),
+        (true, true) => (ORCHESTRATOR_IN_PLACE, ORCHESTRATOR_INTEGRATE_IN_PLACE),
+        (false, false) => (DIRECT_PARALLEL, DIRECT_INTEGRATE),
+        (false, true) => (DIRECT_IN_PLACE, DIRECT_INTEGRATE_IN_PLACE),
     };
     format!(
         "{HEADER} ({n} items; do not recount) — Overrides all prior ordering rules]\n\
@@ -61,6 +68,43 @@ const DIRECT_PARALLEL: &str = "3. Parallel: `parallel yes` items (disjoint files
      \x20\x20\x20- Reader: `agent {read_only: true}`.\n\
      \x20\x20\x20- Outside git: each edits only its own files. Never two agents on one file.\n\
      \x20\x20\x20- Items marked `parallel no` you do yourself, in order.";
+
+/// Step 3 of a direct in-place turn (thread-settings P5): no worktree, one editor at a time.
+const DIRECT_IN_PLACE: &str = "3. Parallel (in-place workspace): items run one editor at a time \
+     in the shared tree; read-only items may run beside it.\n\
+     \x20\x20\x20- Editor: a bare `agent` call (no `cwd`, no worktree), one at a time; tell \
+     item, files, test.\n\
+     \x20\x20\x20- Reader: `agent {read_only: true}`, any number beside the editor.\n\
+     \x20\x20\x20- Never two agents on one file.";
+
+/// Step 4 of a direct in-place turn: nothing to merge.
+const DIRECT_INTEGRATE_IN_PLACE: &str = "4. You are the integrator:\n\
+     \x20\x20\x20- Wait; review each diff briefly (does item, tests present and run, nothing outside \
+     its files).\n\
+     \x20\x20\x20- Nothing to merge: run project check once on the tree; fix or send back red.\n\
+     \x20\x20\x20- One batched doc pass at the end is fine.";
+
+/// Step 3 of an orchestrator in-place turn (P5): coders run one at a time in the shared tree.
+const ORCHESTRATOR_IN_PLACE: &str = "3. Parallel (in-place workspace): first \
+     `notebook {action: \"plan\", items: [{id: \"W1\", title, scope: [<write globs>], acceptance: \
+     [<ids>]}]}`.\n\
+     \x20\x20\x20- Workspace rule: items run one editor at a time in the shared tree; read-only \
+     items may run beside it. Each child gets a `brief`, never a free `prompt`.\n\
+     \x20\x20\x20- Change: `agent {agent: \"coder\", brief: {work_item: \"W1\", kind: \"new\", goal, \
+     files: {read, write}, acceptance: [{id, criterion, verify}], report: {required}}}` (no \
+     `cwd`, no worktree).\n\
+     \x20\x20\x20- Investigation: `agent {agent: \"scout\", read_only: true, brief: {work_item, kind: \
+     \"investigate\", goal, ...}}`.\n\
+     \x20\x20\x20- Never two agents on one file: `files.write` scopes may not overlap.";
+
+/// Step 4 of an orchestrator in-place turn: review, no `merge_branch`/`merge_main`.
+const ORCHESTRATOR_INTEGRATE_IN_PLACE: &str = "4. You are the integrator:\n\
+     \x20\x20\x20- Wait; read each result's `attestation` block.\n\
+     \x20\x20\x20- Each finished item to a `reviewer` brief (`kind: \"review\"`) in the shared tree; \
+     failed review back to same coder with `send_message`.\n\
+     \x20\x20\x20- Record with `notebook {action: \"verdict\"}`; the changes are already in the tree: \
+     no `merge_branch`/`merge_main`; commit at handover per the repo's rules.\n\
+     \x20\x20\x20- One batched doc pass at the end is fine.";
 
 /// Step 4 of a direct turn: this agent merges and checks.
 const DIRECT_INTEGRATE: &str = "4. You are the integrator:\n\
@@ -323,6 +367,11 @@ pub fn sequential_order(owner_words: &str) -> Option<&'static str> {
 /// `prompt` plus [`block`] when the setting is on and [`detect`] finds items and the owner did
 /// not order sequential work ([`sequential_order`]); else `prompt`.
 pub fn maybe_inject(prompt: &str, enabled: bool, orchestrator: bool) -> String {
+    maybe_inject_at(prompt, enabled, orchestrator, false)
+}
+
+/// [`maybe_inject`] with the thread's workspace ([`block_at`]).
+pub fn maybe_inject_at(prompt: &str, enabled: bool, orchestrator: bool, in_place: bool) -> String {
     if !enabled {
         return prompt.to_owned();
     }
@@ -344,9 +393,10 @@ pub fn maybe_inject(prompt: &str, enabled: bool, orchestrator: bool) -> String {
             tracing::info!(
                 items = n,
                 orchestrator,
+                in_place,
                 "multi-item: planning block injected"
             );
-            format!("{prompt}\n\n{}", block(n, orchestrator))
+            format!("{prompt}\n\n{}", block_at(n, orchestrator, in_place))
         }
         None => prompt.to_owned(),
     }
@@ -522,6 +572,36 @@ mod tests {
             "{b}"
         );
         assert!(b.len() < 2900, "block grew past the budget: {}", b.len());
+    }
+
+    /// Thread-settings P5: in place, the worktree paragraph becomes one editor at a time in the
+    /// shared tree; steps 0-2 and 5 stay the same.
+    #[test]
+    fn an_in_place_turn_gets_one_editor_at_a_time_and_no_worktree() {
+        for orchestrator in [false, true] {
+            let wt = block_at(3, orchestrator, false);
+            let ip = block_at(3, orchestrator, true);
+            assert_eq!(wt, block(3, orchestrator));
+            assert!(
+                ip.contains(
+                    "items run one editor at a time in the shared tree; read-only items may run beside it"
+                ),
+                "{ip}"
+            );
+            assert!(!ip.contains("git worktree add"), "{ip}");
+            assert!(!ip.contains("cwd: \"<dir>\""), "{ip}");
+            assert!(wt.contains("git worktree add"), "{wt}");
+            let head = |s: &str| s[..s.find("3. Parallel").unwrap()].to_owned();
+            let tail = |s: &str| s[s.find("5. Final Report").unwrap()..].to_owned();
+            assert_eq!(head(&ip), head(&wt));
+            assert_eq!(tail(&ip), tail(&wt));
+        }
+        assert!(block_at(3, true, true).contains("no `merge_branch`/`merge_main`"));
+        let prompt = "1. a\n2. b";
+        assert_eq!(
+            maybe_inject_at(prompt, true, true, true),
+            format!("{prompt}\n\n{}", block_at(2, true, true))
+        );
     }
 
     /// Owner 2026-11-29 (phrase set A): the owner's own words order sequential work, so the

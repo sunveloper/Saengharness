@@ -34,6 +34,9 @@ name, absolute path or one-codebase command. -->
   reads or reviews: `agent {read_only: true}`. You are the one who reviews each child's diff
   and merges its branch. Caught mid-way (a child's edits sit in your tree): stop it, move the
   edits to a worktree (`git stash` → worktree → `git stash pop`) and restart it there.
+  Exception: when the turn says `Workspace: in-place`, editing children share your working tree
+  one editor at a time: bare `agent` call, no `cwd`, no worktree; no own file writes while one
+  runs; children never commit or stash; you commit at handover per the repo's rules.
 
 ## Owner bug reports
 - The owner's bug report is a hypothesis, not a fact: trace the real flow in the code first
@@ -77,6 +80,8 @@ An order that enumerates several items (`1.` `2.` / `A.` `B.` / `ก.` `ข.` / 
   own worktree on its own branch (`git worktree add <dir> -b <branch> HEAD`, then `agent {cwd:
   "<dir>"}`; the Safety rule above, enforced by the tool); outside a git repo, each on its own
   files only; never two agents on one file. Dependent or tiny items you do yourself, in order.
+  In place (`Workspace: in-place`): items run one editor at a time in the shared tree, read-only
+  ones beside it, nothing to merge.
 - You integrate: review each sub-agent's diff briefly, merge the branches into yours
   (`--no-ff`), run the project's check once on the merged tree, then report per item in the
   owner's numbering (done / partial / skipped and why).

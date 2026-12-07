@@ -1028,7 +1028,7 @@ pub fn record_brief(
         .filter(|p| p.brief.work_item == brief.work_item && !p.base.is_empty());
     // main-only repo (D5): the child never commits, so HEAD says nothing; the snapshot its worktree
     // was seeded from is the base (a conflict revision sets it again, W4).
-    let seeded = crate::shell_guard::main_only()
+    let seeded = crate::shell_guard::shared_tree()
         .then(|| super::notebook::agent_base_tree(session_dir, name))
         .flatten();
     let base = match seeded {
@@ -1078,12 +1078,12 @@ pub fn record_brief(
 /// never commits, the reviewer diffs the coder's uncommitted tree against the snapshot its
 /// worktree was seeded from. `None` = not main-only, another role, or nothing to name.
 fn main_only_line(session_dir: &Path, role: &str, tree: &Path) -> Option<String> {
-    if !crate::shell_guard::main_only() {
+    if !crate::shell_guard::shared_tree() {
         return None;
     }
     match crate::roles::Role::of(role)? {
         crate::roles::Role::Coder => Some(
-            "This repo is main-only: never commit or stash; leave every change uncommitted in your worktree; your report lists the changed paths."
+            "Leave changes uncommitted: never commit or stash; your report lists the changed paths."
                 .to_owned(),
         ),
         crate::roles::Role::Reviewer => super::notebook::base_tree_of_cwd(session_dir, tree)
@@ -1092,6 +1092,19 @@ fn main_only_line(session_dir: &Path, role: &str, tree: &Path) -> Option<String>
             }),
         _ => None,
     }
+}
+
+/// The in-place editor lock for child `name` (design thread-settings P4): `Ok(None)` = not in
+/// place or a read-only child; `Err` = the `[guard: workspace]` refusal (another editor runs).
+fn editor_guard(
+    ctx: &ToolCtx,
+    name: &str,
+    read_only: bool,
+) -> Result<Option<super::editor_lock::EditorGuard>, String> {
+    if read_only || !crate::shell_guard::in_place() {
+        return Ok(None);
+    }
+    super::editor_lock::take(&ctx.session_dir, &ctx.cwd, name).map(Some)
 }
 
 /// Spawn the child for `name` with `prompt` on stdin; tracked as a background task.
@@ -1216,6 +1229,10 @@ pub fn language_refusal(tool: &str, agent: &str, text: &str) -> Option<String> {
 /// Foreground: wait for the child and return its report; background: the task id at once.
 /// `branch`: the child's work branch, named in the background result so the parent knows what
 /// to merge.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the editor guard rides along to the child's completion"
+)]
 async fn run(
     ctx: &ToolCtx,
     name: &str,
@@ -1224,13 +1241,25 @@ async fn run(
     brief: Option<&BriefRun>,
     background: bool,
     branch: Option<&str>,
+    editor: Option<super::editor_lock::EditorGuard>,
 ) -> Result<String, ToolError> {
     let prompt = brief.map_or(prompt, |b| b.prompt.as_str());
     let id = match spawn(ctx, name, meta, prompt, brief) {
         Ok(id) => id,
         Err(e) => return Ok(error_message(format!("Failed to start agent: {e}"))),
     };
+    if let Some(g) = &editor {
+        g.started();
+    }
     if background {
+        // P4: the lock is released when the task ends (finish or kill).
+        if let Some(g) = editor {
+            let task = id.clone();
+            tokio::spawn(async move {
+                global().output(&task, Duration::MAX).await;
+                drop(g);
+            });
+        }
         let mut fields = vec![
             ("taskId", Value::from(id)),
             ("agent", Value::from(name)),
@@ -1587,7 +1616,7 @@ impl Tool for AgentTool {
         let mut def = ToolDef {
             name: "agent".into(),
             description: Some(
-                "Run a sub-agent (own session, same tools, no nesting) and return its final answer. It does not see this chat: the prompt must hold the whole task. A child that works in a repository reads that repository's `README.md`, `AGENTS.md` and `CLAUDE.md` before any edit and follows them (a repo rule beats the owner rules). run_in_background returns a taskId for task_output. Continue it with send_message. A background child is killed when this turn ends (a scheduled wakeup does not keep it alive): wait for it with task_output before your final answer. CRITICAL in a git repo: a child that edits files runs in its own worktree on its own branch (`cwd`), never in this working tree; a bare call is refused. Read-only work (investigate, review): `read_only: true`, no worktree needed. When a child is done, review its diff and merge its branch yourself."
+                "Run a sub-agent (own session, same tools, no nesting) and return its final answer. It does not see this chat: the prompt must hold the whole task. A child that works in a repository reads that repository's `README.md`, `AGENTS.md` and `CLAUDE.md` before any edit and follows them (a repo rule beats the owner rules). run_in_background returns a taskId for task_output. Continue it with send_message. A background child is killed when this turn ends (a scheduled wakeup does not keep it alive): wait for it with task_output before your final answer. CRITICAL in a git repo: a child that edits files runs in its own worktree on its own branch (`cwd`), never in this working tree; a bare call is refused. Read-only work (investigate, review): `read_only: true`, no worktree needed. When a child is done, review its diff and merge its branch yourself. In an in-place workspace (the turn line says `Workspace: in-place`): an editing child takes no `cwd` and runs in this working tree, one editing child at a time (wait with task_output), and there is no branch to merge."
                     .into(),
             ),
             parameters: json!({
@@ -1687,6 +1716,19 @@ impl Tool for AgentTool {
             // main-only repo (design main-only-repos D4): the new worktree is seeded with this
             // tree's pending changes and the row records the snapshot it was seeded from.
             let mut base_tree = String::new();
+            // In-place workspace (design thread-settings P6): an editing child takes no `cwd`.
+            if crate::shell_guard::in_place()
+                && !args.read_only
+                && let Some(c) = args.cwd.as_deref()
+            {
+                let reason = worktree::in_place_refusal(c);
+                log(
+                    Level::Warn,
+                    "agent: refused by the workspace guard",
+                    json!({"op": "workspace.cwd", "agent": name, "cwd": c, "next": "not started"}),
+                );
+                return Ok(error_message(reason));
+            }
             let child_dir = match args.cwd.as_deref() {
                 Some(worktree::NEW_CWD) => {
                     match worktree::new_worktree(&name, &ctx.cwd, args.read_only) {
@@ -1764,6 +1806,14 @@ impl Tool for AgentTool {
                     branch
                 }
             };
+            // P4: one editing child at a time in place; its snapshot is the item's diff base.
+            let editor = match editor_guard(ctx, &name, meta.read_only) {
+                Ok(g) => g,
+                Err(refused) => return Ok(error_message(refused)),
+            };
+            if let Some(base) = editor.as_ref().and_then(|g| g.base_tree()) {
+                base_tree = base.to_owned();
+            }
             if let Err(e) = reserve_and_write_meta(&ctx.session_dir, &name, &mut meta) {
                 return Ok(error_message(format!(
                     "Cannot create agent folder {}: {e}",
@@ -1785,6 +1835,7 @@ impl Tool for AgentTool {
             if !base_tree.is_empty() {
                 super::notebook::set_base_tree(&ctx.session_dir, &name, &base_tree);
             }
+            let notice = editor.as_ref().and_then(|g| g.notice()).map(str::to_owned);
             let briefed = brief.map(|b| {
                 let tree = meta.cwd.as_deref().map_or(ctx.cwd.clone(), PathBuf::from);
                 record_brief(
@@ -1804,8 +1855,13 @@ impl Tool for AgentTool {
                 briefed.as_ref(),
                 args.background,
                 branch.as_deref(),
+                editor,
             )
             .await?;
+            let out = match notice {
+                Some(n) => format!("{out}\n{n}"),
+                None => out,
+            };
             Ok(match note {
                 Some(note) => format!("{note}\n{out}"),
                 None => out,
@@ -1996,6 +2052,10 @@ impl Tool for SendMessage {
             } else {
                 (stored, None)
             };
+            let editor = match editor_guard(ctx, &to, meta.read_only) {
+                Ok(g) => g,
+                Err(refused) => return Ok(error_message(refused)),
+            };
             super::notebook::on_message(&ctx.session_dir, &parent_agent, &to);
             let briefed = brief.map(|b| {
                 let tree = meta.cwd.as_deref().map_or(ctx.cwd.clone(), PathBuf::from);
@@ -2010,6 +2070,7 @@ impl Tool for SendMessage {
                 briefed.as_ref(),
                 background,
                 None,
+                editor,
             )
             .await?;
             Ok(match note {

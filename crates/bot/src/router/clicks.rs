@@ -350,16 +350,22 @@ impl Router {
     /// starts the thread and re-queues its parked first turn; the card is redrawn from the
     /// resolver after the write. A card id of another channel is ignored.
     pub(super) async fn thread_settings(&self, mut click: Click) {
-        use crate::thread_settings::{self as ts, Choice, Control, Press};
+        use crate::thread_settings::{self as ts, Choice, Control, Press, Workspace};
         let parsed = ts::parse(&click.custom_id);
         let here = channel_of(&click).map(Id::get);
         let press = match parsed {
             Some((Control::Start, ch)) if Some(ch) == here => Some((ch, Press::Start)),
+            Some((Control::Confirm, ch)) if Some(ch) == here => Some((ch, Press::Confirm)),
             Some((Control::Mode, ch)) if Some(ch) == here => click
                 .values
                 .first()
                 .and_then(|v| Choice::parse(v))
                 .map(|c| (ch, Press::Pick(c))),
+            Some((Control::Workspace, ch)) if Some(ch) == here => click
+                .values
+                .first()
+                .and_then(|v| Workspace::parse(v))
+                .map(|w| (ch, Press::Workspace(w))),
             _ => None,
         };
         let (Some((channel, press)), Some(jobs)) = (press, self.jobs.clone()) else {
@@ -367,8 +373,9 @@ impl Router {
             self.ack(&click.interaction).await;
             return;
         };
+        // A task, so a panic in the job side stays an acked click (as the blocking task did).
         let done =
-            tokio::task::spawn_blocking(move || jobs.thread_settings(channel, Some(press))).await;
+            tokio::spawn(async move { jobs.thread_settings(channel, Some(press)).await }).await;
         let card = match done {
             Ok(Some(card)) => card,
             Ok(None) => {

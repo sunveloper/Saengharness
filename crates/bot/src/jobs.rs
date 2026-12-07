@@ -44,7 +44,7 @@ use crate::multi_item;
 use crate::next_turn::{self, ChainPlan, Decision, Driver, Facts, Wants};
 use crate::out::edit_queue::EditQueue;
 use crate::out::outbox::Outbox;
-use crate::out::{ChannelState, DeleteButton, Edit, Message, MessageRef, send_job_result};
+use crate::out::{DeleteButton, Edit, Message, MessageRef, send_job_result};
 use crate::output_schema;
 use crate::post_turn::{self, PostTurn};
 use crate::preference::{self, Preferences};
@@ -287,6 +287,11 @@ pub trait RunBackend: Send + Sync {
         false
     }
 
+    /// `[thread_settings] workspace` ([`Backends::workspace_default`]); default in-place.
+    fn workspace_default(&self) -> crate::thread_settings::Workspace {
+        crate::thread_settings::Workspace::InPlace
+    }
+
     /// Resumes one sub-agent of an orchestrator thread read-only with `prompt` (the feedback ask)
     /// and returns its reply (`Err` = the run failed). Default: unsupported.
     fn ask_child(
@@ -481,6 +486,9 @@ impl RunBackend for Backends {
     }
     fn thread_settings_enabled(&self) -> bool {
         Backends::thread_settings_enabled(self)
+    }
+    fn workspace_default(&self) -> crate::thread_settings::Workspace {
+        Backends::workspace_default(self)
     }
     fn ask_child(
         &self,
@@ -1105,9 +1113,8 @@ impl Jobs {
 
     /// Archived, locked or deleted counts as unavailable; a failed lookup does not.
     async fn available(&self, channel: Id<ChannelMarker>) -> bool {
-        match self.p.queue.out().channel_state(channel).await {
-            Ok(ChannelState::Closed | ChannelState::Gone) => false,
-            Ok(_) => true,
+        match crate::thread_presence::presence(self.p.queue.out(), channel).await {
+            Ok(state) => !crate::thread_presence::ended(state),
             Err(error) => {
                 tracing::warn!(
                     channel = channel.get(),
@@ -1314,20 +1321,178 @@ impl Jobs {
         }
     }
 
-    /// The thread settings card as the resolver reads it now (design thread-settings D3).
-    fn settings_card(
+    /// The thread settings card as the resolvers read it now (design thread-settings D3, P8,
+    /// P10). `shown` = a workspace not stored yet (the hold's P8 default, an in-place pick waiting
+    /// for the collision confirm); `None` = the stored one ([`crate::thread_settings::workspace`]).
+    async fn settings_card(
         &self,
         cid: u64,
         backend: &str,
         started: bool,
         note: Option<crate::thread_settings::Note>,
+        shown: Option<crate::thread_settings::Workspace>,
+        earlier: crate::thread_settings::Earlier,
     ) -> Message {
-        crate::thread_settings::card(
+        use crate::thread_settings as ts;
+        let sessions = &self.p.shared.sessions;
+        let workspace = shown.unwrap_or_else(|| sessions.with_db(|c| ts::workspace(c, cid)));
+        let collisions_ok = sessions
+            .with_db(|c| ts::load(c, cid))
+            .is_some_and(|s| s.collisions_ok);
+        let branch = self.repo_branch(cid).await;
+        let space = ts::Space::new(workspace, earlier, collisions_ok, branch.as_deref());
+        ts::card(
             cid,
             self.p.backend.agent_mode(backend, cid),
             self.p.backend.mode_lock(backend, cid),
             started,
             note,
+            &space,
+        )
+    }
+
+    /// The checked-out branch of the thread's repo; `None` = no repo or git failed (WARN logged).
+    async fn repo_branch(&self, cid: u64) -> Option<String> {
+        let repo = self.p.shared.sessions.load_pending_repo(cid)?;
+        tokio::task::spawn_blocking(move || {
+            crate::sloppy_guard::run_git(
+                std::path::Path::new(&repo),
+                &["rev-parse", "--abbrev-ref", "HEAD"],
+            )
+            .trim()
+            .to_owned()
+        })
+        .await
+        .ok()
+        .filter(|b| !b.is_empty())
+    }
+
+    /// A settings card press or `!settings` (design D3/D5, P8, P10); the card to show, read from
+    /// the resolvers after any write. `None` = not an Anvil thread bound to a repo.
+    async fn settings_press(
+        &self,
+        channel: u64,
+        press: Option<crate::thread_settings::Press>,
+    ) -> Option<Message> {
+        use crate::thread_settings::{self as ts, Note, Press, Workspace};
+        let ch = Id::new_checked(channel)?;
+        let sessions = self.p.shared.sessions.clone();
+        let backend = self.resolve_backend(channel);
+        if crate::harness::backend_profile(backend).is_none()
+            || sessions
+                .load_pending_repo(channel)
+                .is_none_or(|r| r.trim().is_empty())
+        {
+            tracing::info!(
+                op = "thread_settings.card",
+                channel,
+                backend,
+                outcome = "refused",
+                reason = "not an Anvil thread with a repo",
+                "thread settings: no card"
+            );
+            return None;
+        }
+        let earlier = ts::earlier(self.p.queue.out(), &sessions, channel).await;
+        let (mut note, mut shown, mut start) = (None, None, false);
+        // P10/D5: the workspace never changes under an open task.
+        let switch_refused = |to: Workspace| {
+            let current = sessions.with_db(|c| ts::workspace(c, channel));
+            let refused =
+                to != current && !crate::orchestrator::phase::is_idle(&sessions.dir(channel));
+            if refused {
+                tracing::info!(
+                    op = "thread_settings.workspace",
+                    channel,
+                    from = current.as_str(),
+                    to = to.as_str(),
+                    outcome = "refused",
+                    reason = "task phase not idle",
+                    "thread settings: workspace switch refused"
+                );
+            }
+            refused
+        };
+        match press {
+            None => {}
+            Some(Press::Pick(choice)) => {
+                if sessions.with_db(|c| ts::save(c, channel, choice)).is_err() {
+                    // silent-ok: `save` logged the ERROR with the channel and cause
+                    note = Some(Note::NotSaved);
+                }
+            }
+            Some(Press::Workspace(to)) => {
+                let confirmed = sessions
+                    .with_db(|c| ts::load(c, channel))
+                    .is_some_and(|s| s.collisions_ok);
+                if switch_refused(to) {
+                    note = Some(Note::Busy);
+                } else if to == Workspace::InPlace && !confirmed && !earlier.in_place().is_empty() {
+                    // P8: not stored until the owner confirms the collisions.
+                    tracing::info!(op = "thread_settings.workspace", channel, in_place = ?earlier.in_place(), outcome = "confirm_needed", "thread settings: in-place waits for the collision confirm");
+                    shown = Some(to);
+                } else if sessions
+                    .with_db(|c| ts::save_workspace(c, channel, to, false))
+                    .is_err()
+                {
+                    // silent-ok: `save_workspace` logged the ERROR with the channel and cause
+                    note = Some(Note::NotSaved);
+                }
+            }
+            Some(Press::Confirm) => {
+                if switch_refused(Workspace::InPlace) {
+                    note = Some(Note::Busy);
+                } else if sessions
+                    .with_db(|c| ts::save_workspace(c, channel, Workspace::InPlace, true))
+                    .is_err()
+                {
+                    // silent-ok: `save_workspace` logged the ERROR with the channel and cause
+                    note = Some(Note::NotSaved);
+                } else {
+                    start = true;
+                }
+            }
+            Some(Press::Start) => start = true,
+        }
+        if start {
+            match sessions.with_db(|c| ts::start(c, channel)) {
+                Ok(parked) => {
+                    let mode = self.p.backend.agent_mode(backend, channel);
+                    let workspace = sessions.with_db(|c| ts::workspace(c, channel));
+                    tracing::info!(
+                        op = "thread_settings.start",
+                        channel,
+                        mode = mode.label(),
+                        workspace = workspace.as_str(),
+                        requeued = parked.is_some(),
+                        "thread settings: started"
+                    );
+                    if let Some(parked) = parked {
+                        match self.me.upgrade() {
+                            Some(me) => {
+                                me.start(parked.into_job(ch), 0);
+                            }
+                            None => tracing::error!(
+                                op = "thread_settings.start",
+                                channel,
+                                reason = "job side gone",
+                                next = "turn lost",
+                                "thread settings: parked turn not started"
+                            ),
+                        }
+                    }
+                }
+                // silent-ok: `start` logged the ERROR with the channel and cause
+                Err(_) => note = Some(Note::NotSaved),
+            }
+        }
+        // The card reads the store (the resolver) after the write.
+        let started = sessions
+            .with_db(|c| ts::load(c, channel))
+            .is_none_or(|s| s.started);
+        Some(
+            self.settings_card(channel, backend, started, note, shown, earlier)
+                .await,
         )
     }
 
@@ -1351,7 +1516,8 @@ impl Jobs {
         {
             return false;
         }
-        match sessions.with_db(|c| crate::thread_settings::load(c, cid)) {
+        let row = sessions.with_db(|c| crate::thread_settings::load(c, cid));
+        match &row {
             Some(s) if s.started => return false,
             Some(s) if s.parked.is_some() => {
                 tracing::info!(op = "thread_settings.hold", job = %id, channel = cid, outcome = "refused", reason = "first turn waits for Start", "thread settings: follow-up not run");
@@ -1363,7 +1529,24 @@ impl Jobs {
             None if job.repo.is_none() => return false,
             None => {}
         }
-        let card = self.settings_card(cid, backend, false, None);
+        // P8: an earlier thread of the same repo makes `worktree` the default.
+        let earlier = crate::thread_settings::earlier(self.p.queue.out(), &sessions, cid).await;
+        let default =
+            crate::thread_settings::default_workspace(self.p.backend.workspace_default(), &earlier);
+        tracing::info!(
+            op = "thread_settings.earlier",
+            job = %id,
+            channel = cid,
+            repo = sessions.load_pending_repo(cid).as_deref().unwrap_or(""),
+            threads = ?earlier.threads.iter().map(|(t, _)| *t).collect::<Vec<_>>(),
+            failed = earlier.failed,
+            default = default.as_str(),
+            "thread settings: workspace default"
+        );
+        let shown = row.is_none().then_some(default);
+        let card = self
+            .settings_card(cid, backend, false, None, shown, earlier.clone())
+            .await;
         let posted = match self.p.queue.out().send(ch, &card).await {
             Ok(message) => message,
             Err(error) => {
@@ -1373,17 +1556,21 @@ impl Jobs {
         };
         let parked = crate::thread_settings::Parked::of(job, Some(posted.get()));
         if sessions
-            .with_db(|c| crate::thread_settings::hold(c, cid, &parked))
+            .with_db(|c| crate::thread_settings::hold(c, cid, &parked, default))
             .is_err()
         {
             // silent-ok: `hold` logged the ERROR with the channel and cause; D9: the card says
             // not saved and the turn runs with the defaults.
-            let shown = self.settings_card(
-                cid,
-                backend,
-                true,
-                Some(crate::thread_settings::Note::NotSaved),
-            );
+            let shown = self
+                .settings_card(
+                    cid,
+                    backend,
+                    true,
+                    Some(crate::thread_settings::Note::NotSaved),
+                    None,
+                    earlier,
+                )
+                .await;
             self.p.queue.queue_edit(
                 MessageRef {
                     channel: ch,
@@ -1794,6 +1981,10 @@ impl Jobs {
         // The ⏳ card's and the summary card's shared model + account lines.
         let head = job_head(self.p.backend.as_ref(), &id, backend, cid);
         let orchestrated = head.mode == crate::orchestrator::Mode::Orchestrator;
+        // The thread's workspace (thread-settings P10, the one resolver the harness env reads too):
+        // intake, the multi-item block and the per-turn line follow it.
+        let workspace = sessions.with_db(|c| crate::thread_settings::workspace(c, cid));
+        let in_place = workspace == crate::thread_settings::Workspace::InPlace;
         // The owner's message opens the orchestrator's task (`idle` -> `intake`) before the
         // harness reads `orchestrator/turn.json` into the Notebook (docs/orchestrator.md#phase).
         if orchestrated
@@ -1806,7 +1997,12 @@ impl Jobs {
                 .map(PathBuf::from)
                 .filter(|p| p.is_dir());
             if let Err(error) = tokio::task::spawn_blocking(move || {
-                crate::orchestrator::phase::on_owner_turn_in(&dir, &text, repo.as_deref())
+                crate::orchestrator::phase::on_owner_turn_at(
+                    &dir,
+                    &text,
+                    repo.as_deref(),
+                    workspace,
+                )
             })
             .await
             {
@@ -1987,8 +2183,26 @@ impl Jobs {
         // An enumerated multi-item order gets its planning block (owner 2026-11-16; every
         // backend, repo or not): triage, easy and important first, parallel sub-agents per
         // branch, this agent merges. Per turn, since a standing rule was forgotten on long jobs.
-        let prompt =
-            multi_item::maybe_inject(&prompt, self.p.backend.multi_item_plan(), orchestrated);
+        let prompt = multi_item::maybe_inject_at(
+            &prompt,
+            self.p.backend.multi_item_plan(),
+            orchestrated,
+            in_place,
+        );
+        // Thread-settings P5/P8: an in-place thread's per-turn workspace line, naming the other
+        // in-place threads Discord lists for the same repo.
+        let prompt = if in_place && sessions.load_pending_repo(cid).is_some() {
+            let shared = crate::thread_settings::earlier(out, &sessions, cid)
+                .await
+                .in_place();
+            let branch = self.repo_branch(cid).await;
+            match crate::thread_settings::prompt_line(workspace, branch.as_deref(), &shared) {
+                Some(line) => format!("{prompt}\n\n{line}"),
+                None => prompt,
+            }
+        } else {
+            prompt
+        };
         // The suite gate up front (feedback theme 22): one line from the flag the rule hook reads
         // (`allow_suite` above + the owner's own words), so the model does not find the R6 block
         // minutes into its verification step. Repo-bound turns only, like the goal blocks: R6 is
@@ -2389,12 +2603,22 @@ impl Jobs {
         // handover and no Notebook item drops the empty integration worktree (D-W3).
         if orchestrated {
             let dir = dir.clone();
-            match tokio::task::spawn_blocking(move || crate::orchestrator::phase::on_turn_end(&dir))
-                .await
+            let checkout = sessions.load_pending_repo(cid).filter(|_| in_place);
+            match tokio::task::spawn_blocking(move || {
+                let h = crate::orchestrator::phase::on_turn_end(&dir)?;
+                // P9: in place, the notice names the checkout, its branch and committed yes/no.
+                Some(match checkout {
+                    Some(repo) => Some(crate::orchestrator::phase::in_place_notice(
+                        std::path::Path::new(&repo),
+                    )),
+                    None => crate::orchestrator::phase::branch_notice(&h),
+                })
+            })
+            .await
             {
                 // D4: work that did not reach main names its branch.
-                Ok(Some(h)) => {
-                    if let Some(notice) = crate::orchestrator::phase::branch_notice(&h) {
+                Ok(Some(notice)) => {
+                    if let Some(notice) = notice {
                         result.push_str(&notice);
                     }
                 }
@@ -3627,10 +3851,10 @@ impl Jobs {
             let Some(ch) = Id::<ChannelMarker>::new_checked(cid) else {
                 continue;
             };
-            if matches!(
-                self.p.queue.out().channel_state(ch).await,
-                Ok(ChannelState::Gone)
-            ) {
+            if crate::thread_presence::presence(self.p.queue.out(), ch)
+                .await
+                .is_ok_and(crate::thread_presence::deleted)
+            {
                 tracing::info!(channel = cid, repo = %key, reason = "channel gone", "goal: boot resume skipped");
                 continue;
             }
@@ -4268,9 +4492,8 @@ impl Jobs {
         let out = self.p.queue.out();
         gate::sweep_gone(&store, |thread| async move {
             let id = Id::<ChannelMarker>::new_checked(thread)?;
-            match out.channel_state(id).await {
-                Ok(ChannelState::Closed | ChannelState::Gone) => Some(true),
-                Ok(_) => Some(false),
+            match crate::thread_presence::presence(out, id).await {
+                Ok(state) => Some(crate::thread_presence::ended(state)),
                 Err(error) => {
                     tracing::warn!(channel = thread, %error, "gate: thread lookup failed");
                     None
@@ -4409,7 +4632,10 @@ impl Jobs {
         let error = is_error_result(&result);
         let ch = Id::new(marker.channel_id);
         let out = self.p.queue.out();
-        if matches!(out.channel_state(ch).await, Ok(ChannelState::Gone)) {
+        if crate::thread_presence::presence(out, ch)
+            .await
+            .is_ok_and(crate::thread_presence::deleted)
+        {
             tracing::info!(
                 job = %marker.job_id,
                 channel = marker.channel_id,
@@ -4526,23 +4752,36 @@ impl JobControl for Jobs {
             .sessions
             .with_db(|c| crate::thread_settings::take_parked(c, channel))
         {
-            if let Some(card) = parked.card_ref(ch) {
-                let backend = self.resolve_backend(channel);
-                let shown = self.settings_card(
-                    channel,
-                    backend,
-                    false,
-                    Some(crate::thread_settings::Note::Dropped),
-                );
-                self.p.queue.queue_edit(
-                    card,
-                    Edit {
-                        embeds: Some(shown.embeds),
-                        components: Some(shown.components),
-                        delete_button: DeleteButton::Never,
-                        ..Edit::default()
-                    },
-                );
+            // The card redraw asks Discord for the earlier threads (P8): off this sync call.
+            if let (Some(card), Some(me)) = (parked.card_ref(ch), self.me.upgrade()) {
+                tokio::spawn(async move {
+                    let backend = me.resolve_backend(channel);
+                    let earlier = crate::thread_settings::earlier(
+                        me.p.queue.out(),
+                        &me.p.shared.sessions,
+                        channel,
+                    )
+                    .await;
+                    let shown = me
+                        .settings_card(
+                            channel,
+                            backend,
+                            false,
+                            Some(crate::thread_settings::Note::Dropped),
+                            None,
+                            earlier,
+                        )
+                        .await;
+                    me.p.queue.queue_edit(
+                        card,
+                        Edit {
+                            embeds: Some(shown.embeds),
+                            components: Some(shown.components),
+                            delete_button: DeleteButton::Never,
+                            ..Edit::default()
+                        },
+                    );
+                });
             }
             cancelled.push(crate::thread_settings::dropped_label());
         }
@@ -4561,69 +4800,8 @@ impl JobControl for Jobs {
         &self,
         channel: u64,
         press: Option<crate::thread_settings::Press>,
-    ) -> Option<Message> {
-        use crate::thread_settings::{self as ts, Note, Press};
-        let ch = Id::new_checked(channel)?;
-        let sessions = &self.p.shared.sessions;
-        let backend = self.resolve_backend(channel);
-        if crate::harness::backend_profile(backend).is_none()
-            || sessions
-                .load_pending_repo(channel)
-                .is_none_or(|r| r.trim().is_empty())
-        {
-            tracing::info!(
-                op = "thread_settings.card",
-                channel,
-                backend,
-                outcome = "refused",
-                reason = "not an Anvil thread with a repo",
-                "thread settings: no card"
-            );
-            return None;
-        }
-        let mut note = None;
-        match press {
-            None => {}
-            Some(Press::Pick(choice)) => {
-                if sessions.with_db(|c| ts::save(c, channel, choice)).is_err() {
-                    // silent-ok: `save` logged the ERROR with the channel and cause
-                    note = Some(Note::NotSaved);
-                }
-            }
-            Some(Press::Start) => match sessions.with_db(|c| ts::start(c, channel)) {
-                Ok(parked) => {
-                    let mode = self.p.backend.agent_mode(backend, channel);
-                    tracing::info!(
-                        op = "thread_settings.start",
-                        channel,
-                        mode = mode.label(),
-                        requeued = parked.is_some(),
-                        "thread settings: started"
-                    );
-                    if let Some(parked) = parked {
-                        match self.me.upgrade() {
-                            Some(me) => {
-                                me.start(parked.into_job(ch), 0);
-                            }
-                            None => tracing::error!(
-                                op = "thread_settings.start",
-                                channel,
-                                reason = "job side gone",
-                                next = "turn lost",
-                                "thread settings: parked turn not started"
-                            ),
-                        }
-                    }
-                }
-                // silent-ok: `start` logged the ERROR with the channel and cause
-                Err(_) => note = Some(Note::NotSaved),
-            },
-        }
-        // The card reads the store (the resolver) after the write.
-        let started = sessions
-            .with_db(|c| ts::load(c, channel))
-            .is_none_or(|s| s.started);
-        Some(self.settings_card(channel, backend, started, note))
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Message>> + Send + '_>> {
+        Box::pin(self.settings_press(channel, press))
     }
 
     fn wakeups(&self) -> Option<Arc<crate::lounge::Lounge>> {

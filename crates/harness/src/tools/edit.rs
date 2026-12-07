@@ -832,6 +832,18 @@ fn change_file(ctx: &ToolCtx, raw: &str, planned: &Planned) -> FileResult {
     if let Some(error) = super::worktree::parent_tree_denial(&ctx.cwd, &resolved.full) {
         return FileResult::Err { file, error };
     }
+    // In-place workspace (design thread-settings P1): no own write while an editing child runs.
+    if crate::shell_guard::in_place()
+        && let Some(holder) = super::editor_lock::holder(&ctx.session_dir)
+    {
+        super::log(
+            crate::log::Level::Warn,
+            "workspace: parent write refused while an editor runs",
+            serde_json::json!({"op": "workspace.editor_lock", "action": "refused", "path": file, "holder": holder}),
+        );
+        let error = super::editor_lock::refusal(&format!("writing {file}"), &holder);
+        return FileResult::Err { file, error };
+    }
     let existed = resolved.full.is_file();
     let written = (|| {
         if planned.whole

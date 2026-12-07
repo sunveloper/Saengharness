@@ -6,6 +6,7 @@ pub mod agents;
 pub mod background;
 pub mod browser;
 pub mod edit;
+pub mod editor_lock;
 pub mod file_tree;
 pub mod files;
 pub mod ignore;

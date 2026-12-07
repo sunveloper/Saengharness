@@ -28,6 +28,7 @@ pub const GUARD_SHELL: &str = "shell";
 pub const GUARD_BRIEF: &str = "brief";
 pub const GUARD_REPORT: &str = "report";
 pub const GUARD_MERGE: &str = "merge";
+pub const GUARD_WORKSPACE: &str = "workspace";
 
 /// One built guard: its id, the roles whose rule file must state it, and what enforces it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +40,7 @@ pub struct Guard {
 
 /// Every built guard. A guard planned for a later milestone is not here, and neither is its
 /// rule (D10): the milestone that builds it adds both. docs/orchestrator.md#rule-guard-pairing.
-pub const GUARDS: [Guard; 9] = [
+pub const GUARDS: [Guard; 10] = [
     Guard {
         id: GUARD_FILE_WRITE,
         roles: &[Role::Orchestrator, Role::Coder, Role::Writer],
@@ -84,6 +85,11 @@ pub const GUARDS: [Guard; 9] = [
         id: GUARD_MERGE,
         roles: &[Role::Orchestrator],
         enforced_by: "merge gate (harness::tools::merge_branch, M7): merge_branch merges an item's branch only when the item is accepted (a reviewer pass with verified evidence, or override_reason), never into main/master, never with uncommitted changes; a conflict is aborted; notebook handover needs every item merged or closed and a passed drift review",
+    },
+    Guard {
+        id: GUARD_WORKSPACE,
+        roles: &[Role::Orchestrator, Role::Coder, Role::Writer],
+        enforced_by: "in-place workspace guard (harness::tools::editor_lock, design thread-settings P1-P7): one editing child at a time and no cwd for it, no own file writes while it runs, merge_branch/merge_main refused, a child never commits or stashes, every top-level push waits for the owner's card",
     },
 ];
 

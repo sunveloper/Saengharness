@@ -256,6 +256,17 @@ pub fn drift_brief(session_dir: &Path, brief: &mut crate::brief::Brief) {
     if !task.design_doc.is_empty() {
         add(format!("Design doc (approved): {}", task.design_doc));
     }
+    // In place (design thread-settings P3): the intake snapshot is the base, the work tree the head.
+    if let Some(tree) = task_base_tree(session_dir) {
+        add(format!(
+            "Diff to review: `git diff {tree}` (the tree snapshot taken at intake against this working tree; untracked files: `git status --porcelain`); report each place the code and the design disagree as a defect."
+        ));
+        add(format!(
+            "Start with `git diff --stat {tree}` to list the touched files; read the design doc first."
+        ));
+        add("Run the unit tests of the touched packages (`cargo test -p <pkg> <filter>`, the repo done criterion) and, if the design doc has a Verification section, its commands.".into());
+        return;
+    }
     if !task.base_sha.is_empty() {
         add(format!(
             "Diff to review: `git diff {}..HEAD` (every change since the design was approved); report each place the code and the design disagree as a defect.",
@@ -267,6 +278,18 @@ pub fn drift_brief(session_dir: &Path, brief: &mut crate::brief::Brief) {
         ));
         add("Run the unit tests of the touched packages (`cargo test -p <pkg> <filter>`, the repo done criterion) and, if the design doc has a Verification section, its commands.".into());
     }
+}
+
+/// The bot's `base_tree` (a git tree sha) in `orchestrator/turn.json` (design thread-settings P3,
+/// written at intake of an in-place task); `None` = unset. Read raw: the field is the bot's.
+pub fn task_base_tree(session_dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(common::orchestrator_turn::path(session_dir)).ok()?; // silent-ok: no turn file = no base tree; `orchestrator_turn::read` logs a bad file
+    let v: Value = serde_json::from_str(&text).ok()?; // silent-ok: a corrupt file is logged by `orchestrator_turn::read`
+    v.get("base_tree")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
 }
 
 /// A `review`/`re_review` brief runs in the worktree of the coder that owns `brief.work_item`
@@ -301,12 +324,17 @@ pub fn review_brief(
             .filter_map(|e| owned(&e.file_name().to_string_lossy()))
             .max_by_key(|(r, _)| r.seq)
     });
+    // In place (design thread-settings P3) the coder edited the parent's tree.
+    let in_place = crate::shell_guard::in_place();
     let cwd = found.as_ref().and_then(|(_, dir)| {
+        if in_place {
+            return Some(parent_cwd.to_string_lossy().into_owned());
+        }
         super::agents::read_meta(dir)
             .and_then(|m| m.cwd)
             .filter(|c| !c.is_empty())
     });
-    let (Some((record, _)), Some(cwd)) = (found, cwd) else {
+    let (Some((record, coder_dir)), Some(cwd)) = (found, cwd) else {
         log(
             Level::Info,
             "notebook: review brief has no owner coder",
@@ -316,12 +344,22 @@ pub fn review_brief(
     };
     // After a revision `record.base` is the previous report_head: the item's first base is the
     // merge-base of the parent tree and the coder worktree. Main-only repos keep the seeded snapshot.
-    let merge_base = (!crate::shell_guard::main_only())
+    // In place the base is the coder's spawn snapshot (a tree sha diffs against the work tree).
+    let spawn_tree = in_place
+        .then(|| {
+            coder_dir
+                .file_name()
+                .and_then(|n| agent_base_tree(session_dir, &n.to_string_lossy()))
+                .or_else(|| (!record.base.is_empty()).then(|| record.base.clone()))
+        })
+        .flatten();
+    let merge_base = (!crate::shell_guard::main_only() && !in_place)
         .then(|| merge_base(parent_cwd, Path::new(&cwd)))
         .flatten();
-    let (base, source) = match merge_base {
-        Some(b) => (b, "merge_base"),
-        None => (record.base.clone(), "record"),
+    let (base, source) = match (spawn_tree, merge_base) {
+        (Some(t), _) => (t, "spawn_tree"),
+        (None, Some(b)) => (b, "merge_base"),
+        (None, None) => (record.base.clone(), "record"),
     };
     log(
         Level::Info,
@@ -334,7 +372,11 @@ pub fn review_brief(
         }
     };
     add(format!("Run every command with cwd = {cwd}"));
-    if !base.is_empty() {
+    if in_place && source == "spawn_tree" {
+        add(format!(
+            "Diff to review: `git diff {base}` (the coder's spawn snapshot of this shared tree against its working tree; untracked files: `git status --porcelain`)"
+        ));
+    } else if !base.is_empty() {
         add(format!("Diff to review: `git diff {base}..HEAD`"));
     }
     Some(PathBuf::from(cwd))
@@ -1325,6 +1367,28 @@ pub fn merge_check(session_dir: &Path, agent: &str) -> Result<MergePlan, String>
     })
 }
 
+/// In-place `merge_branch` (design thread-settings P6): every `accepted` item `agent` owns reads
+/// `merged` (its changes are already in the tree). Returns their ids.
+pub fn merge_in_place(session_dir: &Path, agent: &str) -> Vec<String> {
+    let ids: Vec<String> = load(session_dir)
+        .items
+        .iter()
+        .filter(|i| i.owner_agent == agent && i.status == "accepted")
+        .map(|i| i.id.clone())
+        .collect();
+    if ids.is_empty() {
+        return ids;
+    }
+    update(session_dir, "merge", &ids.join(","), agent, &mut |nb| {
+        for it in nb.items.iter_mut().filter(|i| ids.contains(&i.id)) {
+            it.status = "merged".into();
+        }
+        push_event(nb, "merge", &ids.join(","), agent, "in place");
+        true
+    });
+    ids
+}
+
 /// `merge_branch` ran: `conflict` = `None` -> the items read `merged`; `Some(files)` -> `conflict`
 /// (the merge was aborted). Event `merge`.
 pub fn on_merge(session_dir: &Path, agent: &str, plan: &MergePlan, conflict: Option<&[String]>) {
@@ -1561,8 +1625,11 @@ fn main_outcome(session_dir: &Path, task: &TaskInfo) -> (&'static str, &'static 
 pub(super) fn drift_verdict(
     nb: &Notebook,
     override_reason: Option<&str>,
+    base_tree: Option<&str>,
 ) -> Result<String, String> {
-    if nb.task.base_sha.is_empty() {
+    // In place the drift base is the intake snapshot (P3), else the approved design's sha.
+    let base = base_tree.unwrap_or(&nb.task.base_sha);
+    if base.is_empty() {
         return Ok("not needed".into());
     }
     let passed = nb.items.iter().filter(|i| i.drift).any(|i| {
@@ -1576,7 +1643,7 @@ pub(super) fn drift_verdict(
         (false, None) => Err(format!(
             "no passed drift review of {} against base {}: brief a reviewer with kind \"drift\" (agent {{agent: \"reviewer\", read_only: true, brief: {{work_item: \"DRIFT\", kind: \"drift\", goal, report: {{required: [\"verdict\", \"evidence\"]}}}}}}), or give override_reason.",
             or_dash(&nb.task.design_doc),
-            nb.task.base_sha
+            base
         )),
     }
 }
@@ -1984,7 +2051,8 @@ impl NotebookTool {
                 format!("handover refused: {}. {tag}", blockers.join("; ")),
             );
         }
-        let drift = match drift_verdict(&nb, override_reason.as_deref()) {
+        let base_tree = task_base_tree(session_dir);
+        let drift = match drift_verdict(&nb, override_reason.as_deref(), base_tree.as_deref()) {
             Ok(d) => d,
             Err(why) => return refuse("handover", format!("handover refused: {why} {tag}")),
         };

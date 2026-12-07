@@ -81,11 +81,57 @@ pub fn is_design_kind(kind: &str) -> bool {
 /// Title cap (chars) of a task opened from the owner's message.
 const TITLE_CHARS: usize = 120;
 
-/// Store `task`, logging the move (`from` → its phase). `false` = the write failed (logged).
+/// The task's in-place drift base (`turn.json` field `base_tree`, design thread-settings P3): the
+/// tree snapshot taken at intake, owner's uncommitted edits included; "" = none (worktree task).
+pub fn base_tree(session_dir: &Path) -> String {
+    std::fs::read_to_string(common::orchestrator_turn::path(session_dir))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v["base_tree"].as_str().map(str::to_owned))
+        .unwrap_or_default() // silent-ok: no file or no field = no base tree; `state` logs a corrupt file
+}
+
+/// `task` plus `base_tree` into `turn.json`, atomically (temp + rename).
+// ponytail: `common::orchestrator_turn::Task` has no `base_tree` field yet (outside the bot);
+// the bot carries it in the JSON itself. Move it into `Task` when common gains the field.
+fn write_task(session_dir: &Path, task: &Task, base_tree: &str) -> std::io::Result<()> {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let path = common::orchestrator_turn::path(session_dir);
+    let mut value = serde_json::to_value(task).map_err(std::io::Error::other)?;
+    if !base_tree.is_empty() {
+        value["base_tree"] = base_tree.into();
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension(format!(
+        "json.tmp-bot-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let text = serde_json::to_vec_pretty(&value).map_err(std::io::Error::other)?;
+    let written = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp); // silent-ok: best-effort temp cleanup; the write error is returned
+    }
+    written
+}
+
+/// Store `task`, logging the move (`from` → its phase). `false` = the write failed (logged). The
+/// stored `base_tree` stays until the task goes back to `idle`.
 fn store(session_dir: &Path, from: &str, task: &Task) -> bool {
-    match common::orchestrator_turn::write(session_dir, task) {
+    let keep = if phase_of(task) == Phase::Idle {
+        String::new()
+    } else {
+        base_tree(session_dir)
+    };
+    store_tree(session_dir, from, task, &keep)
+}
+
+fn store_tree(session_dir: &Path, from: &str, task: &Task, base_tree: &str) -> bool {
+    match write_task(session_dir, task, base_tree) {
         Ok(()) => {
-            tracing::info!(op = "orchestrator.phase", dir = %session_dir.display(), from, to = %task.phase, design_doc = %task.design_doc, base_sha = %task.base_sha, "orchestrator: phase changed");
+            tracing::info!(op = "orchestrator.phase", dir = %session_dir.display(), from, to = %task.phase, design_doc = %task.design_doc, base_sha = %task.base_sha, base_tree, "orchestrator: phase changed");
             true
         }
         Err(error) => {
@@ -105,6 +151,11 @@ pub fn state(session_dir: &Path) -> Option<Task> {
     common::orchestrator_turn::read(session_dir)
 }
 
+/// No open task (no file, or phase `idle`): a workspace switch is allowed (thread-settings P10).
+pub fn is_idle(session_dir: &Path) -> bool {
+    state(session_dir).is_none_or(|t| phase_of(&t) == Phase::Idle)
+}
+
 /// The owner's message on an orchestrator thread: an `idle` (or absent) task becomes `intake`
 /// titled with the message's first line. `Some` = the phase moved.
 pub fn on_owner_turn(session_dir: &Path, prompt: &str) -> Option<Phase> {
@@ -117,12 +168,52 @@ pub fn on_owner_turn(session_dir: &Path, prompt: &str) -> Option<Phase> {
 /// task whose `work_dir` is gone or was dropped at a turn end ([`on_turn_end`]) gets a fresh one
 /// (phase unchanged, returns `None`).
 pub fn on_owner_turn_in(session_dir: &Path, prompt: &str, repo: Option<&Path>) -> Option<Phase> {
+    on_owner_turn_at(
+        session_dir,
+        prompt,
+        repo,
+        crate::thread_settings::Workspace::Worktree,
+    )
+}
+
+/// [`on_owner_turn_in`] with the thread's resolved workspace. In place (thread-settings P3/P9):
+/// no integration worktree ever; a new task stores `base_tree` = a snapshot of the repo's tree
+/// (uncommitted edits included) as its drift base.
+pub fn on_owner_turn_at(
+    session_dir: &Path,
+    prompt: &str,
+    repo: Option<&Path>,
+    workspace: crate::thread_settings::Workspace,
+) -> Option<Phase> {
+    let in_place = workspace == crate::thread_settings::Workspace::InPlace;
     let task = state(session_dir).unwrap_or_default(); // silent-ok: no file = idle
     if phase_of(&task) != Phase::Idle {
-        ensure_integration(session_dir, &task, repo);
+        if !in_place {
+            ensure_integration(session_dir, &task, repo);
+        }
         return None;
     }
-    let (work_dir, work_branch) = repo.and_then(integration_worktree).unwrap_or_default(); // silent-ok: integration_worktree logs; none = the thread's repo
+    let (work_dir, work_branch) = if in_place {
+        (String::new(), String::new())
+    } else {
+        repo.and_then(integration_worktree).unwrap_or_default() // silent-ok: integration_worktree logs; none = the thread's repo
+    };
+    let tree = match repo.filter(|_| in_place) {
+        Some(repo) => {
+            let tree = common::process::snapshot_tree(repo);
+            let branch = git_in(repo, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default(); // silent-ok: branch is a log field only
+            match &tree {
+                Ok(sha) => {
+                    tracing::info!(op = "orchestrator.workspace", in_place, repo = %repo.display(), base_tree = %sha, branch = %branch, "orchestrator: in-place task, tree snapshot stored");
+                }
+                Err(error) => {
+                    tracing::error!(op = "orchestrator.workspace", in_place, repo = %repo.display(), branch = %branch, %error, next = "no base_tree; drift falls back to the branch base", "orchestrator: in-place tree snapshot failed");
+                }
+            }
+            tree.unwrap_or_default() // silent-ok: ERROR logged above
+        }
+        None => String::new(),
+    };
     let title = prompt
         .lines()
         .map(str::trim)
@@ -138,7 +229,7 @@ pub fn on_owner_turn_in(session_dir: &Path, prompt: &str, repo: Option<&Path>) -
         work_branch,
         ..Task::default()
     };
-    if store(session_dir, &task.phase, &next) {
+    if store_tree(session_dir, &task.phase, &next, &tree) {
         return Some(Phase::Intake);
     }
     // The task was not stored: nothing would ever remove the fresh worktree and branch.
@@ -707,6 +798,30 @@ pub fn on_turn_end(session_dir: &Path) -> Option<common::orchestrator_turn::Hand
     store(session_dir, Phase::Handover.as_str(), &idle);
     tracing::info!(op = "orchestrator.handover", dir = %session_dir.display(), title = %handover.title, items = handover.items.len(), drift = %handover.drift, overrides = handover.overrides.len(), head = %handover.head, "orchestrator: task closed");
     Some(handover)
+}
+
+/// P9: the close notice of an in-place task: where the changes are and whether everything is
+/// committed (`git status --porcelain` empty; unreadable = no).
+pub fn in_place_notice(checkout: &Path) -> String {
+    let branch = git_in(checkout, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let status = git_in(checkout, &["status", "--porcelain"]);
+    if let Err(error) = branch.as_ref().and(status.as_ref()) {
+        tracing::error!(op = "orchestrator.handover", checkout = %checkout.display(), %error, next = "notice says committed: no", "orchestrator: in-place status not read");
+    }
+    let branch = branch.unwrap_or_else(|_| "?".to_owned()); // silent-ok: ERROR logged above
+    let committed = status.is_ok_and(|s| s.trim().is_empty());
+    let dir = checkout.display();
+    if committed {
+        crate::t!(
+            th: format!("\n\n📍 งานอยู่ใน `{dir}` บน branch `{branch}`, commit แล้ว: ใช่"),
+            en: format!("\n\n📍 Changes are in `{dir}` on branch `{branch}`, committed: yes")
+        )
+    } else {
+        crate::t!(
+            th: format!("\n\n📍 งานอยู่ใน `{dir}` บน branch `{branch}`, commit แล้ว: ไม่"),
+            en: format!("\n\n📍 Changes are in `{dir}` on branch `{branch}`, committed: no")
+        )
+    }
 }
 
 /// D4: the owner notice a closed task appends when its work did not reach main (names the

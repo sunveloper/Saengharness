@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use common::llm::ToolDef;
-use common::policy::{GUARD_MERGE, guard_tag};
+use common::policy::{GUARD_MERGE, GUARD_WORKSPACE, guard_tag};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
@@ -231,6 +231,25 @@ pub struct MergeBranch;
 impl MergeBranch {
     fn merge(&self, ctx: &ToolCtx, agent: &str) -> Result<String, ToolError> {
         let session = ctx.session_dir.as_path();
+        // In-place workspace (design thread-settings P6): nothing to merge; accepted items read
+        // merged so the handover gate passes.
+        if crate::shell_guard::in_place() {
+            let merged = super::notebook::merge_in_place(session, agent);
+            log(
+                Level::Info,
+                "orchestrator: merge_branch in place",
+                json!({"op": MERGE_BRANCH, "agent": agent, "workspace": "in_place", "merged": merged}),
+            );
+            return Ok(error_message(format!(
+                "[BLOCKED] {MERGE_BRANCH}: in-place: the child's changes are already in the tree; accept the item, nothing to merge. Items now merged: {}. {}",
+                if merged.is_empty() {
+                    "none".to_owned()
+                } else {
+                    merged.join(", ")
+                },
+                guard_tag(GUARD_WORKSPACE)
+            )));
+        }
         let mut plan = match super::notebook::merge_check(session, agent) {
             Ok(plan) => plan,
             Err(why) => return merge_refused(agent, "merge:not_accepted", why),
@@ -724,7 +743,7 @@ impl Tool for MergeBranch {
         ToolDef {
             name: MERGE_BRANCH.into(),
             description: Some(
-                "Merge a sub-agent's branch into your work branch (git merge --no-ff), once every work item it owns is accepted (notebook verdict accept). Never into main/master; your tree and its worktree need no uncommitted changes. In a main-only repo it applies the child's uncommitted diff (against its base tree) into your tree as uncommitted changes instead, and neither tree has to be clean. A conflict is aborted: the items read `conflict` and the result names the files to send back to the same agent.".into(),
+                "Merge a sub-agent's branch into your work branch (git merge --no-ff), once every work item it owns is accepted (notebook verdict accept). Never into main/master; your tree and its worktree need no uncommitted changes. In a main-only repo it applies the child's uncommitted diff (against its base tree) into your tree as uncommitted changes instead, and neither tree has to be clean. A conflict is aborted: the items read `conflict` and the result names the files to send back to the same agent. In an in-place workspace there is nothing to merge: it marks the agent's accepted items merged and says so.".into(),
             ),
             parameters: json!({
                 "type": "object",
@@ -1139,7 +1158,8 @@ fn prepare(
             ),
         ));
     }
-    if let Err(why) = super::notebook::drift_verdict(&nb, None) {
+    let base_tree = super::notebook::task_base_tree(&ctx.session_dir);
+    if let Err(why) = super::notebook::drift_verdict(&nb, None, base_tree.as_deref()) {
         return Err(main_refused("merge:target", why));
     }
     let (work, branch) = (work_dir.as_path(), branch.as_str());
@@ -1971,7 +1991,7 @@ impl Tool for MergeMain {
         ToolDef {
             name: MERGE_MAIN.into(),
             description: Some(
-                "Bring your integration branch into main once every item is merged or closed and the drift review passed: catches the branch up with main, then (per [orchestrator] merge_main) records the request for the owner (ask: end your turn, the bot posts the merge card, your next turn starts with the merge result; no gate line, no handover yet), merges at once (auto) or refuses (never). Needs clean trees and the main checkout on main/master. repo: a registered extra checkout's root (lands its current branch); omit for the task's own branch. A non-solo repo never touches main: it pushes the branch for the owner's PR (branch_pushed). In a main-only repo the integration tree's uncommitted changes land as ONE commit on main in the main checkout (its hooks run there, never bypassed); a hook rejection or a conflict restores the main checkout and refuses.".into(),
+                "Bring your integration branch into main once every item is merged or closed and the drift review passed: catches the branch up with main, then (per [orchestrator] merge_main) records the request for the owner (ask: end your turn, the bot posts the merge card, your next turn starts with the merge result; no gate line, no handover yet), merges at once (auto) or refuses (never). Needs clean trees and the main checkout on main/master. repo: a registered extra checkout's root (lands its current branch); omit for the task's own branch. A non-solo repo never touches main: it pushes the branch for the owner's PR (branch_pushed). In a main-only repo the integration tree's uncommitted changes land as ONE commit on main in the main checkout (its hooks run there, never bypassed); a hook rejection or a conflict restores the main checkout and refuses. In an in-place workspace it is refused: commit at handover per the repo's rules.".into(),
             ),
             parameters: json!({"type": "object", "properties": {"repo": {"type": "string"}}, "additionalProperties": false}),
         }
@@ -1983,6 +2003,17 @@ impl Tool for MergeMain {
         ctx: &'a ToolCtx,
     ) -> BoxFuture<'a, Result<String, ToolError>> {
         Box::pin(async move {
+            if crate::shell_guard::in_place() {
+                log(
+                    Level::Info,
+                    "orchestrator: merge_main refused in place",
+                    json!({"op": MERGE_MAIN, "workspace": "in_place", "next": "commit at handover"}),
+                );
+                return Ok(error_message(format!(
+                    "[BLOCKED] {MERGE_MAIN}: in-place: no integration branch; commit at handover per the repo's rules. {}",
+                    guard_tag(GUARD_WORKSPACE)
+                )));
+            }
             let mode = std::env::var(MERGE_MAIN_ENV).unwrap_or_default(); // silent-ok: unset = ask
             merge_main(ctx, &mode, text_arg(&input, "repo").as_deref())
         })

@@ -468,7 +468,13 @@ impl Gate {
                 return Answer::Refused(render(tag, &v));
             }
         }
-        if !self.settings.attended && self.settings.ordered_covers(key) {
+        if !self.settings.attended && proto::always_cards(key) {
+            log(
+                Level::Info,
+                "approval: always-card kind, asking",
+                json!({"key": key, "tool": tool, "kind": proto::key_kind(key)}),
+            );
+        } else if !self.settings.attended && self.settings.ordered_covers(key) {
             let kind = key.rsplit_once('-').map_or(key, |(k, _)| k);
             log(
                 Level::Info,

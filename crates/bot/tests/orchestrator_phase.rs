@@ -90,12 +90,17 @@ fn the_turn_env_carries_the_main_only_flag_and_entries() {
     let (repo, _) = repo(tmp.path());
     let dir = tmp.path().join("session");
     let env_of = |settings: &common::config::Settings, repo: Option<&Path>| {
-        bot::harness::orchestrator_env(settings, &dir, repo)
-            .into_iter()
-            .filter(|(k, _)| {
-                k == bot::harness::ORCH_MAIN_ONLY_ENV || k == bot::harness::ORCH_MAIN_ONLY_REPOS_ENV
-            })
-            .collect::<Vec<_>>()
+        bot::harness::orchestrator_env(
+            settings,
+            &dir,
+            repo,
+            bot::thread_settings::Workspace::Worktree,
+        )
+        .into_iter()
+        .filter(|(k, _)| {
+            k == bot::harness::ORCH_MAIN_ONLY_ENV || k == bot::harness::ORCH_MAIN_ONLY_REPOS_ENV
+        })
+        .collect::<Vec<_>>()
     };
     let root = repo.display().to_string();
     let unmarked = main_only_settings("");
@@ -437,6 +442,104 @@ fn a_task_on_main_gets_an_integration_worktree_and_an_empty_one_is_removed() {
     );
 }
 
+/// Thread-settings P3/P9: in place, an owner turn on main opens the task with no integration
+/// worktree and stores `base_tree` = the tree snapshot including the owner's uncommitted edit; an
+/// open task never gets one later, the turn end and the close remove nothing, and the next task
+/// starts without the old `base_tree`.
+#[test]
+fn orchestrator_phase_in_place_skips_the_integration_worktree_and_stores_base_tree() {
+    use bot::thread_settings::Workspace;
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, head) = repo(tmp.path());
+    git(&repo, &["checkout", "-q", "-B", "main"]);
+    std::fs::write(repo.join("a.txt"), "owner edit\n").unwrap();
+    let s = tmp.path().join("s1");
+    assert_eq!(
+        phase::on_owner_turn_at(&s, "add x", Some(&repo), Workspace::InPlace),
+        Some(Phase::Intake)
+    );
+    let task = phase::state(&s).unwrap();
+    assert_eq!(
+        (task.work_dir.as_str(), task.work_branch.as_str()),
+        ("", "")
+    );
+    assert!(!tmp.path().join("repo-wt").exists(), "no worktree root");
+    let tree = phase::base_tree(&s);
+    assert_eq!(tree.len(), 40, "{tree}");
+    assert_ne!(
+        tree,
+        git(&repo, &["rev-parse", "HEAD^{tree}"]),
+        "uncommitted edit counted"
+    );
+    assert_eq!(
+        git(&repo, &["show", &format!("{tree}:a.txt")]),
+        "owner edit"
+    );
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head, "no commit made");
+    assert_eq!(
+        git(&repo, &["status", "--porcelain"]),
+        "M a.txt",
+        "index untouched"
+    );
+    // The harness reads the same field from turn.json.
+    let raw: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(common::orchestrator_turn::path(&s)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(raw["base_tree"], tree.as_str());
+    // An open task in place never gets an integration worktree; base_tree survives the move.
+    assert_eq!(
+        phase::on_owner_turn_at(&s, "more", Some(&repo), Workspace::InPlace),
+        None
+    );
+    assert_eq!(phase::state(&s).unwrap().work_dir, "");
+    assert_eq!(
+        phase::on_design_gate(&s, "approve design docs/x.md?"),
+        Some(Phase::Design)
+    );
+    assert_eq!(phase::base_tree(&s), tree);
+    // Empty work_dir: the turn end and the close remove nothing and do not fail.
+    assert_eq!(phase::on_turn_end(&s), None);
+    handover_file(&s);
+    assert!(phase::on_turn_end(&s).is_some());
+    assert_eq!(phase::base_tree(&s), "", "idle task drops the base");
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "main");
+    assert_eq!(git(&repo, &["worktree", "list"]).lines().count(), 1);
+    // Worktree mode is unchanged: a worktree and no base_tree.
+    let s2 = tmp.path().join("s2");
+    phase::on_owner_turn_at(&s2, "add y", Some(&repo), Workspace::Worktree);
+    assert!(Path::new(&phase::state(&s2).unwrap().work_dir).is_dir());
+    assert_eq!(phase::base_tree(&s2), "");
+}
+
+/// P9: the in-place close notice names the checkout, the branch and committed yes/no.
+#[test]
+fn orchestrator_phase_in_place_notice_names_checkout_branch_and_commit_state() {
+    let _en = bot::i18n::scoped(bot::i18n::Lang::En);
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, _) = repo(tmp.path());
+    git(&repo, &["checkout", "-q", "-B", "main"]);
+    let clean = phase::in_place_notice(&repo);
+    assert!(clean.contains(&format!("`{}`", repo.display())), "{clean}");
+    assert!(clean.contains("branch `main`"), "{clean}");
+    assert!(clean.ends_with("committed: yes"), "{clean}");
+    std::fs::write(repo.join("b.txt"), "x").unwrap();
+    assert!(phase::in_place_notice(&repo).ends_with("committed: no"));
+}
+
+/// P10: a workspace switch is allowed only with no open task.
+#[test]
+fn orchestrator_phase_is_idle_only_without_an_open_task() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = tmp.path().join("s");
+    assert!(phase::is_idle(&s), "no file");
+    phase::on_owner_turn(&s, "x");
+    assert!(!phase::is_idle(&s));
+    handover_file(&s);
+    phase::on_turn_end(&s);
+    assert!(phase::is_idle(&s));
+}
+
 fn notebook(s: &Path, json: serde_json::Value) {
     let path = common::orchestrator_turn::notebook_path(s);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -657,10 +760,15 @@ fn the_merge_gate_answer_writes_the_approval_through_the_gate_store() {
     let dir = sessions.dir(CH);
     let settings = common::config::load(&tmp.path().join("config.toml"), |_| None).unwrap();
     let env_of = || {
-        bot::harness::orchestrator_env(&settings, &dir, None)
-            .into_iter()
-            .find(|(k, _)| k == bot::harness::ORCH_MERGE_APPROVED_ENV)
-            .map(|(_, v)| v)
+        bot::harness::orchestrator_env(
+            &settings,
+            &dir,
+            None,
+            bot::thread_settings::Workspace::Worktree,
+        )
+        .into_iter()
+        .find(|(k, _)| k == bot::harness::ORCH_MERGE_APPROVED_ENV)
+        .map(|(_, v)| v)
     };
     let ask = || {
         std::fs::create_dir_all(dir.join("orchestrator")).unwrap();

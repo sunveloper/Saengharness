@@ -11,7 +11,7 @@ use tokio::time::timeout;
 use twilight_model::id::Id;
 use twilight_model::id::marker::ChannelMarker;
 
-use super::{ChannelState, DISCORD_MAX, DeleteButton, Error, Message, Out};
+use super::{DISCORD_MAX, DeleteButton, Error, Message, Out};
 use crate::t;
 
 /// Opens the first chunk of an answer redelivered late.
@@ -132,9 +132,9 @@ impl Outbox {
         tracing::info!(count = items.len(), "outbox: flush");
         for item in items {
             let job = &item.job_id;
-            match out.channel_state(item.channel).await {
-                Ok(ChannelState::Open) => {}
-                Ok(ChannelState::Closed | ChannelState::Gone) => {
+            match crate::thread_presence::presence_quiet(out, item.channel).await {
+                Ok(state) if crate::thread_presence::accepts_posts(state) => {}
+                Ok(_) => {
                     // A send would unarchive it, and nobody reads it there.
                     tracing::error!(
                         job = %job,

@@ -1409,3 +1409,76 @@ EOF"),
         env
     );
 }
+
+/// Clears the in-place seam on drop (also on a panic: libtest reuses the thread).
+struct InPlace;
+
+impl Drop for InPlace {
+    fn drop(&mut self) {
+        common::rule_hook::in_place_for_test(None);
+    }
+}
+
+fn in_place_seam(on: bool) -> InPlace {
+    common::rule_hook::in_place_for_test(Some(on));
+    InPlace
+}
+
+/// Design thread-settings P7: in place every top-level push (any branch, solo or not, full_shell
+/// on or off) is `shell:push_in_place`, an always-card kind; a child keeps `shell:child_push`;
+/// the full_shell orchestrator's commit on main stays allowed.
+#[test]
+fn push_in_place_is_the_always_card_kind_for_every_top_level_push() {
+    let _ip = in_place_seam(true);
+    for command in [
+        "git push",
+        "git push -u origin feat",
+        "git push origin main",
+    ] {
+        for solo in [true, false] {
+            let kind = full_shell_hit(command, solo).and_then(|h| h.kind);
+            assert_eq!(kind, Some("shell:push_in_place"), "`{command}` solo={solo}");
+        }
+        assert_eq!(
+            plain_shell_hit(command).and_then(|h| h.kind),
+            Some("shell:push_in_place"),
+            "`{command}` full_shell off"
+        );
+    }
+    // The kind (and the key a card gets for it) always cards, even unattended.
+    assert!(common::approval::always_cards("shell:push_in_place"));
+    assert!(common::approval::always_cards(
+        "shell:push_in_place-0123456789ab"
+    ));
+    assert!(!common::approval::always_cards("shell:push_main_non_solo"));
+    // A child keeps its own refusal.
+    let git = |_: &[&str]| -> Option<String> { Some("feat\n".into()) };
+    let ctx = R7Ctx {
+        role: Role::Coder,
+        class_of: &class,
+        git: &git,
+    };
+    assert_eq!(
+        shell_write_hit("git push", &ctx).and_then(|h| h.kind),
+        Some("shell:child_push")
+    );
+    // Commit on main by the full_shell orchestrator: not refused.
+    assert_eq!(full_shell_hit("git commit -m x", true), None);
+    assert_eq!(full_shell_hit("git commit -m x", false), None);
+}
+
+/// Worktree mode (seam off): push rules unchanged.
+#[test]
+fn push_in_place_off_keeps_the_worktree_push_rules() {
+    let _ip = in_place_seam(false);
+    assert_eq!(full_shell_hit("git push -u origin feat", false), None);
+    assert_eq!(full_shell_hit("git push origin main", true), None);
+    assert_eq!(
+        full_shell_hit("git push origin main", false).and_then(|h| h.kind),
+        Some("shell:push_main_non_solo")
+    );
+    assert_eq!(
+        plain_shell_hit("git push origin main").and_then(|h| h.kind),
+        Some("shell:push_main")
+    );
+}
