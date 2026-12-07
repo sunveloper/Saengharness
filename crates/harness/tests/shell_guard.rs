@@ -2316,6 +2316,7 @@ async fn in_place_child_commit_is_refused() {
         )
         .expect_err(command);
         assert_eq!(refusal.layer, 3, "{refusal:?}");
+        assert_eq!(refusal.kind, Some("workspace:child_commit"), "{refusal:?}");
         assert!(refusal.reason.contains("in-place"), "{refusal:?}");
         assert!(
             refusal.reason.ends_with("[guard: workspace]"),

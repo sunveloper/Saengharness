@@ -111,7 +111,8 @@ fn main_only_hit(role: Role, command: &str) -> Option<common::rule_hook::ShellHi
         }
     }
     let (what, readable) = found?;
-    let reason = if readable && in_place() && !main_only() {
+    let in_place_hit = readable && in_place() && !main_only();
+    let reason = if in_place_hit {
         format!(
             "the {} role never commits or stashes in an in-place workspace; leave every change uncommitted in the shared tree, the top-level turn commits at handover {}",
             role.id(),
@@ -133,7 +134,11 @@ fn main_only_hit(role: Role, command: &str) -> Option<common::rule_hook::ShellHi
         reason,
         paths: Vec::new(),
         classes: vec![Class::Vcs],
-        kind: Some("shell:main_only_commit"),
+        kind: Some(if in_place_hit {
+            "workspace:child_commit"
+        } else {
+            "shell:main_only_commit"
+        }),
     })
 }
 
