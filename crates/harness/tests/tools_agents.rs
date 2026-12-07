@@ -2490,6 +2490,58 @@ async fn editor_lock_advisory_file_drops_stale_rows_and_never_refuses() {
     assert!(editor_lock::take(&c.session_dir, &c.cwd, "coder-10").is_ok());
 }
 
+/// P4/P8: an in-place editing spawn names live editors of other sessions from the advisory file
+/// in a one-line notice; a row of this session or of a dead pid adds none; nothing is refused.
+#[tokio::test]
+async fn in_place_spawn_notice_names_other_live_editors() {
+    use harness::tools::editor_lock::{self, Row};
+    let tmp = tempfile::tempdir().unwrap();
+    repo_and_worktree(tmp.path());
+    let c = ctx(tmp.path());
+    let _ip = crate::in_place_seam();
+    let path = editor_lock::advisory_path(&c.cwd).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let row = |session: String, agent: &str, pid: u32| Row {
+        thread: "TH02".into(),
+        session,
+        agent: agent.into(),
+        pid,
+        since: "2026-12-07T00:00:00Z".into(),
+    };
+    let own = c.session_dir.display().to_string();
+    let mut rows = vec![row(own, "mine", std::process::id())];
+    if cfg!(windows) {
+        // Pid liveness is only checked where a process census exists.
+        rows.push(row("/s/dead".into(), "ghost", 0x7fff_fff0));
+    }
+    std::fs::write(&path, serde_json::to_vec(&rows).unwrap()).unwrap();
+    let spawn = |name: &'static str| {
+        let c = &c;
+        async move {
+            let out = AgentTool
+                .call(
+                    json!({"description": "d", "prompt": "p", "name": name, "run_in_background": true}),
+                    c,
+                )
+                .await
+                .unwrap();
+            let task = out.split("\nOther live editors").next().unwrap().to_owned();
+            wait_task(&task).await;
+            out
+        }
+    };
+    let out = spawn("ip-n1").await;
+    assert!(!out.contains("Other live editors"), "{out}");
+    rows.push(row("/s/other".into(), "coder-7", std::process::id()));
+    std::fs::write(&path, serde_json::to_vec(&rows).unwrap()).unwrap();
+    let out = spawn("ip-n2").await;
+    assert!(
+        out.contains("Other live editors on this checkout: coder-7 (thread TH02, since 2026-12-07T00:00:00Z). They may change files you touch: check git status before and after."),
+        "{out}"
+    );
+    assert!(!out.contains("ghost") && !out.contains("mine"), "{out}");
+}
+
 /// P1: in place the parent's own file write is refused while an editor runs, and allowed after.
 #[tokio::test]
 async fn in_place_parent_file_write_is_refused_while_an_editor_runs() {

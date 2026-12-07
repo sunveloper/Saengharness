@@ -397,6 +397,9 @@ Phase 2 verification:
 - W7: `out.rs` `send_job_result` also goes through `thread_presence` (10 sites, not 9); hot paths
   use `presence_quiet` (DEBUG per lookup).
 - Tests were proven by mutation (each turned red with its code reverted), not written red-first.
+- W9 (drift D1): `editors.json` was written but never read. Now `editor_lock::take` builds the P8
+  notice from live rows of other sessions (`EditorGuard::notice`); the `agent` tool appends it to
+  its result (not `send_message`). Test `in_place_spawn_notice_names_other_live_editors`, red first.
 
 ## Candidates for item 3 (undecided, owner 2026-12-07)
 Each would be one more select on the same card, stored in `thread_settings`, read by its
