@@ -127,7 +127,9 @@ fn the_route_table_matches_every_mounted_route() {
 #[test]
 fn only_the_pages_and_the_owner_apis_are_open_to_the_lan() {
     for r in ROUTES {
-        let loopback_only = r.path.starts_with("/v1/") || r.path.starts_with("/api/memory/");
+        let loopback_only = bot::lan::LOOPBACK_ONLY
+            .iter()
+            .any(|p| r.path.starts_with(&format!("{p}/")));
         assert_eq!(r.lan, !loopback_only, "{}", r.path);
     }
 }

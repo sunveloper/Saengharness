@@ -1578,7 +1578,7 @@ paths:
         "403":
           description: Not loopback, or a foreign Host/Origin.
   /api/keep/start:
-    x-lan: true
+    x-lan: false
     post:
       tags: [keep]
       operationId: keepStart
@@ -1631,7 +1631,7 @@ paths:
         "415":
           $ref: "#/components/responses/NotJson"
   /api/keep/list:
-    x-lan: true
+    x-lan: false
     get:
       tags: [keep]
       operationId: keepList
@@ -1663,7 +1663,7 @@ paths:
         "403":
           $ref: "#/components/responses/HostRefused"
   /api/keep/stop:
-    x-lan: true
+    x-lan: false
     post:
       tags: [keep]
       operationId: keepStop
@@ -1700,7 +1700,7 @@ paths:
         "415":
           $ref: "#/components/responses/NotJson"
   /api/keep/log:
-    x-lan: true
+    x-lan: false
     get:
       tags: [keep]
       operationId: keepLog
