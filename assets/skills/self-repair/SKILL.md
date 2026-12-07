@@ -39,7 +39,9 @@ again. An answer that only apologises, or only explains, is a failed repair.
    would have caught it. As the orchestrator, hand a code fix to a coder in
    its own worktree, the check above as an acceptance row:
    `agent {agent: "coder", cwd: "<worktree>", brief: {work_item, kind: "new", goal, files: {read, write}, acceptance: [{id, criterion, verify}], report: {required}}}`;
-   then a `reviewer` brief verifies it before you report.
+   then a `reviewer` brief verifies it before you report. When the turn says
+   `Workspace: in-place`, omit `cwd`: the coder edits the shared tree, one
+   editor at a time, leaves the change uncommitted, and you commit at handover.
 6. **Add the pattern** to the catalog when it was new: symptom, signal the
    bot can detect, layer, repair. The catalog is how the next surprise gets
    classified in one step.

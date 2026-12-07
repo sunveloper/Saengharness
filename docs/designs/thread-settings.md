@@ -1,6 +1,6 @@
 # Thread settings card (orchestrator mode, workspace)
 
-Status: phase 1 implemented (2026-12-07: mode card, hold, `!settings`; no Workspace select); phase 2 (in-place) designed below (rev 5, `## Phase 2 design`; rev 5 = repo rule follows in-place commit/push, one thread-presence function P11; rev 4 = owner revise of P7 push card, P8 earlier threads from Discord, in-place default), awaiting approval. Draft rev 2 (rev 2: impact of non-default choices on the item-3 options), owner request 2026-12-07. Pattern: [owner-emails](owner-emails.md) card.
+Status: phase 1 implemented (2026-12-07: mode card, hold, `!settings`); phase 2 (in-place, rev 5) implemented 2026-12-07 (W4 harness/common, W5 bot, W7 thread_presence, W8 check-branch, W6 rules/docs); as-built differences in `## Phase 2 as built`; reference: [orchestrator Workspace](../orchestrator.md#workspace). Design history: rev 5 = repo rule follows in-place commit/push, one thread-presence function P11; rev 4 = owner revise of P7 push card, P8 earlier threads from Discord, in-place default. Draft rev 2 (rev 2: impact of non-default choices on the item-3 options), owner request 2026-12-07. Pattern: [owner-emails](owner-emails.md) card.
 
 ## Goals
 - G1 A new Anvil thread posts a settings card right after the repo binds (same point as the
@@ -386,6 +386,17 @@ Phase 2 verification:
   branch, second editor refused while the first runs, `git push` raises the owner's card;
   a second thread on the same repo defaults to Worktree and In-place asks the collision
   confirm.
+
+## Phase 2 as built (2026-12-07, differences from P0-P11)
+- W4: `Task.base_tree` is not a field of `common::orchestrator_turn::Task`; the bot writes it into
+  `orchestrator/turn.json` beside the task (`phase::write_task`) and the harness reads it raw
+  (`notebook::task_base_tree`).
+- W4: an in-place child commit/stash refusal has its own kind `workspace:child_commit` (P2 named no kind;
+  main-only keeps `shell:main_only_commit`); routes `workspace:editor_busy|child_cwd|child_commit|no_merge` in
+  `guidebook::GUARD_ROUTES`.
+- W7: `out.rs` `send_job_result` also goes through `thread_presence` (10 sites, not 9); hot paths
+  use `presence_quiet` (DEBUG per lookup).
+- Tests were proven by mutation (each turned red with its code reverted), not written red-first.
 
 ## Candidates for item 3 (undecided, owner 2026-12-07)
 Each would be one more select on the same card, stored in `thread_settings`, read by its
