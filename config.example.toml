@@ -208,11 +208,6 @@ session_limit_picker = true
 # one. Local library only. "off" = never.
 skill_hint = "on"
 stall_detect = "on"
-# Sync-docs guard (owner 2026-12-03, docs/sync-docs.md): the first git commit/merge/push of a
-# thread with a changed code file is refused once with the sync-docs prompt. "off" = never.
-# It re-arms after a code change AND sync_docs_min_turns turns (0..=10000) since the last sync.
-sync_docs_guard = "on"
-sync_docs_min_turns = 3
 sync_git_ssh_key = ""
 sync_interval_s = 1800
 sync_repo = ""

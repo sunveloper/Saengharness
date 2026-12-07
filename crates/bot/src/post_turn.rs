@@ -3,7 +3,8 @@
 //! A verify notice is a folded `held_notice`: the repair prompt is the owner's to send, never an
 //! auto fix job. The verdict settles the turn's experience and continuity rows. A turn that did
 //! real work — the gate settled green, or the tree moved since the baseline — ends with the
-//! `llm_feedback` card: one button, no model call until the owner presses it.
+//! `llm_feedback` card: one button, no model call until the owner presses it; a turn that changed
+//! the tree adds the sync-docs button to it (docs/sync-docs.md).
 //! Doc: docs/verify-gate.md (post-turn flow), docs/llm-feedback.md.
 
 use std::path::PathBuf;
@@ -171,9 +172,16 @@ async fn check(post: &PostTurn, out: &Out, cards: &Cards, turn: Turn) -> Option<
     if qualifies && !offer_feedback {
         tracing::info!(job = %job, channel = channel.get(), reason = "goal loop turn", "post-turn: feedback card skipped");
     }
+    // Owner 2026-12-07 (docs/sync-docs.md): a turn that changed the repo also gets the sync-docs
+    // button in the same row (`changed` implies `qualifies`, so no card of its own is needed).
+    let card = if changed {
+        llm_feedback::card_with_sync_docs()
+    } else {
+        llm_feedback::card()
+    };
     if qualifies
         && offer_feedback
-        && let Err(error) = out.send(channel, &llm_feedback::card()).await
+        && let Err(error) = out.send(channel, &card).await
     {
         tracing::warn!(job = %job, channel = channel.get(), %error, "post-turn: feedback card not sent");
     }

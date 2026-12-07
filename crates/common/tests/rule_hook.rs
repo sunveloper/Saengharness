@@ -623,209 +623,56 @@ fn segments_fail_closed_when_the_quote_scan_cannot_be_trusted() {
     );
 }
 
-// ---- sync-docs guard (docs/sync-docs.md) ----
+// ---- sync docs (docs/sync-docs.md): no automatic guard since 2026-12-07 ----
 
 use common::rule_hook::sync_docs;
 
-/// A solo repo (R4/R5 stay quiet) and a session dir whose context turns the guard on (min 3
-/// turns), after the thread's first turn.
-struct SyncRig {
-    repo: tempfile::TempDir,
-    session: tempfile::TempDir,
-    ctx: std::path::PathBuf,
-}
-
-impl SyncRig {
-    fn new() -> Self {
-        let repo = solo();
-        let session = tempfile::tempdir().unwrap();
-        let repo_arg = repo.path().to_string_lossy().into_owned();
-        let ctx = rule_hook::write_context_full(
-            session.path(),
-            "fix",
-            Some(&repo_arg),
-            false,
-            Some(3),
-            &[],
-        )
-        .unwrap();
-        let rig = Self { repo, session, ctx };
-        rig.turn();
-        rig
-    }
-    fn state_path(&self) -> std::path::PathBuf {
-        self.session.path().join(sync_docs::STATE_NAME)
-    }
-    fn turn(&self) {
-        sync_docs::begin_turn(
-            &self.state_path(),
-            Some(&self.repo.path().to_string_lossy()),
-        );
-    }
-    fn write(&self, name: &str, text: &str) {
-        std::fs::write(self.repo.path().join(name), text).unwrap();
-    }
-    fn deny(&self, command: &str) -> Option<String> {
-        rule_hook::denial(command, &self.ctx)
-    }
-}
-
+/// The guard is gone: a commit after a code change runs, also with an older context file that
+/// still names the guard's fields; an older state file with its extra fields still loads.
 #[test]
-fn sync_docs_first_commit_with_a_code_change_fires_once_then_the_retry_runs() {
-    let r = SyncRig::new();
-    let first = sync_docs::load(&r.state_path()).unwrap();
-    assert_eq!(first.turn, 1);
-    assert!(!first.synced && first.sync_head.len() == 40, "{first:?}");
-    r.write("b.rs", "fn main() {}\n");
-    let reason = r.deny("git add . && git commit -m x").expect("armed");
-    assert!(
-        reason.starts_with("Before this commit, sync the docs:\n"),
-        "{reason}"
-    );
-    assert!(reason.contains(sync_docs::PROMPT), "{reason}");
-    assert!(
-        reason.ends_with("\nThen re-run the same command."),
-        "{reason}"
-    );
-    let after = sync_docs::load(&r.state_path()).unwrap();
-    assert!(after.synced && after.sync_turn == 1, "{after:?}");
-    assert!(after.sync_dirty.contains_key("b.rs"), "{after:?}");
-    assert_eq!(r.deny("git add . && git commit -m x"), None, "retry runs");
-}
-
-#[test]
-fn sync_docs_first_commit_with_only_docs_changes_does_not_fire() {
-    let r = SyncRig::new();
-    r.write("README.md", "# notes\n");
-    r.write("a.md", "x\n");
-    assert_eq!(r.deny("git commit -am docs"), None);
-    assert!(!sync_docs::load(&r.state_path()).unwrap().synced);
-}
-
-#[test]
-fn sync_docs_merge_and_push_fire_but_abort_and_log_do_not() {
-    for (cmd, verb) in [
-        ("git merge feature", "merge"),
-        ("git push origin main", "push"),
-        ("git -C . commit -qm x", "commit"),
-    ] {
-        let r = SyncRig::new();
-        r.write("a.py", "x = 2\n");
-        for quiet in [
-            "git merge --abort",
-            "git log --oneline",
-            "git commit --dry-run",
-            "git merge-base a b",
-            "echo merge",
-        ] {
-            assert_eq!(r.deny(quiet), None, "{quiet}");
-        }
-        let reason = r.deny(cmd).expect(cmd);
-        assert!(
-            reason.starts_with(&format!("Before this {verb},")),
-            "{reason}"
-        );
-    }
-}
-
-#[test]
-fn sync_docs_rearms_only_after_a_code_change_and_min_turns() {
-    let r = SyncRig::new();
-    r.write("b.rs", "fn a() {}\n");
-    assert!(r.deny("git commit -m x").is_some());
-    // The retried commit lands b.rs: covered by the sync, never re-arms by itself.
-    git(r.repo.path(), &["add", "."]);
-    git(r.repo.path(), &["commit", "-qm", "b"]);
-    for _ in 0..3 {
-        r.turn();
-    }
-    r.write("notes.md", "docs only\n");
-    assert_eq!(
-        r.deny("git commit -am docs"),
-        None,
-        "only .md since the sync"
-    );
-    // A new code change under 3 turns since the sync does not re-arm ...
-    let r = SyncRig::new();
-    r.write("b.rs", "fn a() {}\n");
-    assert!(r.deny("git commit -m x").is_some());
-    r.turn();
-    r.turn();
-    r.write("b.rs", "fn b() {}\n");
-    assert_eq!(r.deny("git commit -m y"), None, "2 turns < 3");
-    // ... the third turn does.
-    r.turn();
-    let reason = r.deny("git commit -m y").expect("re-armed");
-    assert!(reason.contains(sync_docs::PROMPT));
-    assert_eq!(r.deny("git commit -m y"), None, "retry runs");
-}
-
-#[test]
-fn sync_docs_corrupt_state_or_no_repo_fails_open() {
-    let r = SyncRig::new();
-    r.write("b.rs", "fn a() {}\n");
-    std::fs::write(r.state_path(), "{not json").unwrap();
-    assert_eq!(r.deny("git commit -m x"), None);
-    // A sync_head git does not know (rewritten history) = not armed.
-    let r = SyncRig::new();
-    r.write("b.rs", "fn a() {}\n");
-    let mut s = sync_docs::load(&r.state_path()).unwrap();
-    s.sync_head = "0123456789012345678901234567890123456789".into();
-    sync_docs::save(&r.state_path(), &s).unwrap();
-    assert_eq!(r.deny("git commit -m x"), None);
-    // An unborn repo: every file counts; a commit with a code file fires.
-    let repo = tempfile::tempdir().unwrap();
-    git(repo.path(), &["init", "-q"]);
-    std::fs::write(repo.path().join("m.go"), "package m\n").unwrap();
+fn sync_docs_automatic_refusal_removed_and_old_files_still_parse() {
+    let repo = solo();
+    std::fs::write(repo.path().join("b.rs"), "fn a() {}\n").unwrap();
     let session = tempfile::tempdir().unwrap();
     let repo_arg = repo.path().to_string_lossy().into_owned();
-    let ctx = rule_hook::write_context_full(
-        session.path(),
-        "commit",
-        Some(&repo_arg),
-        false,
-        Some(3),
-        &[],
+    let ctx =
+        rule_hook::write_context_full(session.path(), "fix", Some(&repo_arg), false, &[]).unwrap();
+    assert_eq!(
+        rule_hook::denial("git add . && git commit -m x", &ctx),
+        None
+    );
+    let state = session.path().join(sync_docs::STATE_NAME);
+    let old = json!({
+        "owner_prompt": "fix",
+        "repo": repo_arg,
+        "sync_docs": state.to_string_lossy(),
+    });
+    std::fs::write(&ctx, old.to_string()).unwrap();
+    assert_eq!(rule_hook::denial("git commit -m x", &ctx), None);
+    std::fs::write(
+        &state,
+        r#"{"synced":true,"sync_head":"abc","sync_turn":2,"turn":5,"sync_dirty":{"b.rs":""}}"#,
     )
     .unwrap();
-    sync_docs::begin_turn(&session.path().join(sync_docs::STATE_NAME), Some(&repo_arg));
-    assert!(rule_hook::denial("git commit -m init", &ctx).is_some());
-    // Guard off in the context (older file or setting off): never fires.
-    let off =
-        rule_hook::write_context_with(session.path(), "commit", Some(&repo_arg), false).unwrap();
-    std::fs::remove_file(session.path().join(sync_docs::STATE_NAME)).unwrap();
-    assert_eq!(rule_hook::denial("git commit -m init", &off), None);
+    let s = sync_docs::load(&state).unwrap();
+    assert!(s.synced && s.sync_head == "abc", "{s:?}");
 }
 
-/// `full_shell` is process-wide: the check runs in a child copy of this test binary so the
-/// R4/R5 tests running in parallel never see it on.
+/// `mark_synced` records the repo HEAD (no repo = "").
 #[test]
-fn sync_docs_is_not_lifted_by_full_shell() {
-    let out = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "rule_hook::sync_docs_full_shell_child",
-            "--ignored",
-            "--nocapture",
-        ])
-        .env("SYNC_DOCS_FULL_SHELL_CHILD", "1")
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success() && text.contains("1 passed"), "{text}");
-}
-
-#[test]
-#[ignore = "child of sync_docs_is_not_lifted_by_full_shell"]
-fn sync_docs_full_shell_child() {
+fn sync_docs_mark_synced_records_head() {
+    let repo = solo();
+    let session = tempfile::tempdir().unwrap();
+    let state = session.path().join("sub").join(sync_docs::STATE_NAME);
+    sync_docs::mark_synced(&state, Some(&repo.path().to_string_lossy()));
+    let s = sync_docs::load(&state).unwrap();
+    assert!(s.synced && s.sync_head.len() == 40, "{s:?}");
+    sync_docs::mark_synced(&state, None);
     assert_eq!(
-        std::env::var("SYNC_DOCS_FULL_SHELL_CHILD").as_deref(),
-        Ok("1")
+        sync_docs::load(&state).unwrap(),
+        sync_docs::State {
+            synced: true,
+            sync_head: String::new()
+        }
     );
-    rule_hook::set_full_shell_role(true);
-    let r = SyncRig::new();
-    r.write("b.rs", "fn a() {}\n");
-    let reason = r.deny("git commit -m x");
-    rule_hook::set_full_shell_role(false);
-    assert!(reason.is_some_and(|r| r.contains(sync_docs::PROMPT)));
 }

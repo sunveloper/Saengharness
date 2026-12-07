@@ -1418,12 +1418,6 @@ impl Backends {
             .then(|| s.get(crate::rule_check::TRAILER_KEY).unwrap_or_default())
     }
 
-    /// Sync-docs guard (`SAENGHARNESS_SYNC_DOCS_GUARD`, `SAENGHARNESS_SYNC_DOCS_MIN_TURNS`,
-    /// docs/sync-docs.md): `Some(min_turns)` when on, `None` when off.
-    pub fn sync_docs_min_turns(&self) -> Option<u64> {
-        common::rule_hook::sync_docs::min_turns(&self.d.settings)
-    }
-
     /// `AUTO_FOLLOWUP`: offer the auto follow-up chain.
     pub fn auto_followup(&self) -> bool {
         self.d.settings.bool(keys::AUTO_FOLLOWUP)

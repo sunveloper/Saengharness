@@ -32,4 +32,4 @@
 - พิมพ์ `!memory` ดู memory ที่ทุก backend ใช้ร่วมกัน (USER.md + MEMORY.md ของ repo), `!memory pending` การ์ดอนุมัติ ✅/❌, `!memory approve|reject <id|all>`, `!memory approval on|off`
 - พิมพ์ `!goal` ดู goal ของ repo ใน thread นี้, `!goal set <เป้าหมาย>` เสนอ goal ใหม่ (กด **ยืนยัน goal** บนการ์ดเพื่อเริ่มใช้), `!goal clear` ทิ้ง goal — goal เดียวต่อ repo และถูกฉีดเข้าทุก turn ของ thread ใน repo นั้น
 - พิมพ์ `!feedback req` (หรือ `request`, `ask`) ให้โมเดลรีวิวงานที่เพิ่งทำ (ปัญหาที่เจอ, ข้อเสนอให้เร็วขึ้น) — หรือกดปุ่ม `📝 ขอ feedback` บนการ์ดที่ขึ้นท้ายเทิร์นที่ทำงานจริง; พิมพ์ `!feedback` เฉย ๆ แสดงรายการคำสั่ง `!feedback`; `!feedback list` ดู 10 รายการล่าสุดของ repo นี้ บอทไม่เคยเรียกโมเดลเองและไม่มีโควตาต่อวัน
-- พิมพ์ `!sync-docs` (หรือ `!sync-doc`, `!syncdocs`, `!syncdoc`) ให้โมเดลอัปเดตเอกสารของโปรเจกต์ด้วยสิ่งที่เรียนรู้และสร้างในเธรดนี้ — git commit/merge/push ครั้งแรกหลังแก้โค้ดจะถูกขอให้ทำแบบนี้หนึ่งครั้งด้วย (`sync_docs_guard` ใน config)
+- พิมพ์ `!sync-docs` (หรือ `!sync-doc`, `!syncdocs`, `!syncdoc`) ให้โมเดลอัปเดตเอกสารของโปรเจกต์ด้วยสิ่งที่เรียนรู้และสร้างในเธรดนี้ — เทิร์นที่แก้ repo จะมีปุ่ม `📚 sync docs` ท้ายเทิร์นที่ทำแบบเดียวกัน

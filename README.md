@@ -77,7 +77,8 @@ Each page is written for the agent or developer who has to change that feature n
   [auto-chip](docs/auto-chip.md), [next-turn](docs/next-turn.md),
   [rule-check](docs/rule-check.md), [held-notice](docs/held-notice.md),
   [multi-item](docs/multi-item.md), [output-schema](docs/output-schema.md),
-  [sync-docs](docs/sync-docs.md).
+  [sync-docs](docs/sync-docs.md) (post-turn button), [prompt-injections](docs/prompt-injections.md)
+  (every automatic prompt injection, redesign candidates).
 - **Agent harness** — [harness](docs/harness.md), [efficiency](docs/efficiency.md), [skills](docs/skills.md) ([skill-hint](docs/skill-hint.md)), [ctx](docs/ctx.md),
   [codegraph](docs/codegraph.md), [browser](docs/browser.md), [craft](docs/craft.md), [roblox](docs/roblox.md), [computer](docs/computer.md), [rust-anything](docs/rust-anything.md),
   [self-repair](docs/self-repair.md), [goal](docs/goal.md),

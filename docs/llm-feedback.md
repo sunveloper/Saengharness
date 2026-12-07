@@ -28,7 +28,9 @@ One content line (`t!`, both languages: `📝 **Review this turn?** …`) and ex
 (`llm_feedback::CUSTOM_ID`), label `📝 Get feedback` / `📝 ขอ feedback`. Posted by
 `post_turn::check` after the verify notice, `DeleteButton::Reply`; a failed send is WARN
 `post-turn: feedback card not sent`. The card is not in the `cards` table: a click carries its own
-components, so the router disables the button itself.
+components, so the router disables the button itself (only the pressed one).
+A turn that changed the repo gets `llm_feedback::card_with_sync_docs()` instead: the same row
+plus the sync-docs button `saengharness:syncdocs:run` ([sync-docs](sync-docs.md)).
 
 ## The prompt (`llm_feedback::ASK_PROMPT`, English only)
 ```text

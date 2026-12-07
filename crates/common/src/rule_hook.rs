@@ -37,12 +37,6 @@ pub struct Context {
     /// 2026-11-19): R6 is off whatever the prompt says.
     #[serde(default)]
     pub allow_suite: bool,
-    /// The thread's `sync_docs.json` path: the sync-docs guard is on ([`sync_docs`]); `None` = off.
-    #[serde(default)]
-    pub sync_docs: Option<String>,
-    /// Turns since the last sync before the guard re-arms (`SAENGHARNESS_SYNC_DOCS_MIN_TURNS`).
-    #[serde(default)]
-    pub sync_docs_min_turns: u64,
     /// Author emails (lowercase) the owner marked as theirs for `repo`; they count as ONE author
     /// in [`not_solo_reasons`] (design owner-emails D3).
     #[serde(default)]
@@ -537,10 +531,6 @@ pub fn deny_reason(command: &str, ctx: &Context) -> Option<String> {
     if command.trim().is_empty() {
         return None;
     }
-    // Before R4-R6 and never lifted by `full_shell` (docs/sync-docs.md).
-    if let Some(reason) = sync_docs::check(command, ctx) {
-        return Some(reason);
-    }
     let mut hits = command_hits(
         &[command],
         &ctx.owner_prompt,
@@ -683,17 +673,15 @@ pub fn write_context_with(
     repo: Option<&str>,
     allow_suite: bool,
 ) -> Option<PathBuf> {
-    write_context_full(session_dir, owner_prompt, repo, allow_suite, None, &[])
+    write_context_full(session_dir, owner_prompt, repo, allow_suite, &[])
 }
 
-/// [`write_context_with`] plus the sync-docs guard: `sync_docs` = `Some(min_turns)` turns it on
-/// with the state file `<session_dir>/sync_docs.json`; `None` = off.
+/// [`write_context_with`] plus the owner's author emails for `repo`.
 pub fn write_context_full(
     session_dir: &Path,
     owner_prompt: &str,
     repo: Option<&str>,
     allow_suite: bool,
-    sync_docs: Option<u64>,
     owner_emails: &[String],
 ) -> Option<PathBuf> {
     let path = session_dir.join(CONTEXT_NAME);
@@ -701,13 +689,6 @@ pub fn write_context_full(
         owner_prompt: owner_prompt.to_string(),
         repo: repo.unwrap_or_default().to_string(), // silent-ok: Option repo absent means no repo; empty string is the Context default
         allow_suite,
-        sync_docs: sync_docs.map(|_| {
-            session_dir
-                .join(sync_docs::STATE_NAME)
-                .to_string_lossy()
-                .into_owned()
-        }),
-        sync_docs_min_turns: sync_docs.unwrap_or_default(), // silent-ok: guard off = no min turns
         owner_emails: owner_emails.to_vec(),
     };
     let text = serde_json::to_string(&ctx).ok()?; // silent-ok: Context is plain strings, serialization cannot fail
