@@ -105,7 +105,9 @@ files, rules injection. Repo identity (session store, registry) is M4, not here.
   push), docs-same-change, token discipline, lazy-build + TDD, and an English terse report to the
   caller. Deliberately absent: `/clear`, Multi-item triage, DEFAULT_SKILLS approval gates, Thai
   chat rule, leanrea (its own embedded skill since 2026-11-29, no longer in `backend_rules.md`: test
-  `session_rules::main_payload_stays_in_budget_and_has_no_leanrea_block`). Tests `session_rules::shipped_sub_agent_payload_is_a_real_child_payload`,
+  `session_rules::main_payload_stays_in_budget_and_has_no_leanrea_block`; that test also caps
+  `backend_rules.md` at 21,000 B counted without `\r`, so a CRLF checkout measures the same as LF,
+  since 2026-12-07). Tests `session_rules::shipped_sub_agent_payload_is_a_real_child_payload`,
   `write_payload_puts_the_sub_agent_rules_in_the_sub_agents_file_and_an_empty_one_writes_nothing`.
 - `Rules::write_payload(path)` (owner 2026-11-21): [`sub_agent_text`](#rules) written to
   `<session dir>/sub_agent_rules.md` (`SUB_AGENT_FILE`; unchanged content not rewritten; `false`
