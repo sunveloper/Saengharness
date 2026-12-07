@@ -50,8 +50,21 @@ Why not A first: a resumed session has edge cases (a stale system prompt, a `/cl
   - Code: in `crates/bot/src/jobs.rs` `run_job`, collect the block strings in the existing `turn.inject` recorder instead of appending them inline, then render `[Task]` and `[Harness context ...]` once. Prepended blocks (skill hint, marker feedback, rules fold) move into the section too, except the rules fold on a new thread, which stays first.
   - Test: `crates/bot/tests/jobs.rs`, the rendered prompt has the owner text first and every block under one heading, in the fixed order.
   - Docs: `docs/prompt-injections.md`, plus the backend rules payload line that names the section heading.
-- Step 2 (A):
-  - Code: a new module `crates/bot/src/jobs/injected.rs` holds the hash store. Static blocks pass through it, and `/clear` resets the store.
+- Step 2 (A), revision 2 (2026-12-07, after the first build attempt was blocked):
+  - Finding: `run_job` renders the prompt (`jobs.rs` `Injected::render`) before the backend decides whether it resumes the session. Each backend decides alone, and the decision can turn fresh mid-turn:
+    - claude (`claude/run.rs`): a cold cache drops the session id, a rollover sets `resumed = false`, and a stale resume is retried fresh.
+    - Anvil (`backends/harness_turn.rs`): `force_new` or a missing `main.json` starts fresh.
+    - agy and grok (`agy/acp.rs`): a failed `session/resume` falls back to `session/new` without notice.
+    - codex (`codex/app_server.rs`): a failed `thread/resume` falls back to `thread/start`.
+  - So `run_job` has no reliable resume signal. A block skipped on a guess would never reach a fresh session.
+  - Precedent: `claude::run::dedupe_inject` (`claude/run.rs`) already stubs the memory block per backend when `resumed` is true and the hash is unchanged. claude and Anvil use it.
+  - Revised plan:
+    - `run_job` still renders the full prompt and hands `Backends` a per-job list of skippable static blocks. `jobs/injected.rs` keeps the per-block hash and turn store and the refresh count.
+    - Each backend removes a listed block only when it truly resumed: claude uses its final `resumed`; Anvil uses `!(force_new || fresh) && session_warm`; agy and grok use the ACP session's resumed flag; codex uses `Thread.resumed`.
+    - The backend returns the names it removed. `jobs.rs` updates the store and logs `op=turn.inject skipped=..` after the turn.
+  - Goals block: `goal.rs` `inject_blocks` joins the state and the contracts into one string. It must return them as two parts, so the contracts can be skipped and the state is still sent every turn.
+  - Files: `jobs.rs`, `jobs/injected.rs`, `claude/run.rs`, `backends/{harness_turn,agy_turn,grok_turn,codex_turn}.rs`, `goal.rs`, config, docs.
+  - Superseded first plan: `run_job` skips on its own, and `/clear` resets the store.
   - Test: a block is sent on turn 1, skipped on turn 2, resent on a hash change and on turn N.
   - Config: `config.example.toml` gets `inject_refresh_turns = 20`, read as `keys::`.
   - Docs: `docs/config.md`.
