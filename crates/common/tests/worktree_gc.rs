@@ -73,6 +73,23 @@ fn add(main: &Path, name: &str) -> PathBuf {
     wt
 }
 
+/// Set a directory's mtime (std only: a dir handle needs backup semantics on Windows).
+fn set_dir_mtime(dir: &Path, when: std::time::SystemTime) {
+    #[cfg(windows)]
+    let f = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_WRITE_ATTRIBUTES + FILE_FLAG_BACKUP_SEMANTICS
+        std::fs::OpenOptions::new()
+            .access_mode(0x100)
+            .custom_flags(0x0200_0000)
+            .open(dir)
+            .unwrap()
+    };
+    #[cfg(not(windows))]
+    let f = std::fs::File::open(dir).unwrap();
+    f.set_modified(when).unwrap();
+}
+
 fn has_branch(main: &Path, name: &str) -> bool {
     !git(main, &["branch", "--list", name]).is_empty()
 }
@@ -366,12 +383,19 @@ fn sweep_removes_old_merged_orphans_skips_young_and_keeps_unmerged() {
             "HEAD",
         ],
     );
-    std::thread::sleep(Duration::from_millis(1500));
     let detached = add(&main, "det");
     git(&detached, &["checkout", "-q", "--detach"]);
-    std::thread::sleep(Duration::from_millis(1500));
     let young = add(&main, "young");
-    let swept = sweep_orphans(&main, "main", &none(), None, Duration::from_secs(1));
+    // Explicit mtimes: no wall-clock gap between the sweep's age reads matters.
+    let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+    for dir in [&old, &unmerged, &outside, &detached] {
+        set_dir_mtime(dir, hour_ago);
+    }
+    set_dir_mtime(
+        &young,
+        std::time::SystemTime::now() + Duration::from_secs(3600),
+    );
+    let swept = sweep_orphans(&main, "main", &none(), None, Duration::from_secs(600));
     assert_eq!(swept.removed.len(), 1, "{swept:?}");
     assert_eq!(swept.removed[0].1, "old");
     assert!(!old.exists() && !has_branch(&main, "old"));
