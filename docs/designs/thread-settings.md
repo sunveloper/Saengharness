@@ -1,6 +1,6 @@
 # Thread settings card (orchestrator mode, workspace)
 
-Status: phase 1 implemented (2026-12-07: mode card, hold, `!settings`; no Workspace select); phase 2 (in-place) designed below (rev 4, `## Phase 2 design`; rev 4 = owner revise of P7 push card, P8 earlier threads from Discord, in-place default), awaiting approval. Draft rev 2 (rev 2: impact of non-default choices on the item-3 options), owner request 2026-12-07. Pattern: [owner-emails](owner-emails.md) card.
+Status: phase 1 implemented (2026-12-07: mode card, hold, `!settings`; no Workspace select); phase 2 (in-place) designed below (rev 5, `## Phase 2 design`; rev 5 = repo rule follows in-place commit/push, one thread-presence function P11; rev 4 = owner revise of P7 push card, P8 earlier threads from Discord, in-place default), awaiting approval. Draft rev 2 (rev 2: impact of non-default choices on the item-3 options), owner request 2026-12-07. Pattern: [owner-emails](owner-emails.md) card.
 
 ## Goals
 - G1 A new Anvil thread posts a settings card right after the repo binds (same point as the
@@ -187,7 +187,7 @@ Phase 2 (in-place workspace) gaps, large, NOT designed yet:
   hiding `merge_*` in place (`roles.rs:605,656`) is an alternative to refusing them.
 - Unverified: whether the orchestrator's own commit on `main` passes `rule_hook` R7.
 
-## Phase 2 design: in-place workspace (rev 4, 2026-12-07)
+## Phase 2 design: in-place workspace (rev 5, 2026-12-07)
 Closes G-I1..G-I9. Replaces D6-D8 where they differ. Facts checked at base 8f846f3.
 
 - P0 Signal. Bot passes env `SAENGHARNESS_WORKSPACE=in_place|worktree` to every harness turn
@@ -267,10 +267,22 @@ Closes G-I1..G-I9. Replaces D6-D8 where they differ. Facts checked at base 8f846
     unattended (`bypass_approval_wait` never auto-allows it; it joins the kinds that always
     card). Seam: `rule_hook::r7` `"push"` arm (`r7.rs:1339`), checked before `full_push`
     when `SAENGHARNESS_WORKSPACE=in_place`. Children keep `shell:child_push` (refused).
-  - This repo: `AGENTS.md` ("`main` takes no direct commit") and the `check-branch` pre-commit
-    hook refuse a commit on `main`. In-place on `main` here therefore leaves the work
-    uncommitted unless the owner changes that repo rule (decision asked at approval, not part
-    of W4-W6).
+  - This repo's rule changes with it (rev 5, owner 2026-12-07: "change the repo rule to the
+    new logic"). Signal = env `SAENGHARNESS_WORKSPACE=in_place`, which the harness turn's shell
+    (and so every git hook it runs) inherits (P0).
+    - `xtask/src/check_branch.rs` `commit_verdict` (`:143-144`): a direct commit on `main` is
+      allowed when the env says `in_place` (INFO line `check-branch ok: in-place commit on
+      main`); otherwise unchanged (merge commits only).
+    - `check-push` direct-commit check (`check_branch.rs:77`): a push of `main` carrying direct
+      commits is allowed when the env says `in_place`; the owner's `shell:push_in_place` card
+      (above) is the gate. `behind_main` and the delete-main refusal stay.
+    - `AGENTS.md` Git section: "`main` takes no direct commit or push" gains the exception
+      "except an in-place thread (Saengharness thread settings): it commits on the checked-out
+      branch, `main` included, and pushes only after the owner's push card"; the "Own branch per
+      task" rule applies to worktree threads. `docs/dev-scripts.md#check-branch` documents the
+      env exception. Tests: `xtask` unit tests for both verdicts with and without the env.
+    - Known limit: the env is a convention, not a secret; a shell that sets it by hand passes
+      the hook. The push card stays the hard gate (harness side).
 - P8 Earlier threads of the same repo (G-I7; rev 4, owner 2026-12-07). "Earlier thread" =
   a thread Discord still lists under the repo's parent channel (active + archived,
   `Out::threads`, `out.rs:556`), other than the new one. Discord is the only source of
@@ -279,6 +291,7 @@ Closes G-I1..G-I9. Replaces D6-D8 where they differ. Facts checked at base 8f846
   `save_pending_repo` rows); a listed thread with no row does not count. Listing failure:
   WARN `op=thread_settings.earlier outcome=listing_failed`, treated as "none" (default
   in-place) and the card says the check failed.
+  - Discord check goes through P11 (one function), never a direct `Out` call.
   - Default workspace: `in_place` (config `[thread_settings] workspace = "in_place"`), except
     when an earlier thread of the same canonical repo path exists: default `worktree`, card
     line "earlier thread(s) of this repo: <#mention>...". Always changeable.
@@ -298,6 +311,27 @@ Closes G-I1..G-I9. Replaces D6-D8 where they differ. Facts checked at base 8f846
   get `worktree` in the migration, so their behaviour does not change); card gets the Workspace select, enabled in both modes (base3 honours P0/P4
   too); config `[thread_settings] workspace = "in_place"` (the default when P8 finds no earlier
   thread). Switch refused while the task phase is not `idle` (D5).
+- P11 One thread-presence function (rev 5, owner 2026-12-07: "one function across the
+  system"). Today (base 8f846f3) the bot checks a thread three ways:
+  `Out::channel_state` (`out.rs:493`, twilight impl `:1011`, `ChannelState::{Open, Closed, Gone}`) called directly
+  from 9 sites that each map the result (`jobs.rs:1108,3631,4271,4412`,
+  `claude/limit_live.rs:123`, `kanban_runner.rs:919`, `live_progress/state.rs:684`,
+  `out/outbox.rs:135`, `scheduler.rs:152`); `Out::threads` listing (`out.rs:556`, used only by
+  `lifecycle::clean_idle_threads` `:1453`); and the `Event::ThreadDelete` handler
+  (`lifecycle.rs:1150`).
+  - New module `crates/bot/src/thread_presence.rs`, the only caller of the two `Out` calls:
+    `presence(out, channel) -> Result<ChannelState, Error>` (logs INFO
+    `op=thread_presence.state channel state`, WARN on error) and `listed(out, parent) ->
+    Result<Vec<ThreadInfo>, Error>`. Small pure helpers for the repeated mappings:
+    `accepts_posts(state)` (= `Open`), `ended(state)` (= `Closed | Gone`), `deleted(state)`
+    (= `Gone`).
+  - Every site above calls `thread_presence::*` instead of `Out` directly; behaviour per
+    site unchanged (each keeps its own `Closed` vs `Gone` meaning through the helper it
+    picks). `Event::ThreadDelete` stays the push signal and is not a check.
+  - Drift guard: a unit test in `crates/bot/tests/thread_presence.rs` greps `crates/bot/src`
+    for `.channel_state(` / `.threads(` outside `out.rs`, `out/` trait plumbing and
+    `thread_presence.rs`, and fails on any hit.
+  - P8's earlier-thread check = `thread_presence::listed` + `thread_settings` rows.
 - Logging: INFO `op=workspace.editor_lock take|release|refused agent holder`,
   `op=workspace.excuse paths=<n>`, `op=orchestrator.workspace in_place base_tree branch`;
   INFO `op=thread_settings.earlier repo threads=<ids> default=<ws>`,
@@ -330,6 +364,11 @@ Phase 2 implementation plan:
    thread_settings.rs,orchestrator_phase.rs,components.rs,multi_item.rs}` + fixture. Parallel
    with W4 (disjoint files; contract = env `SAENGHARNESS_WORKSPACE` and notebook `base_tree`
    field name).
+2b. W7 bot thread presence (P11): new `crates/bot/src/thread_presence.rs`, the 9 call sites
+   and `lifecycle.rs`, test `crates/bot/tests/thread_presence.rs`. Before W5 (W5's P8 uses it);
+   files disjoint from W4.
+2c. W8 repo rule (P7 rev 5): `xtask/src/check_branch.rs` + its tests, `AGENTS.md`,
+   `docs/dev-scripts.md`. Parallel with W4/W7. Verify: `cargo test -p xtask check_branch`.
 3. W6 rules and docs (P5 text): `assets/roles/*.md`, `assets/skills/{role-orchestrator,
    self-repair}/SKILL.md`, `assets/prompts/{backend_rules,sub_agent_rules}.md`,
    `docs/orchestrator.md` (`## Workspace`), `docs/dispatch.md`, README row. After W4 (pairing
@@ -341,6 +380,8 @@ Phase 2 verification:
 - `cargo test -p harness --lib roles`
 - `cargo test -p bot --test all thread_settings`
 - `cargo test -p bot --test all orchestrator_phase`
+- `cargo test -p bot --test all thread_presence`
+- `cargo test -p xtask check_branch`
 - Manual: Anvil thread, In-place, two-file change: no `-wt` dir, edits on the checked-out
   branch, second editor refused while the first runs, `git push` raises the owner's card;
   a second thread on the same repo defaults to Worktree and In-place asks the collision
