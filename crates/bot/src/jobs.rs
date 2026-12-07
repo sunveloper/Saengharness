@@ -240,12 +240,6 @@ pub trait RunBackend: Send + Sync {
         None
     }
 
-    /// The sync-docs guard's `min_turns` (`SAENGHARNESS_SYNC_DOCS_*`); `None` = guard off.
-    /// Default: the `config.example.toml` defaults.
-    fn sync_docs_min_turns(&self) -> Option<u64> {
-        common::rule_hook::sync_docs::default_min_turns()
-    }
-
     /// The post-turn sloppy scan + verify gate; `None` = scan only, verify off.
     fn post_check(&self) -> Option<Arc<PostTurn>> {
         None
@@ -462,9 +456,6 @@ impl RunBackend for Backends {
 
     fn rule_check_trailer(&self) -> Option<String> {
         Backends::rule_check_trailer(self)
-    }
-    fn sync_docs_min_turns(&self) -> Option<u64> {
-        Backends::sync_docs_min_turns(self)
     }
     fn post_check(&self) -> Option<Arc<PostTurn>> {
         Backends::post_check(self)
@@ -1918,20 +1909,11 @@ impl Jobs {
             if job.prompt.starts_with(crate::gate::RESUME_HEADER) {
                 tracing::info!(job = %id, channel = cid, len = owner.len(), "rule hook: owner text from gate");
             }
-            // Sync-docs guard (docs/sync-docs.md): one more turn in this thread's state.
-            let sync_docs = self.p.backend.sync_docs_min_turns();
-            if sync_docs.is_some() {
-                common::rule_hook::sync_docs::begin_turn(
-                    &dir.join(common::rule_hook::sync_docs::STATE_NAME),
-                    repo.as_deref(),
-                );
-            }
             if common::rule_hook::write_context_full(
                 dir,
                 &owner,
                 repo.as_deref(),
                 allow_suite,
-                sync_docs,
                 &repo
                     .as_deref()
                     .map(|r| self.p.cards.with_conn(|c| crate::owner_emails::load(c, r)))

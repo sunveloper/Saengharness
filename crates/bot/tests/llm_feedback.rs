@@ -491,6 +491,37 @@ fn the_card_holds_exactly_one_button_with_the_router_id() {
     assert!(!card.content.is_empty());
 }
 
+/// Owner 2026-12-07: a turn that changed the repo gets the sync-docs button in the feedback
+/// card's one row (docs/sync-docs.md).
+#[test]
+fn sync_docs_card_adds_its_button_to_the_feedback_row() {
+    use twilight_model::channel::message::Component;
+    let card = llm_feedback::card_with_sync_docs();
+    let [Component::ActionRow(row)] = card.components.as_slice() else {
+        panic!("one row: {:?}", card.components);
+    };
+    let ids: Vec<Option<String>> = row
+        .components
+        .iter()
+        .filter_map(|c| match c {
+            Component::Button(b) => Some(b.custom_id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            Some(CUSTOM_ID.to_owned()),
+            Some("saengharness:syncdocs:run".to_owned())
+        ]
+    );
+    assert_eq!(
+        llm_feedback::SYNC_DOCS_CUSTOM_ID,
+        "saengharness:syncdocs:run"
+    );
+    assert_eq!(card.content, llm_feedback::card().content);
+}
+
 /// Real work = the gate settled green, or the tree moved; a red or unverified turn alone is not.
 #[test]
 fn only_a_green_verdict_or_a_changed_tree_qualifies() {

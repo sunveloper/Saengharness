@@ -1,5 +1,7 @@
 # sync-docs guard
 
+Superseded 2026-12-07: automatic guard removed, replaced by post-turn button ([sync-docs](../sync-docs.md)).
+
 Owner 2026-12-03 (revision 3: no button; a guard on commit/merge/push; the first sync also needs
 a code change). Status: built 2026-12-03 ([sync-docs](../sync-docs.md)).
 

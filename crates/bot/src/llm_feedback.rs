@@ -272,6 +272,30 @@ pub fn card() -> Message {
     }
 }
 
+/// The post-turn card's sync-docs button (owner 2026-12-07, docs/sync-docs.md); the router runs
+/// the `!sync-docs` flow for it.
+pub const SYNC_DOCS_CUSTOM_ID: &str = "saengharness:syncdocs:run";
+/// The sync-docs button's kind: the segment after `saengharness:`.
+pub const SYNC_DOCS_KIND: &str = "syncdocs";
+
+/// [`card`] with the sync-docs button added to its row (the turn changed the repo).
+pub fn card_with_sync_docs() -> Message {
+    let mut card = card();
+    if let Some(Component::ActionRow(row)) = card.components.first_mut() {
+        row.components.push(Component::Button(Button {
+            id: None,
+            custom_id: Some(SYNC_DOCS_CUSTOM_ID.to_owned()),
+            disabled: false,
+            emoji: None,
+            label: Some(t!(th: "📚 sync docs", en: "📚 Sync docs").to_owned()),
+            style: ButtonStyle::Secondary,
+            url: None,
+            sku_id: None,
+        }));
+    }
+    card
+}
+
 /// The one visible line of a feedback turn.
 pub fn confirmation(new: usize, total: i64) -> String {
     t!(

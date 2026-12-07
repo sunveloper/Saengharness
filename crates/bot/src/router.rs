@@ -106,6 +106,23 @@ impl Click {
     }
 }
 
+/// `components` with only the `ActionRow` button `custom_id` disabled; the rest stay pressable.
+fn disable_one(components: &[Component], custom_id: &str) -> Vec<Component> {
+    let mut components = components.to_vec();
+    for component in &mut components {
+        if let Component::ActionRow(row) = component {
+            for button in &mut row.components {
+                if let Component::Button(b) = button
+                    && b.custom_id.as_deref() == Some(custom_id)
+                {
+                    b.disabled = true;
+                }
+            }
+        }
+    }
+    components
+}
+
 /// Every text input's value in a modal submit, in order.
 fn modal_text(components: &[ModalInteractionComponent]) -> Vec<String> {
     components
@@ -300,6 +317,7 @@ impl Router {
             Some("delete") => self.delete(&click.interaction).await,
             Some("ask" | "followup") => self.answer(click).await,
             Some(llm_feedback::KIND) => self.feedback(click).await,
+            Some(llm_feedback::SYNC_DOCS_KIND) => self.sync_docs(click).await,
             Some(preference::KIND) => self.preference(click).await,
             Some(goal_ui::KIND) => self.goal(click).await,
             Some(crate::owner_emails::KIND) => self.owner_emails(click).await,
@@ -447,8 +465,73 @@ impl Router {
             self.ack(&click.interaction).await;
             return;
         }
+        // The card may also hold the sync-docs button: only this one is marked pressed.
         let edit = Edit {
-            components: Some(disable_buttons(&click.components, &[])),
+            components: Some(disable_one(&click.components, llm_feedback::CUSTOM_ID)),
+            v2: click.v2,
+            delete_button: DeleteButton::Never,
+            ..Edit::default()
+        };
+        self.queue.respond_edit(&mut click.interaction, edit).await;
+    }
+
+    /// The post-turn sync-docs button (`saengharness:syncdocs:run`, docs/sync-docs.md): the
+    /// `!sync-docs` flow — mark the thread synced, start the sync turn — then mark it pressed.
+    async fn sync_docs(&self, mut click: Click) {
+        let (Some(channel), Some(cmds)) = (click.channel, self.commands.as_ref()) else {
+            tracing::warn!(
+                op = "sync_docs.button",
+                outcome = "skipped",
+                custom_id = %click.custom_id,
+                channel = ?click.channel.map(Id::get),
+                error = "no channel or no commands",
+                next = "click acked, button left enabled",
+                "router: sync-docs click"
+            );
+            self.ack(&click.interaction).await;
+            return;
+        };
+        if click.custom_id != llm_feedback::SYNC_DOCS_CUSTOM_ID {
+            tracing::warn!(
+                op = "sync_docs.button",
+                outcome = "skipped",
+                custom_id = %click.custom_id,
+                error = "unknown action",
+                next = "click acked",
+                "router: sync-docs click"
+            );
+            self.ack(&click.interaction).await;
+            return;
+        }
+        cmds.mark_synced(channel.get());
+        let turn = Turn {
+            channel,
+            text: common::rule_hook::sync_docs::PROMPT.to_owned(),
+            kind: crate::dispatch::TurnKind::Bot,
+        };
+        if self.turns.send(turn).is_err() {
+            tracing::warn!(
+                op = "sync_docs.button",
+                outcome = "dropped",
+                channel = channel.get(),
+                error = "no dispatcher",
+                next = "click acked, button left enabled",
+                "router: sync-docs click"
+            );
+            self.ack(&click.interaction).await;
+            return;
+        }
+        tracing::info!(
+            op = "sync_docs.button",
+            outcome = "started",
+            channel = channel.get(),
+            "router: sync-docs click"
+        );
+        let edit = Edit {
+            components: Some(disable_one(
+                &click.components,
+                llm_feedback::SYNC_DOCS_CUSTOM_ID,
+            )),
             v2: click.v2,
             delete_button: DeleteButton::Never,
             ..Edit::default()

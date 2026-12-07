@@ -4265,7 +4265,7 @@ async fn feedback_command_asks_now_or_lists_this_repos_rows() {
 }
 
 /// Owner 2026-12-03 (docs/sync-docs.md): `!sync-docs` and its typo aliases start a turn with
-/// the sync prompt and move the thread's sync point to now (repo HEAD, current turn).
+/// the sync prompt and move the thread's sync point to now (repo HEAD).
 #[tokio::test(start_paused = true)]
 async fn sync_docs_aliases_start_the_prompt_and_write_the_synced_state() {
     use common::rule_hook::sync_docs;
@@ -4310,15 +4310,7 @@ async fn sync_docs_aliases_start_the_prompt_and_write_the_synced_state() {
         .into_iter()
         .enumerate()
     {
-        let turn = n as u64 + 4;
-        sync_docs::save(
-            &state,
-            &sync_docs::State {
-                turn,
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        sync_docs::save(&state, &sync_docs::State::default()).unwrap();
         dispatcher
             .handle(incoming(1 + n as u64, THREAD, alias))
             .await;
@@ -4328,75 +4320,62 @@ async fn sync_docs_aliases_start_the_prompt_and_write_the_synced_state() {
         assert_eq!(job.kind, bot::dispatch::TurnKind::Bot, "{alias}");
         assert!(jobs.try_recv().is_err(), "{alias}: one job");
         let s = sync_docs::load(&state).unwrap();
-        assert!(
-            s.synced && s.sync_turn == turn && s.sync_head == head,
-            "{alias}: {s:?}"
-        );
+        assert!(s.synced && s.sync_head == head, "{alias}: {s:?}");
     }
 }
 
-/// `Backends` reads the guard switch and the turn count from `Settings` (`keys::`), and the job
-/// consumer sees them through `RunBackend`.
-#[test]
-fn sync_docs_settings_reach_the_backend() {
-    use bot::jobs::RunBackend;
-    struct NoAccounts;
-    impl bot::backends::AccountEnv for NoAccounts {
-        fn env_for(&self, _dir: &str) -> Vec<(String, String)> {
-            Vec::new()
-        }
-        fn account_label(&self, _dir: &str) -> String {
-            String::new()
-        }
-    }
-    let backends = |pairs: &[(&'static str, &'static str)]| {
-        let tmp = tempfile::tempdir().unwrap();
-        let map: HashMap<String, String> = pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
-        let settings = common::config::load(&tmp.path().join("config.toml"), move |k| {
-            map.get(k).cloned()
-        })
-        .unwrap();
-        let db = || common::store::open(&tmp.path().join("bot.db"), &[bot::MIGRATIONS]).unwrap();
-        let e = models_fake::blank();
-        let b = bot::backends::Backends::new(bot::backends::Deps {
-            settings: Arc::new(settings),
-            sessions: Arc::new(bot::session::SessionStore::new(tmp.path(), "claude", db())),
-            models: Arc::new(e.models),
-            accounts: Arc::new(NoAccounts),
-            rules: Arc::new(bot::session::rules::Rules::new(
-                tmp.path().into(),
-                tmp.path().join("home"),
-                false,
-                "",
-                "",
-            )),
-            procs: Arc::new(JobProcs::default()),
-            phases: Arc::new(bot::job_phase::JobPhases::new()),
-            snapshots: Arc::new(bot::watch::Snapshots::default()),
-            pending: Arc::new(bot::session::pending::Pending::new(db())),
-            exe: tmp.path().join("saengharness.exe"),
-            home: tmp.path().join("home"),
-            ctx_db: tmp.path().join("ctx.db"),
-            lounge_url: String::new(),
-            spawn: bot::backends::real_spawn(),
-            memory: None,
-            inject: None,
-            feed: None,
-        });
-        let seen = (&b as &dyn RunBackend).sync_docs_min_turns();
-        drop(b);
-        drop(e.tmp);
-        seen
-    };
-    assert_eq!(backends(&[]), Some(3), "defaults: on, 3 turns");
+/// Owner 2026-12-07: the post-turn sync-docs button runs the `!sync-docs` flow (sync state
+/// written, a Bot turn with the sync prompt) and marks only itself pressed.
+#[tokio::test(start_paused = true)]
+async fn sync_docs_button_marks_synced_starts_the_prompt_and_disables_itself() {
+    use common::rule_hook::sync_docs;
+    use twilight_model::channel::message::Component;
+    let rig = rig();
+    let state = rig
+        .commands
+        .sessions
+        .dir(THREAD)
+        .join(sync_docs::STATE_NAME);
+    let (router, mut turns) = router_turns(&rig);
+    let card = bot::llm_feedback::card_with_sync_docs();
+    let mut press = click(bot::llm_feedback::SYNC_DOCS_CUSTOM_ID, &[]);
+    press.components = card.components.clone();
+    router.click(press).await;
     assert_eq!(
-        backends(&[("SAENGHARNESS_SYNC_DOCS_MIN_TURNS", "7")]),
-        Some(7)
+        turns.try_recv().ok(),
+        Some(Turn {
+            channel: Id::new(THREAD),
+            text: sync_docs::PROMPT.to_owned(),
+            kind: bot::dispatch::TurnKind::Bot,
+        })
     );
-    assert_eq!(backends(&[("SAENGHARNESS_SYNC_DOCS_GUARD", "off")]), None);
+    assert!(turns.try_recv().is_err(), "one turn");
+    assert!(sync_docs::load(&state).unwrap().synced);
+    let state = rig.fake.lock();
+    let Some((_, edit)) = state.edits.last() else {
+        panic!("no edit: {:?}", state.edits);
+    };
+    let disabled: Vec<(String, bool)> = edit
+        .components
+        .iter()
+        .flatten()
+        .filter_map(|c| match c {
+            Component::ActionRow(row) => Some(&row.components),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|c| match c {
+            Component::Button(b) => Some((b.custom_id.clone().unwrap_or_default(), b.disabled)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        disabled,
+        [
+            (bot::llm_feedback::CUSTOM_ID.to_owned(), false),
+            (bot::llm_feedback::SYNC_DOCS_CUSTOM_ID.to_owned(), true),
+        ]
+    );
 }
 
 /// Owner 2026-11-27: `!feedback export` posts the thread repo's file (`export all` every repo's,

@@ -300,6 +300,16 @@ pub fn kill_button() -> Component {
 }
 
 impl Commands {
+    /// `!sync-docs` and the post-turn sync-docs button: the thread's sync point moves to now
+    /// (its repo HEAD), docs/sync-docs.md.
+    pub fn mark_synced(&self, channel: u64) {
+        let path = self
+            .sessions
+            .dir(channel)
+            .join(common::rule_hook::sync_docs::STATE_NAME);
+        common::rule_hook::sync_docs::mark_synced(&path, self.jobs.repo(channel).as_deref());
+    }
+
     /// `!kill` and 💀: kill the live runs, cancel the pending ones; the one reply text.
     pub async fn kill(&self, channel: u64) -> String {
         let running = self.jobs.running(channel);
@@ -2163,14 +2173,9 @@ impl Dispatcher {
     }
 
     /// `!sync-docs` (+ typo aliases, docs/sync-docs.md): the sync point moves to now (thread repo
-    /// HEAD, current turn), then a turn with `sync_docs::PROMPT` starts.
+    /// HEAD), then a turn with `sync_docs::PROMPT` starts.
     fn sync_docs(&self, cmds: &Arc<Commands>, channel: Id<ChannelMarker>) {
-        let cid = channel.get();
-        let path = cmds
-            .sessions
-            .dir(cid)
-            .join(common::rule_hook::sync_docs::STATE_NAME);
-        common::rule_hook::sync_docs::mark_synced(&path, cmds.jobs.repo(cid).as_deref());
+        cmds.mark_synced(channel.get());
         self.start(Job::synthetic(
             channel,
             common::rule_hook::sync_docs::PROMPT,

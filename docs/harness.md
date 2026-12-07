@@ -1481,9 +1481,8 @@ steps", `FOLLOWUP_STYLE_GUIDANCE`) under the ask_user bullet: end the final answ
   signed-in `agy`).
 
 ## Rule hook
-- Sync-docs guard first ([sync-docs](sync-docs.md), owner 2026-12-03): `deny_reason` runs
-  `rule_hook::sync_docs::check` before R4-R6, NOT lifted by `full_shell`; context fields
-  `sync_docs` (state path, `None` = off) + `sync_docs_min_turns` (`write_context_full`).
+- No sync-docs guard since 2026-12-07 ([sync-docs](sync-docs.md): `!sync-docs` and a post-turn
+  button instead); older contexts with `sync_docs` fields still parse and are ignored.
 - `common::rule_hook`: one classifier for R4
   (commit in a non-solo repo, not asked), R5 (`git push` / `git reset --hard`, not asked; push
   allowed in the owner's solo repo), R6 (full suite / build, not asked; pytest with a file or

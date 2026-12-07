@@ -3222,10 +3222,11 @@ async fn a_green_suite_settles_verified_true_and_posts_no_notice() {
     );
 }
 
-/// Owner 2026-11-21: a turn that changed the tree ends with the feedback card — one button and
-/// no model call; pressing it is the only way the model is asked.
+/// Owner 2026-11-21: a turn that changed the tree ends with the feedback card — no model call;
+/// pressing it is the only way the model is asked. Owner 2026-12-07: the same row carries the
+/// sync-docs button (docs/sync-docs.md).
 #[tokio::test]
-async fn a_changed_tree_offers_the_one_button_feedback_card() {
+async fn a_changed_tree_offers_the_feedback_and_sync_docs_buttons() {
     let r = rig(&["done"]);
     let repo = git_repo(r.tmp.path());
     edits(&r, &repo, "x = 2\n");
@@ -3237,7 +3238,13 @@ async fn a_changed_tree_offers_the_one_button_feedback_card() {
     .await;
     let cards = sent_with(&r, "📝 **รีวิว");
     assert_eq!(cards.len(), 1, "{:?}", r.sent());
-    assert_eq!(button_ids(&cards[0]), [bot::llm_feedback::CUSTOM_ID]);
+    assert_eq!(
+        button_ids(&cards[0]),
+        [
+            bot::llm_feedback::CUSTOM_ID,
+            bot::llm_feedback::SYNC_DOCS_CUSTOM_ID
+        ]
+    );
     assert_eq!(r.prompts().len(), 1, "the card asks nothing by itself");
 }
 
