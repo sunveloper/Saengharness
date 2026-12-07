@@ -1133,3 +1133,7 @@ this page is only for what bites every task. Append; correct a fact only with "(
   `min_age` 1 s against the worktree dir mtime (`worktree_gc::sweep_orphans` ~340). Under load more than
   1 s can pass between `add(young)` and the sweep, so `young` reads old.
 - Open: widen the margin (larger `min_age` and sleeps) or set `young`'s mtime to the future; not done.
+- Fixed 2026-12-08 (TODO FS2.1): test helper `set_dir_mtime` sets each worktree dir's mtime (Windows: open
+  the dir with `FILE_FLAG_BACKUP_SEMANTICS` 0x02000000 + write-attributes 0x100 via `OpenOptionsExt`, then
+  `File::set_modified`; std only, no `filetime`); old dirs 1 h ago, `young` 1 h ahead, `min_age` 600 s, no sleeps.
+- Lesson: an age-threshold test sets mtimes explicitly; never rely on sleep gaps against a 1 s threshold.
