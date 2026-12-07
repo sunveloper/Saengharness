@@ -36,7 +36,9 @@ name, absolute path or one-codebase command. -->
   edits to a worktree (`git stash` → worktree → `git stash pop`) and restart it there.
   Exception: when the turn says `Workspace: in-place`, editing children share your working tree
   one editor at a time: bare `agent` call, no `cwd`, no worktree; no own file writes while one
-  runs; children never commit or stash; you commit at handover per the repo's rules.
+  runs; children never commit or stash; you commit at handover per the repo's rules: when its
+  rules or a hook forbid commits on the checked-out branch, create the branch they require first
+  (`git switch -c <name>`) and merge it the way they require; a push waits for the owner.
 
 ## Owner bug reports
 - The owner's bug report is a hypothesis, not a fact: trace the real flow in the code first
