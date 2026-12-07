@@ -1,12 +1,13 @@
 # Thread settings card (orchestrator mode, workspace)
 
-Status: phase 1 implemented (2026-12-07: mode card, hold, `!settings`; no Workspace select); phase 2 (in-place) designed below (rev 3, `## Phase 2 design`), awaiting approval. Draft rev 2 (rev 2: impact of non-default choices on the item-3 options), owner request 2026-12-07. Pattern: [owner-emails](owner-emails.md) card.
+Status: phase 1 implemented (2026-12-07: mode card, hold, `!settings`; no Workspace select); phase 2 (in-place) designed below (rev 4, `## Phase 2 design`; rev 4 = owner revise of P7 push card, P8 earlier threads from Discord, in-place default), awaiting approval. Draft rev 2 (rev 2: impact of non-default choices on the item-3 options), owner request 2026-12-07. Pattern: [owner-emails](owner-emails.md) card.
 
 ## Goals
 - G1 A new Anvil thread posts a settings card right after the repo binds (same point as the
   owner-emails card, `jobs.rs` after `save_pending_repo`). Fields:
   - Mode: `Orchestrator` (default) | `Direct`.
-  - Workspace: `Worktree` (default) | `In-place`.
+  - Workspace: `In-place` (default) | `Worktree` (default when an earlier thread of the repo
+    is still in Discord; rev 4, see P8).
   - Button `Start` (th `เริ่ม`).
 - G2 The first turn waits for `Start` (owner 2026-12-07): the orchestrator turn creates the
   integration worktree and branch before the model runs (`phase::on_owner_turn_in`), so the
@@ -186,7 +187,7 @@ Phase 2 (in-place workspace) gaps, large, NOT designed yet:
   hiding `merge_*` in place (`roles.rs:605,656`) is an alternative to refusing them.
 - Unverified: whether the orchestrator's own commit on `main` passes `rule_hook` R7.
 
-## Phase 2 design: in-place workspace (rev 3, 2026-12-07)
+## Phase 2 design: in-place workspace (rev 4, 2026-12-07)
 Closes G-I1..G-I9. Replaces D6-D8 where they differ. Facts checked at base 8f846f3.
 
 - P0 Signal. Bot passes env `SAENGHARNESS_WORKSPACE=in_place|worktree` to every harness turn
@@ -224,9 +225,10 @@ Closes G-I1..G-I9. Replaces D6-D8 where they differ. Facts checked at base 8f846
     taken in the `agent` tool before spawn for a non-read-only child, released by a drop
     guard in the spawn's completion path (fg return, bg finish, kill, panic). Not the
     background registry: foreground children never register there (`background.rs:432`).
-  - Across processes/threads: lock file `<git-common-dir>/saengharness/editor.lock` (JSON
-    `{session, agent, pid, since}`), created with create-new; a stale file (pid gone) is
-    taken over with a WARN. Refusal names the holder.
+  - Across threads (rev 4, owner: collisions between threads are the LLM's to handle, P8): no
+    blocking lock. Advisory file `<git-common-dir>/saengharness/editors.json` (`{thread,
+    session, agent, pid, since}` rows, stale pid rows dropped) is written at take/release and
+    only read to name other live editors in the refusal-free notice of P8; it never refuses.
   - Read-only children (`read_only: true`) never take it. base3 children take it too.
 - P5 Guard and rule pairing (G-I5).
   - `common/src/policy.rs`: `GUARD_WORKSPACE = "workspace"`, appended to `GUARDS` (10 entries);
@@ -254,41 +256,75 @@ Closes G-I1..G-I9. Replaces D6-D8 where they differ. Facts checked at base 8f846
   handover per the repo's rules". Drift review still required before handover. `agent` tool
   description and `bare_refusal` (`worktree.rs:122-130`) get an in-place variant; in place
   `cwd` omitted = the parent's tree, `cwd: "new"` or any other dir is refused.
-- P7 Protected branch (G-I6). Decision (recommended): in place works on whatever branch is
-  checked out, `main` included (owner 2026-12-07: "the branch I see"). Children never commit
-  (P2). The orchestrator commits at handover only through the shell, so R7 and the repo's own
-  hooks judge it; a refusal (this repo's `check-branch` on `main`) = leave it uncommitted and
-  say so. The card shows a warning line when the checked-out branch is `main`/`master`.
-- P8 Two threads on one checkout (G-I7). Decision (recommended): bot refuses `Start` (and a
-  `!settings` switch) to in-place when another thread's open task (phase not `idle`) is
-  in-place on the same canonical repo path; the card names that thread. P4's lock file stays
-  as the backstop for any other writer (base3 thread, scheduler).
+- P7 Commit and push (G-I6; rev 4, owner 2026-12-07: "commit allowed, push needs the owner's
+  card"). In place works on whatever branch is checked out, `main` included.
+  - Commit: children never commit (P2). The top-level turn (orchestrator or base3) commits on
+    the checked-out branch with no card; R7 already lets the `full_shell` orchestrator commit
+    on main (`r7.rs:1372-1376`). The repo's own hooks still run and are never bypassed; a hook
+    rejection = fix what it names or leave uncommitted and say so.
+  - Push: in place every `git push` of the top-level turn (any branch, any remote) is a new
+    approval kind `shell:push_in_place` that always waits for the owner's card, attended or
+    unattended (`bypass_approval_wait` never auto-allows it; it joins the kinds that always
+    card). Seam: `rule_hook::r7` `"push"` arm (`r7.rs:1339`), checked before `full_push`
+    when `SAENGHARNESS_WORKSPACE=in_place`. Children keep `shell:child_push` (refused).
+  - This repo: `AGENTS.md` ("`main` takes no direct commit") and the `check-branch` pre-commit
+    hook refuse a commit on `main`. In-place on `main` here therefore leaves the work
+    uncommitted unless the owner changes that repo rule (decision asked at approval, not part
+    of W4-W6).
+- P8 Earlier threads of the same repo (G-I7; rev 4, owner 2026-12-07). "Earlier thread" =
+  a thread Discord still lists under the repo's parent channel (active + archived,
+  `Out::threads`, `out.rs:556`), other than the new one. Discord is the only source of
+  existence: a thread deleted in Discord never counts, whatever the bot's DB holds. The bot
+  store only maps a listed thread id to its repo and workspace (`thread_settings` +
+  `save_pending_repo` rows); a listed thread with no row does not count. Listing failure:
+  WARN `op=thread_settings.earlier outcome=listing_failed`, treated as "none" (default
+  in-place) and the card says the check failed.
+  - Default workspace: `in_place` (config `[thread_settings] workspace = "in_place"`), except
+    when an earlier thread of the same canonical repo path exists: default `worktree`, card
+    line "earlier thread(s) of this repo: <#mention>...". Always changeable.
+  - Picking In-place while an earlier thread of the repo is in place: the card swaps `Start`
+    for a confirm button "Allow code collisions and start" (th `ยอมให้โค้ดชนกันแล้วเริ่ม`);
+    no refusal. The confirmed choice is stored (`thread_settings.collisions_ok = 1`).
+  - The LLM handles collisions: per-turn line `[Workspace: in-place, shared with thread(s)
+    <ids>. Other threads may edit this checkout: run git status before editing, never revert
+    or commit changes you did not make, stage only your own paths.]`, plus live editors from
+    P4's advisory file.
 - P9 Bot phase (G-I8). `on_owner_turn_in` and `ensure_integration` (`phase.rs:119,168`) skip
   `integration_worktree` in place; `drop_unused_integration`, `remove_empty_integration`
   already no-op on an empty `work_dir` (test it). Handover notice in place: "changes are in
   `<checkout>` on branch `<b>`, committed: yes/no".
 - P10 Workspace store and card. Migration adds `thread_settings.workspace TEXT NOT NULL DEFAULT
-  'worktree'`; card gets the Workspace select, enabled in both modes (base3 honours P0/P4
-  too); config `[thread_settings] workspace =
-  "worktree"` default. Switch refused while the task phase is not `idle` (D5).
+  'in_place'` and `collisions_ok INTEGER NOT NULL DEFAULT 0` (existing rows: phase-1 threads
+  get `worktree` in the migration, so their behaviour does not change); card gets the Workspace select, enabled in both modes (base3 honours P0/P4
+  too); config `[thread_settings] workspace = "in_place"` (the default when P8 finds no earlier
+  thread). Switch refused while the task phase is not `idle` (D5).
 - Logging: INFO `op=workspace.editor_lock take|release|refused agent holder`,
   `op=workspace.excuse paths=<n>`, `op=orchestrator.workspace in_place base_tree branch`;
-  ERROR for a lock-file IO failure (path, error, next = refuse the spawn).
+  INFO `op=thread_settings.earlier repo threads=<ids> default=<ws>`,
+  `op=rule_hook.push_in_place card`; ERROR for an advisory-file IO failure (path, error,
+  next = spawn continues, notice omits other editors).
 - Open risk: an owner editing the same files during a task; the drift base hides only edits
   made before intake. Card text says so.
 
 Phase 2 implementation plan:
 1. W4 harness (P0 reader, P1, P2, P3 harness side, P4, P5 policy const, P6). Files:
    `crates/harness/src/{shell_guard.rs,brief.rs,notebook.rs,tools/agents.rs,tools/merge.rs,
-   tools/worktree.rs,tools/editor_lock.rs,tools/mod.rs}`, `crates/common/src/policy.rs`, tests
+   tools/worktree.rs,tools/editor_lock.rs,tools/mod.rs}`, `crates/common/src/{policy.rs,
+   rule_hook/r7.rs,approval.rs}` (P7 `shell:push_in_place`, always-card kind), tests
    in `crates/harness/tests/{tools_agents.rs,merge.rs,shell_guard.rs,brief_wiring.rs,
    notebook.rs}` + `harness/src/roles.rs` pairing tests. Tests: in-place bare editing child
    allowed and `cwd: "new"` refused; second editor refused fg and bg, read-only allowed; lock
-   released after kill; stale lock file taken over; child commit refused in place; parent
+   released after kill; advisory file drops stale rows and never refuses; top-level push in
+   place = `shell:push_in_place` card even unattended, commit on main not refused by R7;
+   child commit refused in place; parent
    turn end (full_shell off) does not blame excused child paths; parent file write refused
    while an editor runs; review brief carries the tree base; drift uses `base_tree`;
    `merge_branch` marks merged, `merge_main` refused; worktree mode unchanged.
-2. W5 bot (P0 env, P3 base_tree, P5 prompt line and multi-item text, P7 warning, P8, P9, P10).
+2. W5 bot (P0 env, P3 base_tree, P5 prompt line and multi-item text, P8 earlier-thread
+   check via `Out::threads` + collision confirm, P9, P10). Tests: listed thread with an
+   in-place row = default worktree; thread missing from the Discord listing but in the DB =
+   not counted; listing failure = in-place default + card note; confirm button stores
+   `collisions_ok`; phase-1 rows migrate to `worktree`.
    Files: `crates/bot/src/{thread_settings.rs,harness.rs,orchestrator/phase.rs,jobs.rs,
    multi_item.rs,router/clicks.rs,lib.rs}`, `config.example.toml`, `crates/bot/tests/{
    thread_settings.rs,orchestrator_phase.rs,components.rs,multi_item.rs}` + fixture. Parallel
@@ -306,7 +342,9 @@ Phase 2 verification:
 - `cargo test -p bot --test all thread_settings`
 - `cargo test -p bot --test all orchestrator_phase`
 - Manual: Anvil thread, In-place, two-file change: no `-wt` dir, edits on the checked-out
-  branch, second editor refused while the first runs.
+  branch, second editor refused while the first runs, `git push` raises the owner's card;
+  a second thread on the same repo defaults to Worktree and In-place asks the collision
+  confirm.
 
 ## Candidates for item 3 (undecided, owner 2026-12-07)
 Each would be one more select on the same card, stored in `thread_settings`, read by its
