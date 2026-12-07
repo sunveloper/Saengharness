@@ -65,6 +65,22 @@ fn durations_read_as_short_units() {
 }
 
 #[test]
+fn turn_inject_lists_added_blocks_in_order() {
+    let mut prompt = String::from("do it");
+    let mut inj = bot::jobs::Injected::new(&prompt);
+    prompt.push_str("\n\nmemo");
+    inj.step("memory", &prompt);
+    inj.step("goals", &prompt); // nothing added: skipped
+    prompt = format!("[hint]\n\n{prompt}");
+    inj.step("skill_hint", &prompt);
+    assert_eq!(inj.owner_chars(), 5);
+    assert_eq!(inj.names(), "memory,skill_hint");
+    assert_eq!(inj.sizes(), "memory:6,skill_hint:8");
+    assert_eq!(inj.total(), 14);
+    assert_eq!(prompt.chars().count(), 5 + 14);
+}
+
+#[test]
 fn same_text_ignores_whitespace_runs() {
     assert!(same_text("a  b\n c", "a b c"));
     assert!(!same_text("a b", "a b c"));

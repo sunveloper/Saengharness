@@ -611,6 +611,60 @@ fn without_file_line(prompt: &str) -> String {
     prompt.replace(&format!("\n\n{}", common::send_file::PROMPT_LINE), "")
 }
 
+/// Turn-start injection recorder (docs/prompt-injections.md#turn-start-blocks): each `step`
+/// records how many chars the named block added since the last step; empty blocks are skipped.
+/// Measured as a length delta so blocks added inside a callee need no plumbing.
+/// Only names and sizes, never content, reach the `op=turn.inject` log line.
+pub struct Injected {
+    owner: usize,
+    last: usize,
+    blocks: Vec<(&'static str, usize)>,
+}
+
+impl Injected {
+    pub fn new(prompt: &str) -> Self {
+        let n = prompt.chars().count();
+        Self {
+            owner: n,
+            last: n,
+            blocks: Vec::new(),
+        }
+    }
+
+    pub fn step(&mut self, name: &'static str, prompt: &str) {
+        let n = prompt.chars().count();
+        if n > self.last {
+            self.blocks.push((name, n - self.last));
+        }
+        self.last = n;
+    }
+
+    pub fn owner_chars(&self) -> usize {
+        self.owner
+    }
+
+    pub fn total(&self) -> usize {
+        self.blocks.iter().map(|(_, n)| n).sum()
+    }
+
+    pub fn names(&self) -> String {
+        self.blocks
+            .iter()
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    pub fn sizes(&self) -> String {
+        let sizes: Vec<String> = self
+            .blocks
+            .iter()
+            .map(|(name, n)| format!("{name}:{n}"))
+            .collect();
+        sizes.join(",")
+    }
+}
+
 /// A turn of the goal loop: its own continuation (`TurnKind::GoalLoop`) or the scheduled retry
 /// of a failed one, which the scheduler starts as a `Bot` turn with the exact loop prompt
 /// ([`as_loop_retry`] relabels it `GoalLoop` at start).
@@ -2112,6 +2166,7 @@ impl Jobs {
         // the channel lock: a queued job watching the same agents dir would close the running
         // job's sub agents a second time.
         let sub_cards;
+        let mut injected = Injected::new(&prompt);
         // Memory suffix (carry-over, context, recall, repo map; `memory_inject`) goes right
         // after the prompt and before the language anchor.
         let suffix = {
@@ -2135,6 +2190,7 @@ impl Jobs {
 {suffix}"
             )
         };
+        injected.step("memory", &prompt);
         // Repo goal + open gates + preferences blocks, then their marker contracts, joined by
         // blank lines; only inside a repo (after the memory suffix).
         // The backend rebuilds the same block (`Goals::turn_blocks`) and stubs it on a resumed
@@ -2162,6 +2218,7 @@ impl Jobs {
             }
             None => prompt,
         };
+        injected.step("goals", &prompt);
         // An enumerated multi-item order gets its planning block (owner 2026-11-16; every
         // backend, repo or not): triage, easy and important first, parallel sub-agents per
         // branch, this agent merges. Per turn, since a standing rule was forgotten on long jobs.
@@ -2171,6 +2228,7 @@ impl Jobs {
             orchestrated,
             in_place,
         );
+        injected.step("multi_item", &prompt);
         // Thread-settings P5/P8: an in-place thread's per-turn workspace line, naming the other
         // in-place threads Discord lists for the same repo.
         let prompt = if in_place && sessions.load_pending_repo(cid).is_some() {
@@ -2185,6 +2243,7 @@ impl Jobs {
         } else {
             prompt
         };
+        injected.step("workspace", &prompt);
         // The suite gate up front (feedback theme 22): one line from the flag the rule hook reads
         // (`allow_suite` above + the owner's own words), so the model does not find the R6 block
         // minutes into its verification step. Repo-bound turns only, like the goal blocks: R6 is
@@ -2202,6 +2261,7 @@ impl Jobs {
                     .map(|r| sessions.with_db(|c| crate::owner_emails::load(c, &r)));
                 let line = owner.as_deref().and_then(crate::owner_emails::prompt_line);
                 let prompt = format!("{prompt}\n\n{}", rule_check::suite_gate_line(allowed));
+                injected.step("suite_gate", &prompt);
                 match line {
                     Some(line) => format!("{prompt}\n\n{line}"),
                     None => prompt,
@@ -2209,14 +2269,17 @@ impl Jobs {
             }
             None => prompt,
         };
+        injected.step("owner_emails", &prompt);
         // Keeper hint (design agy-usage K7): every backend, repo-bound or not.
         let prompt = match crate::keeper::api::prompt_line(crate::keeper::api::service().is_some())
         {
             Some(line) => format!("{prompt}\n\n{line}"),
             None => prompt,
         };
+        injected.step("keeper", &prompt);
         // `<send_file>` hint for every non-harness backend (design send-file-all-backends F2).
         let prompt = crate::send_file::prompt_with_line(prompt, backend);
+        injected.step("send_file", &prompt);
         // `SAENGHARNESS_OUTPUT` schema (t3-3): a thread with one gets the structured-output block
         // riding with the turn, like the other injected blocks.
         let prompt = {
@@ -2233,6 +2296,7 @@ impl Jobs {
                 None => prompt,
             }
         };
+        injected.step("output_schema", &prompt);
         // Tree watch: repo files changed outside this thread since its last turn (`tree_watch`).
         // The same repo gets the sloppy-guard diff baseline (None: no repo dir).
         let (prompt, guard) = {
@@ -2252,6 +2316,7 @@ impl Jobs {
                 (prompt, None)
             })
         };
+        injected.step("tree_watch", &prompt);
         // This turn edits the repo: other threads' post-turn checks there would verify a moving
         // target; this thread's run on.
         if let (Some(post), Some((_, repo))) = (self.p.backend.post_check(), &guard) {
@@ -2289,6 +2354,7 @@ impl Jobs {
         } else {
             prompt
         };
+        injected.step("skill_hint", &prompt);
         // A new thread's first turn ends with the language anchor; the pending marker above
         // holds the bare prompt; the transcript strips the anchor and the folded rules again
         // (`transcript::strip_injected_blocks`, owner 2026-11-07).
@@ -2325,6 +2391,7 @@ impl Jobs {
         } else {
             prompt
         };
+        injected.step("rules_fold", &prompt);
         // Unreadable gate/preference marker lines of the last reply come back once, outermost
         // (owner 2026-11-13, docs/harness.md#marker-feedback).
         let prompt = match self
@@ -2336,6 +2403,7 @@ impl Jobs {
             Some(block) => format!("{block}\n\n{prompt}"),
             None => prompt,
         };
+        injected.step("marker_feedback", &prompt);
         // Curated memory: failed marker writes come back once, the review nudge rides every Nth
         // owner message turn (`bot_core` memory hooks); the transcript stores the owner's part.
         let memory = self.p.backend.memory();
@@ -2351,6 +2419,17 @@ impl Jobs {
             }
             None => (prompt, false),
         };
+        injected.step("memory_nudge", &prompt);
+        tracing::info!(
+            op = "turn.inject",
+            job = %id,
+            channel = cid,
+            blocks = %injected.names(),
+            chars = injected.total(),
+            owner_chars = injected.owner_chars(),
+            sizes = %injected.sizes(),
+            "job: turn-start blocks injected"
+        );
         let result = {
             let lock = self.channel_lock(cid);
             let _turn = lock.lock().await;
