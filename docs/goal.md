@@ -32,9 +32,11 @@ every turn's prompt from the store, never from model memory.
   and preferences (`preference::prefs_block(key, channel, now)`, cap 1200, + `PREF_CONTRACT`);
   prompt = prompt + `\n\n` + `Goals::turn_blocks(key, channel, gates, prefs)` (= `inject_blocks`
   over those siblings): goal block, gates block, prefs block, `GOAL_CONTRACT` (open goal only),
-  `GATE_CONTRACT`, `PREF_CONTRACT`, joined `\n\n`. Runs in `spawn_blocking`. The backends rebuild
-  the same block (`Backends::turn_inject_block`) to stub it on a resumed session that got it
-  unchanged ([claude](claude.md) step 6, [runner](runner.md) Anvil inject dedupe).
+  `GATE_CONTRACT`, `PREF_CONTRACT`, joined `\n\n`. Runs in `spawn_blocking`. `Goals::turn_parts` /
+  `inject_parts` return it as `(state, contracts)`; the contracts are its suffix. The backends
+  rebuild the contracts part (`Backends::turn_inject_blocks`, `goal_contracts`) to stub only it on
+  a resumed session that got it unchanged; the goal / gates / prefs state goes every turn
+  ([claude](claude.md) step 6, [runner](runner.md) Anvil inject dedupe).
   No repo: nothing goal-related is added.
 - Post-turn, before the gate markers: `apply_markers(reply, key, channel)` when the reply holds
   `SAENGHARNESS_GOAL` and is not an error result; lines stripped from what Discord shows.
@@ -375,9 +377,10 @@ every turn's prompt from the store, never from model memory.
   (chars); `cmd: goal set` (repo, items, now), `cmd: goal edited` (op, count), `cmd: goal loop
   turn queued` (job, draft); WARN `goal: draft ignored` (items, reason), `cmd: goal write
   failed` (op, error).
-- WARN `goal: marker ignored` (not JSON / store error; not JSON or no `met` list also comes back
-  to the model on the next prompt, [marker feedback](harness.md#marker-feedback), owner
-  2026-11-13), `goal: marker stripped, not applied`
+- WARN `goal: marker ignored` (not JSON / store error; not JSON or no `met` list is also offered
+  on the turn-end "fix markers" button, [marker feedback](harness.md#marker-feedback), owner
+  2026-11-13; never on a goal-loop turn, [owner-pressed](prompt-injections.md#owner-pressed-never-automatic)),
+  `goal: marker stripped, not applied`
   (no repo), `goal: item cap reached, append skipped`, `goal: stored row unreadable, no goal`,
   `goal: read failed, no goal`, `goal: history row skipped`, `goal: history unreadable`,
   `goal: repo keys unreadable`.

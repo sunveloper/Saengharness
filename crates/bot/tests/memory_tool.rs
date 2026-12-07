@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use bot::memory_tool::{
-    APPROVAL_ENV, DB_ENV, NUDGE_INTERVAL_ENV, NUDGE_TAG, ORIGIN, PROJECT_ENV, harness_call,
-    harness_tool, review_nudge, turns_since_memory,
+    APPROVAL_ENV, DB_ENV, NUDGE_BODY, NUDGE_GATE, NUDGE_INTERVAL_ENV, NUDGE_TAG, ORIGIN,
+    PROJECT_ENV, harness_call, harness_tool, review_nudge, turns_since_memory,
 };
 use bot::memory_ui::MemoryUi;
 use common::llm::{Message, ToolCall};
@@ -235,34 +235,48 @@ fn counts_owner_turns_since_the_last_memory_call_or_nudge_current_turn_included(
     );
 }
 
+/// Design prompt-injections step 3 (B): nothing is appended to an ordinary turn, however many
+/// owner turns passed; the pressed review turn (its text is `NUDGE_BODY`) gets the delete rule.
 #[test]
-fn nudge_due_at_the_interval_off_at_0_without_the_tool_or_on_an_empty_prompt() {
+fn memory_hook_appends_only_the_delete_rule_on_a_pressed_review_turn() {
     let (_dir, ui) = ui();
     let mut env = ui.harness_env(REPO);
-    env.push((NUDGE_INTERVAL_ENV.into(), "3".into()));
+    env.push((NUDGE_INTERVAL_ENV.into(), "1".into()));
     let env = lookup(env);
     let tools = vec!["memory".to_string()];
-    let two = [owner("a"), owner("b")];
-    assert_eq!(review_nudge("next", &[owner("a")], &tools, &env), None);
-    let due = review_nudge("next", &two, &tools, &env).expect("due");
-    assert!(due.starts_with(NUDGE_TAG), "{due}");
-    assert!(
-        due.ends_with("a replace or remove is staged for the owner's approval."),
-        "{due}"
-    );
-    let off = |k: &str| {
-        if k == NUDGE_INTERVAL_ENV {
-            Some("0".into())
-        } else {
-            env(k)
-        }
-    };
-    assert_eq!(review_nudge("next", &two, &tools, &off), None);
+    let many = [owner("a"), owner("b"), owner("c")];
+    assert_eq!(review_nudge("next", &many, &tools, &env), None);
+    let pressed = review_nudge(NUDGE_BODY, &many, &tools, &env).expect("review turn");
+    assert_eq!(pressed, NUDGE_GATE.trim_start());
     assert_eq!(
-        review_nudge("next", &two, &["read_files".to_string()], &env),
+        review_nudge(NUDGE_BODY, &many, &["read_files".to_string()], &env),
         None
     );
-    assert_eq!(review_nudge("  ", &two, &tools, &env), None);
+    // The pressed turn resets the interval count, as the appended tag did.
+    assert_eq!(
+        turns_since_memory(&[owner("a"), owner(NUDGE_BODY), owner("c")]),
+        2
+    );
+}
+
+/// The review button's turn text per backend family, and the card button ids.
+#[test]
+fn memory_review_button_starts_the_nudge_body() {
+    use bot::memory_tool::{REVIEW_MARKER_ID, REVIEW_TOOL_ID, review_button, review_prompt};
+    use twilight_model::channel::message::Component;
+    assert_eq!(review_prompt(REVIEW_TOOL_ID), Some(NUDGE_BODY));
+    assert_eq!(
+        review_prompt(REVIEW_MARKER_ID),
+        Some(memory::curated::NUDGE)
+    );
+    assert_eq!(review_prompt("saengharness:memreview:x"), None);
+    assert!(NUDGE_BODY.starts_with(NUDGE_TAG));
+    let id = |c: Component| match c {
+        Component::Button(b) => b.custom_id,
+        _ => None,
+    };
+    assert_eq!(id(review_button(true)).as_deref(), Some(REVIEW_TOOL_ID));
+    assert_eq!(id(review_button(false)).as_deref(), Some(REVIEW_MARKER_ID));
 }
 
 #[test]
@@ -277,10 +291,10 @@ fn nudge_needs_a_store_that_is_on() {
     let tools = vec!["memory".to_string()];
     // No repo bound and the user store off: nothing to review.
     let env = lookup(ui.harness_env(None));
-    assert_eq!(review_nudge("next", &[], &tools, &env), None);
+    assert_eq!(review_nudge(NUDGE_BODY, &[], &tools, &env), None);
     // A repo bound: the memory store is on.
     let env = lookup(ui.harness_env(REPO));
-    assert!(review_nudge("next", &[], &tools, &env).is_some());
+    assert!(review_nudge(NUDGE_BODY, &[], &tools, &env).is_some());
 }
 
 #[test]

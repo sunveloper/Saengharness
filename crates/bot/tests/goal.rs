@@ -885,3 +885,26 @@ fn a_loop_belongs_to_one_thread_and_an_unclaimed_one_goes_to_the_first_caller() 
     assert!(g.set_loop_channel(KEY, 3).unwrap().is_none(), "no change");
     assert!(!g.claim_loop(KEY, 1).unwrap());
 }
+
+/// Design prompt-injections step 2: the joined inject block is the goal state, then the marker
+/// contracts as its suffix; only the contracts part is skippable (the backends stub it).
+#[test]
+fn inject_parts_split_goal_state_from_marker_contracts() {
+    let dir = TempDir::new().unwrap();
+    let g = goals(&dir);
+    assert_eq!(
+        g.inject_parts(Some(KEY), &[]),
+        (String::new(), String::new())
+    );
+    g.propose(KEY, "Ship it", &texts(&["a"]), "", None).unwrap();
+    let (state, contracts) = g.inject_parts(Some(KEY), &[]);
+    assert!(
+        state.contains("Ship it") && !state.contains("[Goal marker]"),
+        "{state}"
+    );
+    assert_eq!(contracts, bot::goal::GOAL_DRAFT_CONTRACT);
+    assert_eq!(
+        g.inject_blocks(Some(KEY), &[]),
+        format!("{state}\n\n{contracts}")
+    );
+}

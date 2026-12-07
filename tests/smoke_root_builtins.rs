@@ -15,7 +15,7 @@ const TESTS: [&str; 15] = [
     "harness_builtins::tests::host_tools_stay_inert_without_turn_env",
     "harness_builtins::tests::install_wires_host_tools_and_read_gate_once",
     "harness_builtins::tests::memory_tool_answers_the_api_failure_text",
-    "harness_builtins::tests::prompt_hook_appends_the_review_block",
+    "harness_builtins::tests::prompt_hook_appends_the_gate_only_on_a_pressed_review_turn",
     "harness_builtins::tests::prompt_hook_is_silent_when_the_nudge_is_off",
     "harness_builtins::tests::read_gate_fails_open_when_the_context_file_is_missing",
     "harness_builtins::tests::read_gate_fails_open_without_turn_env",

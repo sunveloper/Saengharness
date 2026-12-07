@@ -64,64 +64,97 @@ fn button_ids(components: &[Component]) -> Vec<String> {
 
 // ── turn hooks ─────────────────────────────────────────────────────────────
 
+/// `review_due` on a CLI backend (no session file read).
+fn due(ui: &MemoryUi, channel: u64, owner_turn: bool) -> bool {
+    ui.review_due(
+        channel,
+        owner_turn,
+        "claude",
+        std::path::Path::new(""),
+        None,
+    )
+}
+
+/// Design prompt-injections step 3 (B): the review button is due on every Nth owner turn.
 #[test]
-fn nudge_fires_on_every_nth_owner_turn() {
+fn memory_review_button_due_on_every_nth_owner_turn() {
     let (_dir, ui) = ui_with(CuratedSettings {
         nudge_interval: 3,
         ..CuratedSettings::default()
     });
-    let got: Vec<(String, bool)> = (0..4)
-        .map(|_| ui.before_turn("p", 50, true, "claude"))
-        .collect();
-    assert_eq!(
-        got.iter().map(|(_, n)| *n).collect::<Vec<_>>(),
-        [false, false, true, false]
-    );
-    assert_eq!(got[2].0, format!("p\n\n{NUDGE}"));
-    assert_eq!(got[3].0, "p");
+    let got: Vec<bool> = (0..4).map(|_| due(&ui, 50, true)).collect();
+    assert_eq!(got, [false, false, true, false]);
 }
 
 #[test]
-fn nudge_off_at_zero() {
+fn memory_review_button_off_at_zero_and_never_on_card_turns() {
     let (_dir, ui) = ui_with(CuratedSettings {
         nudge_interval: 0,
         ..CuratedSettings::default()
     });
-    assert_eq!(
-        ui.before_turn("p", 51, true, "claude"),
-        ("p".to_string(), false)
-    );
-}
-
-#[test]
-fn nudge_skips_card_turns_and_harness_backends() {
+    assert!(!due(&ui, 51, true));
     let (_dir, ui) = ui_with(CuratedSettings {
         nudge_interval: 1,
         ..CuratedSettings::default()
     });
-    assert!(!ui.before_turn("p", 54, false, "claude").1);
-    assert!(!ui.before_turn("p", 54, true, "anvil").1);
-    assert!(ui.before_turn("p", 54, true, "agy").1);
+    assert!(!due(&ui, 54, false));
+    assert!(due(&ui, 54, true));
 }
 
 #[test]
-fn memory_write_resets_the_nudge_count() {
+fn memory_write_resets_the_review_count() {
     let (_dir, ui) = ui_with(CuratedSettings {
         nudge_interval: 2,
         ..CuratedSettings::default()
     });
-    ui.before_turn("p", 52, true, "claude");
+    assert!(!due(&ui, 52, true));
     ui.after_turn(
         &marker(r#"{"target": "user", "action": "add", "content": "fact"}"#),
         52,
         None,
         false,
     );
-    assert_eq!(
-        ui.before_turn("p", 52, true, "claude"),
-        ("p".to_string(), false)
+    assert!(!due(&ui, 52, true));
+    assert!(due(&ui, 52, true));
+}
+
+/// A harness thread counts from its saved session: owner turns since the last `memory` call or
+/// pressed review (`NUDGE_TAG`); a pressed review resets the count.
+#[test]
+fn memory_review_on_a_harness_thread_counts_from_the_session_history() {
+    use bot::memory_tool::NUDGE_BODY;
+    let (dir, ui) = ui_with(CuratedSettings {
+        nudge_interval: 2,
+        ..CuratedSettings::default()
+    });
+    let session = dir.path().join("s");
+    std::fs::create_dir_all(&session).unwrap();
+    let write = |users: &[&str]| {
+        let messages: Vec<serde_json::Value> = users
+            .iter()
+            .map(|u| serde_json::json!({"role": "user", "content": u}))
+            .collect();
+        std::fs::write(
+            session.join("main.json"),
+            serde_json::json!({"messages": messages, "output": {"type": "text", "text": ""}})
+                .to_string(),
+        )
+        .unwrap();
+    };
+    let anvil = |ui: &MemoryUi| ui.review_due(60, true, "anvil", &session, None);
+    assert!(!anvil(&ui), "no session yet: 1 of 2");
+    write(&["a"]);
+    assert!(anvil(&ui), "2 of 2");
+    write(&["a", "b"]);
+    assert!(anvil(&ui), "not pressed: still due");
+    write(&["a", "b", NUDGE_BODY]);
+    assert!(!anvil(&ui), "a pressed review resets the count");
+    write(&["a", "b", NUDGE_BODY, "c"]);
+    assert!(anvil(&ui));
+    assert!(
+        !ui.review_due(60, false, "anvil", &session, None),
+        "card turn"
     );
-    assert!(ui.before_turn("p", 52, true, "claude").1);
 }
 
 #[test]
@@ -149,16 +182,18 @@ fn error_results_keep_their_marker_lines() {
 }
 
 #[test]
-fn a_failed_marker_write_comes_back_once_on_the_next_prompt() {
+fn a_failed_memory_marker_write_is_taken_once_for_the_fix_card() {
     let (_dir, ui) = ui();
     let reply = ui.after_turn(&format!("ok\n{MARKER} not json"), 57, None, false);
     assert_eq!(reply, "ok");
-    let (prompt, _) = ui.before_turn("next", 57, false, "claude");
+    let note = ui.take_failures(57).expect("failure note");
     assert!(
-        prompt.ends_with("\n\nnext") && prompt.len() > "next".len() + 2,
-        "{prompt}"
+        note.starts_with(memory::curated::FAILURE_HEADER)
+            && note.ends_with(memory::curated::MARKER_FORMAT),
+        "{note}"
     );
-    assert_eq!(ui.before_turn("next", 57, false, "claude").0, "next");
+    assert_eq!(ui.take_failures(57), None, "once");
+    assert!(MemoryUi::review_turn(NUDGE) && !MemoryUi::review_turn("next"));
 }
 
 // ── !memory ────────────────────────────────────────────────────────────────

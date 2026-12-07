@@ -240,13 +240,14 @@ impl TurnEnv for ClaudeEnv<'_> {
         self.b.end_memory_session(self.channel_id, "rollover");
     }
 
-    // The goal / gates / preferences block `Jobs` appended (feedback theme 8): `run_turn` stubs
-    // it on a resumed session that already got it unchanged. A ping carries none.
-    fn inject_block(&self, _repo: Option<&Path>) -> String {
+    // The static blocks `Jobs` appended (feedback theme 8, design prompt-injections step 2):
+    // `run_turn` stubs each on a resumed session that already got it unchanged. A ping carries none.
+    fn inject_blocks(&self, _repo: Option<&Path>) -> Vec<(&'static str, String)> {
         if self.ping.is_some() {
-            return String::new();
+            return Vec::new();
         }
-        self.b.turn_inject_block(self.channel_id)
+        self.b
+            .turn_inject_blocks(crate::model_resolve::CLAUDE, self.channel_id)
     }
 
     fn git_diff_stat(&self, repo: &Path) -> String {

@@ -84,9 +84,7 @@ fn turn_inject_renders_task_first_then_one_context_section_in_fixed_order() {
     use bot::jobs::{HARNESS_CONTEXT_HEADER, TASK_HEADER};
     let mut inj = bot::jobs::Injected::new("fix it");
     for (name, text) in [
-        ("memory_nudge", "NUDGE"),
         ("rules_fold", "ANCHOR"),
-        ("marker_feedback", "FEEDBACK"),
         ("skill_hint", "HINT"),
         ("tree_watch", "TREE"),
         ("output_schema", "SCHEMA"),
@@ -102,12 +100,12 @@ fn turn_inject_renders_task_first_then_one_context_section_in_fixed_order() {
         inj.add(name, text);
     }
     let want = format!(
-        "{TASK_HEADER}\nfix it\n\n{HARNESS_CONTEXT_HEADER}\n\nMEM\n\nGOALS\n\nMULTI\n\nWS\n\nSUITE\n\nEMAILS\n\nKEEP\n\nFILE\n\nSCHEMA\n\nTREE\n\nHINT\n\nFEEDBACK\n\nNUDGE\n\nANCHOR"
+        "{TASK_HEADER}\nfix it\n\n{HARNESS_CONTEXT_HEADER}\n\nMEM\n\nGOALS\n\nMULTI\n\nWS\n\nSUITE\n\nEMAILS\n\nKEEP\n\nFILE\n\nSCHEMA\n\nTREE\n\nHINT\n\nANCHOR"
     );
     assert_eq!(inj.render(true), want);
     assert_eq!(
         inj.names(),
-        "memory,goals,multi_item,workspace,suite_gate,owner_emails,keeper,send_file,output_schema,tree_watch,skill_hint,marker_feedback,memory_nudge,rules_fold"
+        "memory,goals,multi_item,workspace,suite_gate,owner_emails,keeper,send_file,output_schema,tree_watch,skill_hint,rules_fold"
     );
     // A new thread's folded rules alone go before `[Task]`; they count toward `rules_fold`.
     inj.fold("RULES\n\nThe owner's message:\n\n");
@@ -743,12 +741,6 @@ fn owner_part(p: &str) -> &str {
     p.split(&format!("\n\n{}", bot::jobs::HARNESS_CONTEXT_HEADER))
         .next()
         .unwrap_or(p)
-}
-
-/// The `[Harness context ...]` section of a rendered prompt (`""` without one).
-fn context_part(p: &str) -> &str {
-    p.split_once(bot::jobs::HARNESS_CONTEXT_HEADER)
-        .map_or("", |(_, c)| c)
 }
 
 /// A non-harness turn as `Jobs` renders it: `[Task]` + `owner`, then the context section with
@@ -1556,19 +1548,22 @@ async fn an_unreadable_goal_marker_is_fed_back_and_a_backend_goal_is_not() {
     }
     let prompts = r.prompts();
     assert_eq!(prompts.len(), 3, "{prompts:?}");
-    let second = &prompts[1];
     assert!(
-        context_part(second).contains(bot::marker_feedback::HEADER),
-        "{second}"
+        prompts
+            .iter()
+            .all(|p| !p.contains(bot::marker_feedback::HEADER)),
+        "{prompts:?}"
+    );
+    let fixes = fix_prompts(&r);
+    assert_eq!(
+        fixes.len(),
+        1,
+        "a backend objective is not unreadable: {fixes:?}"
     );
     assert!(
-        second.contains(&bad) && second.contains("SAENGHARNESS_GOAL {\"met\": [\"a1\"]}"),
-        "{second}"
-    );
-    assert!(
-        !prompts[2].contains(bot::marker_feedback::HEADER),
-        "a backend objective is not unreadable: {}",
-        prompts[2]
+        fixes[0].contains(&bad) && fixes[0].contains("SAENGHARNESS_GOAL {\"met\": [\"a1\"]}"),
+        "{}",
+        fixes[0]
     );
     let sent = r.sent();
     assert!(
@@ -2207,11 +2202,32 @@ async fn a_gate_marker_written_as_a_tag_opens_the_gate() {
     );
 }
 
+/// Every turn-end fix-markers card's stored turn text, in post order (design prompt-injections
+/// step 3 B); the fake hands out message ids 1001, 1002, ... in send order.
+fn fix_prompts(r: &Rig) -> Vec<String> {
+    let cards = Cards::new(open(r.tmp.path()));
+    let sent: Vec<Message> = r.fake.lock().sent.iter().map(|(_, m)| m.clone()).collect();
+    sent.iter()
+        .enumerate()
+        .filter(|(_, m)| {
+            button_ids(m)
+                .iter()
+                .any(|b| b == bot::marker_feedback::CUSTOM_ID)
+        })
+        .map(|(i, _)| {
+            bot::marker_feedback::stored(&cards, Id::new(1001 + i as u64))
+                .unwrap()
+                .expect("stored fix prompt")
+        })
+        .collect()
+}
+
 #[tokio::test]
-async fn an_unreadable_gate_or_preference_marker_is_fed_back_on_the_next_turn() {
+async fn an_unreadable_gate_or_preference_marker_posts_the_fix_card_and_injects_nothing() {
     // Owner 2026-11-13 (bot half of docs/harness.md#marker-feedback): a marker line whose JSON
-    // does not parse, or lacks its required key, is stripped and quoted back at the top of the
-    // next prompt with the expected form; a readable marker leaves no feedback.
+    // does not parse, or lacks its required key, is stripped. Design prompt-injections step 3
+    // (B): the turn ends with a notice naming the markers and a "fix markers" button whose turn
+    // is the feedback block; the next prompt carries nothing.
     let bad_gate = format!(
         "{} {{\"question\": \"go?\", \"options\": [A, B]}}",
         bot::gate::MARKER
@@ -2236,28 +2252,33 @@ async fn an_unreadable_gate_or_preference_marker_is_fed_back_on_the_next_turn() 
     let prompts = r.prompts();
     assert_eq!(prompts.len(), 3, "{prompts:?}");
     assert!(
-        !prompts[0].contains(bot::marker_feedback::HEADER),
+        prompts
+            .iter()
+            .all(|p| !p.contains(bot::marker_feedback::HEADER)),
+        "nothing injected: {prompts:?}"
+    );
+    assert_eq!(owner_part(&prompts[1]), "two");
+    let cards = sent_with(&r, "marker");
+    assert_eq!(cards.len(), 1, "one card, first turn only: {:?}", r.sent());
+    assert_eq!(button_ids(&cards[0]), [bot::marker_feedback::CUSTOM_ID]);
+    assert!(
+        cards[0].content.contains("`GATE`") && cards[0].content.contains("`PREFERENCE`"),
         "{}",
-        prompts[0]
+        cards[0].content
     );
-    let second = &prompts[1];
+    let fixes = fix_prompts(&r);
+    assert_eq!(fixes.len(), 1);
+    let fix = &fixes[0];
     assert!(
-        context_part(second).contains(bot::marker_feedback::HEADER),
-        "{second}"
+        fix.starts_with(bot::marker_feedback::HEADER)
+            && fix.ends_with(bot::marker_feedback::FOOTER),
+        "{fix}"
     );
+    assert!(fix.contains(&bad_gate) && fix.contains(&bad_pref), "{fix}");
     assert!(
-        second.contains(&bad_gate) && second.contains(&bad_pref),
-        "{second}"
-    );
-    assert!(
-        second.contains("SAENGHARNESS_GATE {\"question\":")
-            && second.contains("SAENGHARNESS_PREFERENCE {\"rule\":"),
-        "{second}"
-    );
-    assert!(
-        !prompts[2].contains(bot::marker_feedback::HEADER),
-        "once only: {}",
-        prompts[2]
+        fix.contains("SAENGHARNESS_GATE {\"question\":")
+            && fix.contains("SAENGHARNESS_PREFERENCE {\"rule\":"),
+        "{fix}"
     );
     let sent = r.sent();
     assert!(
@@ -2265,7 +2286,21 @@ async fn an_unreadable_gate_or_preference_marker_is_fed_back_on_the_next_turn() 
             .all(|s| !s.contains(bot::gate::MARKER) && !s.contains(preference::MARKER)),
         "marker text reached Discord: {sent:?}"
     );
-    assert_eq!(owner_part(second), "two");
+}
+
+/// Design prompt-injections step 3 (B): a goal-loop turn posts no fix-markers card.
+#[tokio::test]
+async fn a_goal_loop_turn_skips_the_marker_fix_card() {
+    let bad_gate = format!("{} {{\"question\": \"\"}}", bot::gate::MARKER);
+    let r = rig(&[&format!("first\n{bad_gate}")]);
+    *r.backend.gates.lock().unwrap() =
+        Some(Arc::new(bot::gate::GateStore::new(open(r.tmp.path()))));
+    let mut j = job(bot::goal::GOAL_LOOP_PROMPT, None);
+    j.kind = bot::dispatch::TurnKind::GoalLoop;
+    r.jobs.start(j, 0);
+    settle(&r.jobs).await;
+    assert_eq!(r.prompts().len(), 1);
+    assert!(fix_prompts(&r).is_empty(), "{:?}", r.sent());
 }
 
 #[tokio::test]
@@ -2282,8 +2317,59 @@ async fn without_the_preference_store_the_marker_stays() {
     assert!(answer.expect("answer sent").contains(preference::MARKER));
 }
 
+/// Design prompt-injections step 3 (B): a due memory review adds the "review memory" button to
+/// the turn-end card and injects nothing; a failed memory write goes in the same card's fix
+/// button; a goal-loop turn gets neither.
 #[tokio::test]
-async fn memory_hooks_nudge_the_prompt_and_apply_the_reply_markers() {
+async fn a_due_memory_review_offers_the_button_and_injects_nothing() {
+    let r = rig(&[&format!("noted\n{MARKER} not json"), "done"]);
+    let settings = CuratedSettings {
+        nudge_interval: 1,
+        ..CuratedSettings::default()
+    };
+    let ui = Arc::new(MemoryUi::open(&r.tmp.path().join("memory.db"), settings).unwrap());
+    *r.backend.memory.lock().unwrap() = Some(ui.clone());
+    r.jobs.start(job("hi", Some(900)), 0);
+    settle(&r.jobs).await;
+    assert_eq!(r.raw_prompts()[0], rendered("hi", &[], &[]));
+    let card = r
+        .fake
+        .lock()
+        .sent
+        .iter()
+        .map(|(_, m)| m.clone())
+        .find(|m| button_ids(m).contains(&bot::memory_tool::REVIEW_MARKER_ID.to_owned()))
+        .expect("review button posted");
+    assert_eq!(
+        button_ids(&card),
+        [
+            bot::marker_feedback::CUSTOM_ID,
+            bot::memory_tool::REVIEW_MARKER_ID
+        ]
+    );
+    let fixes = fix_prompts(&r);
+    assert_eq!(fixes.len(), 1);
+    assert!(
+        fixes[0].starts_with(memory::curated::FAILURE_HEADER),
+        "{}",
+        fixes[0]
+    );
+    // A goal-loop turn: no card even when due.
+    let before = r.fake.lock().sent.len();
+    let mut j = job(bot::goal::GOAL_LOOP_PROMPT, Some(901));
+    j.kind = bot::dispatch::TurnKind::GoalLoop;
+    r.jobs.start(j, 0);
+    settle(&r.jobs).await;
+    let sent = r.fake.lock().sent.clone();
+    assert!(
+        sent[before..].iter().all(|(_, m)| button_ids(m).is_empty()
+            || !button_ids(m).contains(&bot::memory_tool::REVIEW_MARKER_ID.to_owned())),
+        "{sent:?}"
+    );
+}
+
+#[tokio::test]
+async fn memory_hooks_apply_the_reply_markers() {
     let r = rig(&[&format!(
         "noted
 {MARKER} {{\"target\": \"user\", \"action\": \"add\", \"content\": \"prefers Thai\"}}"
@@ -2297,8 +2383,9 @@ async fn memory_hooks_nudge_the_prompt_and_apply_the_reply_markers() {
     r.jobs.start(job("hi", Some(900)), 0);
     settle(&r.jobs).await;
     let ran = r.raw_prompts()[0].clone();
-    // The memory nudge sits after the send_file line (fixed section order).
-    assert_eq!(ran, rendered("hi", &[], &[MEMORY_NUDGE]));
+    // Design prompt-injections step 3 (B): the nudge is a button, never prompt text.
+    assert_eq!(ran, rendered("hi", &[], &[]));
+    assert!(!ran.contains(MEMORY_NUDGE));
     let answer = r.answer();
     let answer = answer.expect("answer sent");
     assert!(!answer.contains(MARKER), "{answer}");
@@ -4315,14 +4402,14 @@ async fn an_output_schema_rides_the_prompt_and_a_valid_line_stores_last_output_a
     assert!(description.contains("📤 1 keys"), "{description}");
     let answer = r.answer().expect("answer sent");
     assert!(!answer.contains(bot::output_schema::MARKER), "{answer}");
+    assert!(
+        fix_prompts(&r).is_empty(),
+        "a valid line leaves no feedback: {:?}",
+        r.sent()
+    );
     r.jobs.start(job("two", Some(901)), 0);
     settle(&r.jobs).await;
     let prompts = r.prompts();
-    assert!(
-        !prompts[1].contains(bot::marker_feedback::HEADER),
-        "a valid line leaves no feedback: {}",
-        prompts[1]
-    );
     assert!(
         prompts[1].contains("[Structured output"),
         "the block rides every turn while the schema is set: {}",
@@ -4344,17 +4431,17 @@ async fn a_missing_or_wrong_typed_output_line_is_fed_back_on_the_next_turn() {
     }
     assert!(std::fs::read(bot::output_schema::last_output_path(&dir)).is_err());
     let prompts = r.prompts();
-    let second = &prompts[1];
     assert!(
-        context_part(second).contains(bot::marker_feedback::HEADER),
-        "{second}"
+        prompts
+            .iter()
+            .all(|p| !p.contains(bot::marker_feedback::HEADER)),
+        "{prompts:?}"
     );
+    let fixes = fix_prompts(&r);
+    let second = &fixes[0];
+    assert!(second.starts_with(bot::marker_feedback::HEADER), "{second}");
     assert!(second.contains("- got: no marker at all"), "{second}");
-    let third = &prompts[2];
-    assert!(
-        context_part(third).contains(bot::marker_feedback::HEADER),
-        "{third}"
-    );
+    let third = &fixes[1];
     assert!(
         third.contains("- got: SAENGHARNESS_OUTPUT {\"data\": {\"count\": \"three\"}}"),
         "{third}"
@@ -4368,7 +4455,7 @@ async fn a_missing_or_wrong_typed_output_line_is_fed_back_on_the_next_turn() {
         )),
         "{third}"
     );
-    assert_eq!(owner_part(third), "three");
+    assert_eq!(owner_part(&prompts[2]), "three");
     // A thread without a schema gets no feedback and no block.
     let r = rig(&["plain", "after"]);
     r.jobs.start(job("one", Some(900)), 0);
@@ -4377,8 +4464,7 @@ async fn a_missing_or_wrong_typed_output_line_is_fed_back_on_the_next_turn() {
     settle(&r.jobs).await;
     let prompts = r.prompts();
     assert!(
-        !prompts[1].contains(bot::marker_feedback::HEADER)
-            && !prompts[1].contains("[Structured output"),
+        fix_prompts(&r).is_empty() && !prompts[1].contains("[Structured output"),
         "{}",
         prompts[1]
     );
@@ -4442,12 +4528,8 @@ async fn a_bad_gate_and_a_bad_output_line_in_one_turn_are_both_fed_back() {
         r.jobs.start(job(prompt, Some(900)), 0);
         settle(&r.jobs).await;
     }
-    let prompts = r.prompts();
-    let second = &prompts[1];
-    assert!(
-        context_part(second).contains(bot::marker_feedback::HEADER),
-        "{second}"
-    );
+    let fixes = fix_prompts(&r);
+    let second = &fixes[0];
     assert!(second.contains(&bad_gate), "gate feedback kept: {second}");
     assert!(
         second.contains("- got: SAENGHARNESS_OUTPUT {\"data\": {\"count\": \"x\"}}"),
@@ -4486,12 +4568,8 @@ async fn an_empty_reply_feeds_back_an_empty_got_line() {
         r.jobs.start(job(prompt, Some(900)), 0);
         settle(&r.jobs).await;
     }
-    let prompts = r.prompts();
-    let second = &prompts[1];
-    assert!(
-        context_part(second).contains(bot::marker_feedback::HEADER),
-        "{second}"
-    );
+    let fixes = fix_prompts(&r);
+    let second = &fixes[0];
     assert!(second.contains("- got: \n"), "empty got: {second}");
     assert!(
         second.contains(&format!(
@@ -4532,13 +4610,10 @@ async fn a_last_output_write_failure_keeps_the_marker_line_in_the_answer() {
     );
     let prompts = r.prompts();
     assert!(prompts.len() == 1, "one turn so far: {prompts:?}");
-    r.jobs.start(job("two", Some(901)), 0);
-    settle(&r.jobs).await;
-    let prompts = r.prompts();
     assert!(
-        prompts.len() == 2 && !prompts[1].contains(bot::marker_feedback::HEADER),
+        fix_prompts(&r).is_empty(),
         "a write failure is not a marker rejection: {:?}",
-        prompts.last()
+        r.sent()
     );
 }
 

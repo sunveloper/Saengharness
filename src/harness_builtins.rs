@@ -8,12 +8,14 @@ pub fn install() {
     harness::tools::set_host_tools(Box::new(host_tools));
 }
 
-/// Set by [`prompt_hook`] when this turn carries the review nudge: the `memory` tool then
-/// stages a replace/remove (TS `createMemoryTurn(nudge !== null)`). One process = one turn.
+/// Set by [`prompt_hook`] on a pressed review turn: the `memory` tool then stages a
+/// replace/remove (TS `createMemoryTurn(nudge !== null)`). One process = one turn.
 static REVIEW_TURN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The curated memory review nudge (TS `reviewNudge`): every `SAENGHARNESS_MEMORY_NUDGE_INTERVAL`-th
-/// owner turn since the last `memory` call or nudge gets the review block appended.
+/// The curated memory review turn (design prompt-injections step 3 B, 2026-12-07): the nudge is
+/// an owner-pressed "review memory" button now, never appended by count. On the turn that
+/// button started (its prompt holds `NUDGE_TAG`) the hook appends only the delete rule
+/// (`NUDGE_GATE`) and marks the turn a review turn; any other turn gets nothing.
 pub fn prompt_hook() -> harness::run::PromptHook {
     Box::new(|prompt, history, tools| {
         let block =
@@ -946,15 +948,20 @@ mod tests {
     }
 
     #[test]
-    fn prompt_hook_appends_the_review_block() {
+    fn prompt_hook_appends_the_gate_only_on_a_pressed_review_turn() {
         let _serial = serial();
         let _env = TurnEnv::set(&[
             (bot::memory_tool::NUDGE_INTERVAL_ENV, "1"),
             ("SAENGHARNESS_MEMORY_USER_ENABLED", "1"),
         ]);
         let hook = prompt_hook();
-        let block = hook("hello", &[], &["memory".to_string()]).expect("nudge due");
-        assert!(block.starts_with(bot::memory_tool::NUDGE_TAG), "{block}");
+        let tools = ["memory".to_string()];
+        assert!(
+            hook("hello", &[], &tools).is_none(),
+            "no tag: nothing appended"
+        );
+        let block = hook(bot::memory_tool::NUDGE_BODY, &[], &tools).expect("pressed review");
+        assert_eq!(block, bot::memory_tool::NUDGE_GATE.trim_start());
     }
 
     /// The bot's `!tool` table and env name match what the harness reads (no shared crate).

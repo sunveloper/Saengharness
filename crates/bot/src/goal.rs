@@ -1558,27 +1558,45 @@ impl Goals {
     /// The goal block, the siblings' blocks, then the goal contract and the siblings' contracts,
     /// joined by blank lines; `""` without a repo. Rebuilt from the store on every call.
     pub fn inject_blocks(&self, repo_key: Option<&str>, siblings: &[Sibling<'_>]) -> String {
+        let (state, contracts) = self.inject_parts(repo_key, siblings);
+        [state, contracts]
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    /// [`Goals::inject_blocks`] as `(state, contracts)`: the per-turn goal / sibling blocks and
+    /// the static marker contracts, each joined by blank lines. The contracts are the joined
+    /// block's suffix, so a backend can stub them alone (design prompt-injections step 2).
+    pub fn inject_parts(
+        &self,
+        repo_key: Option<&str>,
+        siblings: &[Sibling<'_>],
+    ) -> (String, String) {
         let Some(repo_key) = repo_key.filter(|k| !k.is_empty()) else {
-            return String::new();
+            return (String::new(), String::new());
         };
         let mut parts: Vec<&str> = Vec::new();
         let goal = self.get(repo_key);
         let block = goal.as_ref().and_then(goal_block);
         parts.extend(block.as_deref());
         parts.extend(siblings.iter().filter_map(|s| s.block.as_deref()));
+        parts.retain(|p| !p.is_empty());
+        let mut contracts: Vec<&str> = Vec::new();
         // Without an open goal there is nothing to mark, so no contract; a proposal gets the
         // draft contract, a confirmed goal the ticks-only one.
         if block.is_some() {
             let proposed = goal.is_some_and(|g| g.status == Status::Proposed);
-            parts.push(if proposed {
+            contracts.push(if proposed {
                 GOAL_DRAFT_CONTRACT
             } else {
                 GOAL_CONTRACT
             });
         }
-        parts.extend(siblings.iter().map(|s| s.contract));
-        parts.retain(|p| !p.is_empty());
-        parts.join("\n\n")
+        contracts.extend(siblings.iter().map(|s| s.contract));
+        contracts.retain(|p| !p.is_empty());
+        (parts.join("\n\n"), contracts.join("\n\n"))
     }
 
     /// The turn's inject block for `repo_key` in `channel`: [`Goals::inject_blocks`] with the
@@ -1592,6 +1610,23 @@ impl Goals {
         gates: Option<&crate::gate::GateStore>,
         prefs: Option<&crate::preference::Preferences>,
     ) -> String {
+        let (state, contracts) = self.turn_parts(repo_key, channel, gates, prefs);
+        [state, contracts]
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    /// [`Goals::turn_blocks`] as `(state, contracts)` ([`Goals::inject_parts`]); the backends
+    /// stub only the contracts on a resumed session (`claude::run::dedupe_inject`).
+    pub fn turn_parts(
+        &self,
+        repo_key: Option<&str>,
+        channel: u64,
+        gates: Option<&crate::gate::GateStore>,
+        prefs: Option<&crate::preference::Preferences>,
+    ) -> (String, String) {
         let mut siblings = Vec::new();
         if let (Some(store), Some(key)) = (gates, repo_key) {
             siblings.push(Sibling {
@@ -1605,7 +1640,7 @@ impl Goals {
                 contract: crate::preference::PREF_CONTRACT,
             });
         }
-        self.inject_blocks(repo_key, &siblings)
+        self.inject_parts(repo_key, &siblings)
     }
 
     /// `prompt` + [`Goals::inject_blocks`]; no repo, no injection.

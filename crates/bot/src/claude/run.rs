@@ -47,9 +47,22 @@ pub fn rollover_notice_push() -> &'static str {
         en: "🔄 Push done — handed over with the {summary} and opened a new session"
     )
 }
-/// Replaces the inject block on a `--resume` turn when it is byte-identical to the one the
-/// session last received in full (hash in `claude_rollover.json`).
-pub const INJECT_UNCHANGED_STUB: &str = "[Repo goal, owner gates, preferences and the marker contracts: unchanged since an earlier turn of this session — still in force.]";
+/// Replaces the marker-contracts block (`goal_contracts`) on a resumed turn when it is
+/// byte-identical to the one the session last received in full (hashes in the rollover state).
+pub const INJECT_UNCHANGED_STUB: &str = "[Goal, gate and preference marker contracts: unchanged since an earlier turn of this session — still in force.]";
+
+/// The one-line stand-in for static block `name` (design prompt-injections step 2): names the
+/// block, so the model knows its rule still holds.
+pub fn inject_stub(name: &str) -> String {
+    let label = match name {
+        "goal_contracts" => return INJECT_UNCHANGED_STUB.to_owned(),
+        "owner_emails" => "Owner-email line",
+        "keeper" => "Keeper hint",
+        "send_file" => "<send_file> hint",
+        other => other,
+    };
+    format!("[{label}: unchanged since an earlier turn of this session — still in force.]")
+}
 /// Joins a context block to the prompt.
 pub const SEPARATOR: &str = "\n\n---\n\n";
 
@@ -83,29 +96,50 @@ fn lift_gate_answer(prompt: &str) -> Option<(&str, String)> {
     Some((&prompt[start..end], rest))
 }
 
-/// Per-turn inject dedupe (claude and Anvil): `(prompt to send, hash to record)`. The hash
-/// (sha256 hex of `block`) is `Some` when `prompt` carries `block`; a `resumed` session whose
-/// recorded hash `last` equals it gets the block replaced once by [`INJECT_UNCHANGED_STUB`].
-/// The caller records the hash only when no compaction could have summarised the block away.
+/// Per-turn static-block dedupe (claude and Anvil, design prompt-injections step 2):
+/// `(prompt to send, hashes to record)`. `blocks` are `(name, text)`; each one `prompt` carries
+/// gets its sha256 hex recorded as `name=hash`, `;`-joined (`None` = no block present). On a
+/// `resumed` session a block whose hash equals its entry in `last` is replaced by
+/// [`inject_stub`]; the last occurrence is replaced, since the blocks sit after the owner's
+/// text. An old single-hash `last` (no `=`) matches nothing: everything is sent whole once.
+/// The caller records the hashes only when no compaction could have summarised a block away.
 pub fn dedupe_inject(
-    prompt: String,
-    block: &str,
+    mut prompt: String,
+    blocks: &[(&str, String)],
     resumed: bool,
     last: Option<&str>,
+    backend: &str,
 ) -> (String, Option<String>) {
-    if block.is_empty() || !prompt.contains(block) {
-        return (prompt, None);
+    let recorded: std::collections::HashMap<&str, &str> = last
+        .unwrap_or_default() // silent-ok: no recorded hashes = nothing to stub
+        .split(';')
+        .filter_map(|pair| pair.split_once('='))
+        .collect();
+    let (mut hashes, mut stubbed) = (Vec::new(), Vec::new());
+    for (name, block) in blocks {
+        let Some(at) = (!block.is_empty())
+            .then(|| prompt.rfind(block.as_str()))
+            .flatten()
+        else {
+            continue;
+        };
+        let hash = format!("{:x}", Sha256::digest(block.as_bytes()));
+        if resumed && recorded.get(name) == Some(&hash.as_str()) {
+            prompt.replace_range(at..at + block.len(), &inject_stub(name));
+            stubbed.push(*name);
+        }
+        hashes.push(format!("{name}={hash}"));
     }
-    let hash = format!("{:x}", Sha256::digest(block.as_bytes()));
-    if resumed && last == Some(hash.as_str()) {
+    if !stubbed.is_empty() {
         tracing::info!(
-            len = block.chars().count(),
-            reason = "inject block unchanged since the session last got it",
-            "inject: block stubbed"
+            op = "turn.inject.stubbed",
+            backend,
+            blocks = %stubbed.join(","),
+            reason = "unchanged since the resumed session last got them",
+            "inject: blocks stubbed"
         );
-        return (prompt.replacen(block, INJECT_UNCHANGED_STUB, 1), Some(hash));
     }
-    (prompt, Some(hash))
+    (prompt, (!hashes.is_empty()).then(|| hashes.join(";")))
 }
 
 /// `CLAUDE_SESSION_ID_RE` default; a stored id that fails it is never resumed.
@@ -235,8 +269,8 @@ pub trait TurnEnv {
     fn with_session_memory(&mut self, prompt: &str) -> String;
     /// Close the thread's memory session (a rollover seed starts a new one).
     fn end_memory_session(&mut self);
-    /// The per-turn injected goal / gates / contracts block; "" = none.
-    fn inject_block(&self, repo: Option<&Path>) -> String;
+    /// The turn's static injected blocks `(name, text)` ([`dedupe_inject`]); empty = none.
+    fn inject_blocks(&self, repo: Option<&Path>) -> Vec<(&'static str, String)>;
     /// `git diff HEAD --stat` in `repo`; "" on failure (production: [`git_diff_stat`]).
     fn git_diff_stat(&self, repo: &Path) -> String;
     /// `--mcp-config … --allowedTools …` for this session, or empty.
@@ -884,9 +918,9 @@ fn turn(
         prompt = env.with_session_memory(&prompt);
     }
     let full_prompt = prompt.clone();
-    let block = env.inject_block(repo.as_deref());
+    let blocks = env.inject_blocks(repo.as_deref());
     let last = load_state(&state_path).inject_hash;
-    let (prompt, inject_hash) = dedupe_inject(prompt, &block, resumed, last.as_deref());
+    let (prompt, inject_hash) = dedupe_inject(prompt, &blocks, resumed, last.as_deref(), CLAUDE);
 
     tracing::info!(argv = %argv_summary(&args), resumed, sdk = settings.sdk, len = prompt.chars().count(), "claude: argv");
     let mut out = match env.run(args.clone(), prompt, "") {

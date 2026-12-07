@@ -76,8 +76,9 @@ one reminder. Covers the store, markers, card and remind loop.
 - After a turn, before `SAENGHARNESS_MEMORY` (pipeline order), also on error results:
   `apply_markers` strips every `SAENGHARNESS_GATE {json}` line (`memory::curated::take_markers`,
   `MarkerAt::Anywhere`: a marker anywhere in a line, each occurrence one payload); first valid one opens the gate,
-  bad ones WARN `gate: marker ignored` and come back to the model at the top of the next prompt
-  ([marker feedback](harness.md#marker-feedback), owner 2026-11-13). Marker options: strings and
+  bad ones WARN `gate: marker ignored` and are named on the turn-end "fix markers" button, whose
+  turn quotes them to the model ([marker feedback](harness.md#marker-feedback), owner 2026-11-13;
+  [owner-pressed](prompt-injections.md#owner-pressed-never-automatic) since 2026-12-07). Marker options: strings and
   integers only.
 - Tag form (job 649cf379, deepseek 2026-10-31: `<SAENGHARNESS_GATE>{json}</SAENGHARNESS_GATE>`): the job
   pipeline runs `memory::curated::untag_markers` before every marker step (goal, gate, memory,

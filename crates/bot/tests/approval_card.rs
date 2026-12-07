@@ -397,6 +397,40 @@ async fn a_session_click_on_a_tool_key_is_kept_for_the_task_only() {
     assert!(approval_card::turn_grants(&rig.sessions, THREAD).is_empty());
 }
 
+/// Owner 2026-12-07: a session click on the push card holds for the whole thread (every later
+/// task) until `!clear` removes the session dir.
+#[tokio::test(start_paused = true)]
+async fn a_session_click_on_the_push_card_lasts_the_thread_until_clear() {
+    let rig = rig();
+    let session = rig.session();
+    set_task(&session, "abc123");
+    let req = request(&session, "shell:push_in_place");
+    rig.router.click(click(&req.id, "session", OWNER)).await;
+    let hashed = request(&session, "shell:deploy-0123456789ab");
+    rig.router.click(click(&hashed.id, "session", OWNER)).await;
+    assert_eq!(
+        approval_card::turn_grants(&rig.sessions, THREAD),
+        ["shell:push_in_place", "shell:deploy-0123456789ab"]
+    );
+    // A new task keeps the push grant and drops the hashed one.
+    set_task(&session, "def456");
+    assert_eq!(
+        approval_card::turn_grants(&rig.sessions, THREAD),
+        ["shell:push_in_place"]
+    );
+    // A second click in the new task adds no duplicate row.
+    let again = request(&session, "shell:push_in_place");
+    rig.router.click(click(&again.id, "session", OWNER)).await;
+    let grants: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(approval::dir(&session).join(approval_card::GRANTS_FILE)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(grants.as_array().unwrap().len(), 2, "{grants}");
+    // `!clear` removes the session dir, the grant with it.
+    assert!(bot::clear::remove_session_dir(&session));
+    assert!(approval_card::turn_grants(&rig.sessions, THREAD).is_empty());
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_late_session_click_keeps_the_grant_for_the_next_turn() {
     let rig = rig();

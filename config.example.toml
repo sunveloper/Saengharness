@@ -183,6 +183,8 @@ auto_chip_max_hours = 0
 auto_chip_max_turns = 0
 memory_char_limit = 2200
 memory_enabled = true
+# Every Nth owner message turn ends with a "review memory" button (design prompt-injections step 3,
+# 2026-12-07; no longer prompt text). 0 = off.
 memory_nudge_interval = 10
 memory_user_char_limit = 1375
 memory_user_enabled = true

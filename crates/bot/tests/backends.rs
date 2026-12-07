@@ -1573,8 +1573,9 @@ fn claude_old_thread_resumes_and_saves_the_new_id() {
     assert_eq!(fs::read_to_string(session_file(&r)).unwrap(), "cccc-dddd");
 }
 
-/// Feedback theme 8 (+L#54): the claude turn finds the goal / gates / preferences block `Jobs`
-/// appended (`Backends::turn_inject_block`) and stubs it on a resumed session that got it whole.
+/// Feedback theme 8 (+L#54), design prompt-injections step 2: the claude turn finds the static
+/// blocks `Jobs` appended (`Backends::turn_inject_blocks`) and stubs the unchanged ones on a
+/// resumed session; the goal state part is sent every turn.
 #[test]
 fn claude_resumed_turn_stubs_the_unchanged_goal_block() {
     use bot::claude::run::INJECT_UNCHANGED_STUB;
@@ -1602,8 +1603,10 @@ fn claude_resumed_turn_stubs_the_unchanged_goal_block() {
     let stdin = |i: usize| seen[i].stdin.clone().unwrap_or_default();
     assert!(stdin(0).contains(&block), "{}", stdin(0));
     assert!(
-        stdin(1).contains(INJECT_UNCHANGED_STUB) && !stdin(1).contains("Ship it"),
-        "{}",
+        stdin(1).contains(INJECT_UNCHANGED_STUB)
+            && stdin(1).contains("Ship it")
+            && !stdin(1).contains(bot::goal::GOAL_DRAFT_CONTRACT),
+        "goal state kept, contracts stubbed: {}",
         stdin(1)
     );
 }

@@ -2,8 +2,9 @@
 //!
 //! `!memory` lists both stores, resolves staged writes and flips the runtime write-approval
 //! switch; the pending card shows ✅/❌ per record (`saengharness:memory:{ok|no}:<id>`). The turn
-//! hooks wrap every backend run: failed marker writes come back once, every Nth owner turn gets
-//! the review nudge, and `SAENGHARNESS_MEMORY` lines are applied and stripped from the reply. All
+//! hooks wrap every backend run: failed marker writes go to the turn-end fix-markers card, every
+//! Nth owner turn offers the "review memory" button, and `SAENGHARNESS_MEMORY` lines are applied
+//! and stripped from the reply. All
 //! logic lives in `memory::curated`; this module only renders and wires it. Every method is
 //! blocking (SQLite): async callers go through `spawn_blocking`.
 
@@ -108,23 +109,69 @@ impl MemoryUi {
 
     // ── turn hooks ─────────────────────────────────────────────────────────
 
-    /// Before a run: the channel's failed marker writes (once), then the review nudge on every
-    /// `nudge_interval`-th owner message turn (`owner_turn` false = a card turn; harness
-    /// backends are skipped: the harness nudges itself via
-    /// `bot::memory_tool::review_nudge`, docs/harness.md#memory-tool). Returns `(prompt, review turn)`.
-    pub fn before_turn(
+    /// The channel's failed `SAENGHARNESS_MEMORY` writes as one note (header, one JSON line per
+    /// failure, the marker form), taken once; `None` = none waiting. Design prompt-injections
+    /// step 3 (B): no longer prepended to the next prompt; `Jobs` puts it in the turn-end
+    /// fix-markers card (`marker_feedback`).
+    pub fn take_failures(&self, channel: u64) -> Option<String> {
+        let note = self.turns.inject_feedback("", channel);
+        let note = note.trim();
+        (!note.is_empty()).then(|| note.to_owned())
+    }
+
+    /// A turn the owner's "review memory" button started (its text holds the review tag): a
+    /// replace/remove written in it is staged.
+    pub fn review_turn(prompt: &str) -> bool {
+        prompt.contains(crate::memory_tool::NUDGE_TAG)
+    }
+
+    /// At the start of an owner message turn (`owner_turn` false = a card turn: never due):
+    /// whether this turn's end card gets the "review memory" button (design prompt-injections
+    /// step 3 B; it replaced the nudge text, same count). Interval 0 = off. CLI backends count
+    /// with `MemoryTurns::review_nudge` (reset by a marker write, and when due). Harness backends
+    /// read the saved session in `session_dir`: `memory_tool::turns_since_memory` over its
+    /// history, reset by a `memory` call or a pressed review (its tag), so an unpressed button
+    /// comes back next turn; needs a store that is on.
+    pub fn review_due(
         &self,
-        prompt: &str,
         channel: u64,
         owner_turn: bool,
         backend: &str,
-    ) -> (String, bool) {
-        let prompt = self.turns.inject_feedback(prompt, channel);
-        if !owner_turn || crate::harness::backend_profile(backend).is_some() {
-            return (prompt, false);
+        session_dir: &Path,
+        project: Option<&str>,
+    ) -> bool {
+        let interval = self.settings.nudge_interval;
+        if !owner_turn || interval == 0 {
+            return false;
         }
-        self.turns
-            .review_nudge(&prompt, channel, self.settings.nudge_interval)
+        if crate::harness::backend_profile(backend).is_none() {
+            return self.turns.review_nudge("", channel, interval).1;
+        }
+        let store_on =
+            (project.is_some() && self.settings.memory_enabled) || self.settings.user_enabled;
+        if !store_on {
+            return false;
+        }
+        let file = session_dir.join(format!("{}.json", crate::harness::SESSION_ID));
+        let read = match std::fs::read_to_string(&file) {
+            // No session yet: no history, the count starts at this turn.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            read => read.map_err(|e| e.to_string()).and_then(|text| {
+                let v: serde_json::Value =
+                    serde_json::from_str(&text).map_err(|e| e.to_string())?;
+                serde_json::from_value::<Vec<common::llm::Message>>(v["messages"].clone())
+                    .map_err(|e| e.to_string())
+            }),
+        };
+        let history = match read {
+            Ok(history) => history,
+            Err(error) => {
+                tracing::warn!(op = "memory_nudge.button", channel, path = %file.display(), %error, next = "no review button this turn", "memory: session history unreadable");
+                return false;
+            }
+        };
+        // The count includes this turn, not yet in the history (the harness hook's own rule).
+        crate::memory_tool::turns_since_memory(&history) >= interval
     }
 
     /// After a run: applies and strips the `SAENGHARNESS_MEMORY` lines of a non-error reply and

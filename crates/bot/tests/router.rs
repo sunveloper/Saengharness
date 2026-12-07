@@ -857,6 +857,137 @@ async fn a_foreign_feedback_id_or_a_lost_dispatcher_starts_nothing() {
     );
 }
 
+/// The disabled flag of every button in the last edit, by custom id.
+fn pressed(rig: &Rig) -> Vec<(String, bool)> {
+    let state = rig.fake.lock();
+    let Some((_, edit)) = state.edits.last() else {
+        return Vec::new();
+    };
+    edit.components
+        .iter()
+        .flatten()
+        .filter_map(|c| match c {
+            Component::ActionRow(row) => Some(&row.components),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|c| match c {
+            Component::Button(b) => Some((b.custom_id.clone().unwrap_or_default(), b.disabled)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The turn-end card with both step-3 buttons (design prompt-injections step 3 B).
+fn turn_end_components() -> Vec<Component> {
+    vec![Component::ActionRow(
+        twilight_model::channel::message::component::ActionRow {
+            id: None,
+            components: vec![
+                bot::marker_feedback::button(),
+                bot::memory_tool::review_button(true),
+            ],
+        },
+    )]
+}
+
+/// Design prompt-injections step 3 (B): "fix markers" starts a Bot turn whose text is the
+/// marker-feedback block stored for the clicked notice, and marks only itself pressed; an
+/// expired notice starts nothing.
+#[tokio::test(start_paused = true)]
+async fn marker_feedback_fix_click_sends_the_stored_block_and_disables_itself() {
+    let mut rig = rig(Some(OWN), Some(OWNER));
+    let block = bot::marker_feedback::block(&[(
+        "SAENGHARNESS_GATE {bad".to_owned(),
+        "SAENGHARNESS_GATE {\"question\": \"q\"}".to_owned(),
+    )])
+    .unwrap();
+    bot::marker_feedback::store(&rig.cards, Id::new(OWN), Id::new(PLAIN), &block).unwrap();
+    let posted = Posted {
+        target: msg(PLAIN),
+        components: turn_end_components(),
+        v2: false,
+    };
+    rig.router
+        .click(posted.click(bot::marker_feedback::CUSTOM_ID))
+        .await;
+    assert_eq!(
+        rig.turns.try_recv().ok(),
+        Some(Turn {
+            channel: Id::new(OWN),
+            text: block,
+            kind: bot::dispatch::TurnKind::Bot,
+        })
+    );
+    assert_eq!(
+        pressed(&rig),
+        [
+            (bot::marker_feedback::CUSTOM_ID.to_owned(), true),
+            (bot::memory_tool::REVIEW_TOOL_ID.to_owned(), false)
+        ]
+    );
+    // No stored note for this message: acked, nothing started.
+    let other = Posted {
+        target: msg(PLAIN + 1),
+        components: turn_end_components(),
+        v2: false,
+    };
+    rig.router
+        .click(other.click(bot::marker_feedback::CUSTOM_ID))
+        .await;
+    assert!(rig.turns.try_recv().is_err());
+}
+
+/// Design prompt-injections step 3 (B): "review memory" starts a Bot turn with the review
+/// text (`NUDGE_BODY` on a harness thread, the marker nudge on a CLI thread); a lost dispatcher
+/// leaves the button pressable.
+#[tokio::test(start_paused = true)]
+async fn memory_review_click_sends_the_nudge_body_and_disables_itself() {
+    let mut rig = rig(Some(OWN), Some(OWNER));
+    let posted = Posted {
+        target: msg(PLAIN),
+        components: turn_end_components(),
+        v2: false,
+    };
+    rig.router
+        .click(posted.click(bot::memory_tool::REVIEW_TOOL_ID))
+        .await;
+    assert_eq!(
+        rig.turns.try_recv().ok(),
+        Some(Turn {
+            channel: Id::new(OWN),
+            text: bot::memory_tool::NUDGE_BODY.to_owned(),
+            kind: bot::dispatch::TurnKind::Bot,
+        })
+    );
+    assert_eq!(
+        pressed(&rig),
+        [
+            (bot::marker_feedback::CUSTOM_ID.to_owned(), false),
+            (bot::memory_tool::REVIEW_TOOL_ID.to_owned(), true)
+        ]
+    );
+    rig.router
+        .click(posted.click(bot::memory_tool::REVIEW_MARKER_ID))
+        .await;
+    assert_eq!(
+        rig.turns.try_recv().ok().map(|t| t.text),
+        Some(memory::curated::NUDGE.to_owned())
+    );
+    let edits = rig.fake.lock().edits.len();
+    let Rig {
+        router,
+        turns,
+        fake,
+        ..
+    } = rig;
+    drop(turns);
+    router
+        .click(posted.click(bot::memory_tool::REVIEW_TOOL_ID))
+        .await;
+    assert_eq!(fake.lock().edits.len(), edits, "not disabled when dropped");
+}
+
 /// Owner 2026-11-01: the ask_user card marks like the follow-up card: ✅ on the answer, ❌ on
 /// the other options, the answer goes out as the turn.
 #[tokio::test(start_paused = true)]

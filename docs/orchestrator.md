@@ -1161,6 +1161,14 @@ Phase 2 of [thread-settings](designs/thread-settings.md) (P0-P10, built 2026-12-
   `op=rule_hook.push_in_place decision=card`), in `common::approval::ALWAYS_CARD_KINDS`: never
   auto-run by `full_shell` (`shell_guard::auto_run`), always the owner's card even unattended
   (`harness::approval`). Children keep `shell:child_push`.
+- Push card key and grant lifetime (owner 2026-12-07): `shell_guard::owner_card` returns the kind
+  alone, `shell:push_in_place`, no command hash (every push text differs). An owner "approve for
+  session" click persists it in `<session>/approvals/grants.json`; `approval_card::turn_grants`
+  keeps it across tasks (`common::approval::thread_wide`, not filtered by `base_sha`) for the
+  whole thread until `!clear` removes the session dir. Header scope `this thread until !clear`;
+  INFO `op=approval.grant scope=thread key=shell:push_in_place` when used. Only an owner click
+  writes the grant; an unattended turn still cards. Every other key keeps its
+  `shell_guard::approval_key` hash and per-task lifetime.
 - Guard: `common::policy::GUARD_WORKSPACE` = `workspace`; routes in `guidebook::GUARD_ROUTES`
   (`workspace:editor_busy|child_cwd|child_commit|no_merge`, actor orchestrator). Rule text:
   `assets/roles/{coder,writer}.md` (`[guard: worktree] [guard: workspace]`),

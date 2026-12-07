@@ -59,19 +59,24 @@ M3.9; MCP config + hooks M3.8; spawn = [runner](runner.md). Settings: [config](c
      (`TurnEnv::owner_killed("handoff")`) = return `OWNER_KILLED_RESULT` at once: no seed, id and
      state kept, the next turn retries the rollover.
    - cold: compacted transcript + reread prefix, drop id, reset state.
-6. Not resumed: `with_session_memory`. Inject block = `TurnEnv::inject_block` (production:
-   `Backends::turn_inject_block` = `Goals::turn_blocks`, the goal / gates / preferences block
-   `Jobs` appended; `""` for a ping, no goal store or no repo); `dedupe_inject` hashes it (sha256,
-   only when the prompt carries it); resumed turn whose block hash equals the state's = block
-   replaced once with `INJECT_UNCHANGED_STUB` (INFO `inject: block stubbed`). The same helper
-   serves the Anvil turn ([runner](runner.md)). Before 2026-11-24 the production block was
-   always `""`, so nothing was ever stubbed. Test
-   `backends::claude_resumed_turn_stubs_the_unchanged_goal_block`.
+6. Not resumed: `with_session_memory`. Static blocks = `TurnEnv::inject_blocks` (production:
+   `Backends::turn_inject_blocks(backend, cid)`: `goal_contracts` = the contracts part of
+   `Goals::turn_parts` (never the goal / gates / prefs state), `owner_emails`, `keeper`,
+   `send_file` off Anvil; empty for a ping). `dedupe_inject(prompt, blocks, resumed, last,
+   backend)` hashes each block the prompt carries (sha256, last occurrence); on a resumed turn a
+   block whose hash equals its entry in the state is replaced by `inject_stub(name)`
+   (`goal_contracts` = `INJECT_UNCHANGED_STUB`; INFO `op=turn.inject.stubbed backend=claude
+   blocks=..`). The same helper serves the Anvil turn (`backend=anvil`, [runner](runner.md)).
+   Design [prompt-injections](designs/prompt-injections.md) step 2. Tests
+   `backends::claude_resumed_turn_stubs_the_unchanged_goal_block`,
+   `claude_run::dedupe_inject_stubs_each_unchanged_static_block_and_sends_a_changed_one`,
+   `claude_run::inject_static_blocks_stubbed_on_resume_and_whole_after_compaction`.
 7. Main run. Resumed, result id != resume id, `claude_resume_rejected`, not owner-killed
    (`owner_killed("main")`): seed "resume failed",
    drop id, reset state, retry fresh (tag `.retry`, no `--resume`, reread + seed + memory).
-8. Save result id; state: prefix tokens, `inject_hash` (the block's hash whenever the prompt
-   carried it, whole or stubbed, and no compaction), `pushed`. Notices (resume / size / push, compaction) before the reply, after it
+8. Save result id; state: prefix tokens, `inject_hash` (`name=sha256;name=sha256...` of every
+   static block the prompt carried, whole or stubbed; none after a compaction; an old bare hash
+   matches no block, so that turn sends all whole), `pushed`. Notices (resume / size / push, compaction) before the reply, after it
    on an error reply. `with_plan_hint` adds one 🔒 line on an error the account plan explains.
 
 ## Transport

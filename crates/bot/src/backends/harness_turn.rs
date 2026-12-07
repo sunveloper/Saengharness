@@ -877,16 +877,17 @@ impl Backends {
                 force_new = true;
             }
         }
-        // Feedback theme 8 (+L#54): a resumed session that got this exact goal / gates /
-        // preferences block in full gets a one-line stub instead (`dedupe_inject`); not after a
-        // cache-expiry gap, when the harness may compact the earlier full copy away first.
+        // Feedback theme 8 (+L#54), design prompt-injections step 2: a resumed session that got a
+        // static block (marker contracts, owner emails, keeper) in full gets a one-line stub
+        // instead (`dedupe_inject`); not after a cache-expiry gap, when the harness may compact
+        // the earlier full copy away first.
         let (prompt, inject_hash) = if ping {
             (prompt, None)
         } else {
             let resumed = !(force_new || fresh) && session_warm(&dir);
             let last = load_state(&state_path).inject_hash;
-            let block = self.turn_inject_block(channel_id);
-            dedupe_inject(prompt, &block, resumed, last.as_deref())
+            let blocks = self.turn_inject_blocks(backend, channel_id);
+            dedupe_inject(prompt, &blocks, resumed, last.as_deref(), "anvil")
         };
         let stdin = if (force_new || fresh) && !ping {
             self.session_prefix(&prompt, channel_id)
