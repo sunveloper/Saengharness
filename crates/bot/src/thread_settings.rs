@@ -1,10 +1,11 @@
-//! Per-thread settings card, phase 1 (design `docs/designs/thread-settings.md` D1-D5, D9): a new
-//! Anvil thread bound to a repo posts a card with the Mode select (Orchestrator | Direct) and a
-//! Start button; its first owner turn waits for Start (`Jobs::settings_hold`). The stored mode
-//! feeds the ONE mode resolver [`resolve`] (`Backends::agent_mode`), so `harness::argv --agent`,
-//! the job card and the multi-item block follow it. No Workspace select (phase 2).
-//! Store: table `thread_settings`, a step of [`crate::MIGRATIONS`]; the parked first turn is a
-//! JSON [`Parked`] in its `prompt` column, so a restart keeps it (gap G-P1).
+//! Per-thread settings card (design `docs/designs/thread-settings.md` D1-D5, D9, phase 2 P0-P10):
+//! a new Anvil thread bound to a repo posts a card with the Mode select (Orchestrator | Direct),
+//! the Workspace select (In-place | Worktree) and a Start button; its first owner turn waits for
+//! Start (`Jobs::settings_hold`). The stored mode feeds the ONE mode resolver [`resolve`]
+//! (`Backends::agent_mode`); the stored workspace feeds the ONE workspace resolver [`workspace`]
+//! (harness env `SAENGHARNESS_WORKSPACE`, the per-turn prompt line, the multi-item block, the
+//! card). Store: table `thread_settings`, a step of [`crate::MIGRATIONS`]; the parked first turn
+//! is a JSON [`Parked`] in its `prompt` column, so a restart keeps it (gap G-P1).
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -19,7 +20,7 @@ use crate::orchestrator::Mode;
 use crate::out::{DeleteButton, Message, MessageRef};
 use crate::t;
 
-/// The custom id kind: `saengharness:tset:<mode|start>:<channel>`.
+/// The custom id kind: `saengharness:tset:<mode|workspace|start|confirm>:<channel>`.
 pub const KIND: &str = "tset";
 const BLURPLE: u32 = 0x5865F2;
 const GREEN: u32 = 0x2ECC71;
@@ -33,6 +34,189 @@ pub const SCHEMA: &str = "CREATE TABLE thread_settings (
     prompt TEXT,
     updated_at REAL
 );";
+
+/// Phase 2 (P10): the workspace and the confirmed collision choice. Phase-1 rows read `worktree`
+/// (their behaviour does not change); a row the bot creates names its workspace itself.
+pub const WORKSPACE_SCHEMA: &str =
+    "ALTER TABLE thread_settings ADD COLUMN workspace TEXT NOT NULL DEFAULT 'in_place';
+ALTER TABLE thread_settings ADD COLUMN collisions_ok INTEGER NOT NULL DEFAULT 0;
+UPDATE thread_settings SET workspace = 'worktree';";
+
+/// Where a thread's code changes land.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Workspace {
+    /// The checked-out branch of the repo itself, no worktree (P0-P9).
+    InPlace,
+    /// Today's flow: an integration worktree per task, a worktree per coder. A thread with no row
+    /// reads it, so older threads keep their behaviour.
+    #[default]
+    Worktree,
+}
+
+impl Workspace {
+    /// Stored text, select value and env value (`SAENGHARNESS_WORKSPACE`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::InPlace => "in_place",
+            Self::Worktree => "worktree",
+        }
+    }
+
+    /// Exact text only; anything else is `None`.
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::InPlace, Self::Worktree]
+            .into_iter()
+            .find(|w| w.as_str() == text)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::InPlace => "In-place",
+            Self::Worktree => "Worktree",
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::InPlace => t!(
+                th: "แก้บน branch ที่ checkout อยู่โดยตรง ไม่สร้าง worktree",
+                en: "Edits the checked-out branch directly, no worktree"
+            ),
+            Self::Worktree => t!(
+                th: "งานละ worktree และ branch ของตัวเอง",
+                en: "Each task in its own worktree and branch"
+            ),
+        }
+    }
+}
+
+/// `[thread_settings] workspace`: the default a new thread gets when no earlier thread of its repo
+/// exists (P8). A bad value warns once and reads `in_place`.
+pub fn config_workspace(settings: &common::config::Settings) -> Workspace {
+    let raw = settings.str(common::config::keys::THREAD_SETTINGS_WORKSPACE);
+    Workspace::parse(raw.trim()).unwrap_or_else(|| {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| {
+            tracing::warn!(
+                op = "thread_settings.config",
+                key = "thread_settings.workspace",
+                value = %raw,
+                used = "in_place",
+                "config: bad value, default used"
+            )
+        });
+        Workspace::InPlace
+    })
+}
+
+/// The other threads Discord lists under this thread's parent that are bound to the same
+/// canonical repo path (P8), with their resolved workspace.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Earlier {
+    pub threads: Vec<(u64, Workspace)>,
+    /// The Discord listing failed: treated as none, the card says the check failed.
+    pub failed: bool,
+}
+
+impl Earlier {
+    /// The threads among them that work in place.
+    pub fn in_place(&self) -> Vec<u64> {
+        self.threads
+            .iter()
+            .filter(|(_, w)| *w == Workspace::InPlace)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+}
+
+/// P8: a new thread's workspace: `worktree` when an earlier thread of the repo exists, else the
+/// config default (a failed listing counts as none).
+pub fn default_workspace(config: Workspace, earlier: &Earlier) -> Workspace {
+    if earlier.threads.is_empty() {
+        config
+    } else {
+        Workspace::Worktree
+    }
+}
+
+/// P8 through P11: the threads `thread_presence::listed` returns under `channel`'s parent (active
+/// and archived), other than `channel`, whose bound repo (`pending_repo.txt`) is the same
+/// canonical path as `channel`'s. Discord is the only source of existence: a thread missing from
+/// the listing never counts, whatever the DB holds; a listed thread with no repo row never
+/// counts. A failed parent lookup or listing = WARN `outcome=listing_failed`, `failed = true`.
+pub async fn earlier(
+    out: &crate::out::Out,
+    sessions: &crate::session::SessionStore,
+    channel: u64,
+) -> Earlier {
+    let Some(repo) = sessions.load_pending_repo(channel) else {
+        return Earlier::default();
+    };
+    let Some(ch) = Id::<ChannelMarker>::new_checked(channel) else {
+        return Earlier::default();
+    };
+    let listed = match out.thread_parent(ch).await {
+        Ok(Some(parent)) => crate::thread_presence::listed(out, parent)
+            .await
+            .map(|threads| threads.into_iter().map(|t| t.id.get()).collect::<Vec<_>>()),
+        Ok(None) => Ok(Vec::new()),
+        Err(error) => Err(error),
+    };
+    let ids = match listed {
+        Ok(ids) => ids,
+        Err(error) => {
+            tracing::warn!(op = "thread_settings.earlier", channel, repo = %repo, outcome = "listing_failed", %error, next = "treated as none; default in_place, card notes it", "thread settings: earlier threads not checked");
+            return Earlier {
+                threads: Vec::new(),
+                failed: true,
+            };
+        }
+    };
+    let key = common::repo_identity::path_key(&repo);
+    let threads: Vec<(u64, Workspace)> = ids
+        .into_iter()
+        .filter(|id| *id != channel)
+        .filter(|id| {
+            sessions
+                .load_pending_repo(*id)
+                .is_some_and(|r| common::repo_identity::path_key(&r) == key)
+        })
+        .map(|id| (id, sessions.with_db(|c| workspace(c, id))))
+        .collect();
+    tracing::info!(op = "thread_settings.earlier", channel, repo = %repo, threads = ?threads.iter().map(|(id, _)| *id).collect::<Vec<_>>(), in_place = ?threads.iter().filter(|(_, w)| *w == Workspace::InPlace).map(|(id, _)| *id).collect::<Vec<_>>(), "thread settings: earlier threads of the repo");
+    Earlier {
+        threads,
+        failed: false,
+    }
+}
+
+/// P5: the per-turn line of an in-place thread (English: a prompt to the backend); `None` in a
+/// worktree thread. `branch` = the checked-out branch, `shared` = other in-place threads of the
+/// repo.
+pub fn prompt_line(workspace: Workspace, branch: Option<&str>, shared: &[u64]) -> Option<String> {
+    if workspace != Workspace::InPlace {
+        return None;
+    }
+    let on = match branch {
+        Some(b) => format!("on branch {b}"),
+        None => "on the checked-out branch".to_owned(),
+    };
+    let mut line = format!(
+        "{PROMPT_HEADER} in-place {on}. One editing sub-agent at a time, no cwd, no worktree, no merge_branch/merge_main."
+    );
+    if !shared.is_empty() {
+        let ids: Vec<String> = shared.iter().map(u64::to_string).collect();
+        line.push_str(&format!(
+            " Shared with thread(s) {}. Other threads may edit this checkout: run git status before editing, never revert or commit changes you did not make, stage only your own paths.",
+            ids.join(", ")
+        ));
+    }
+    line.push(']');
+    Some(line)
+}
+
+/// The per-turn workspace line's header; `session::transcript::INJECTED_BLOCK_HEADERS` strips it.
+pub const PROMPT_HEADER: &str = "[Workspace:";
 
 /// The stored Mode pick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,27 +373,38 @@ pub struct Stored {
     pub mode: Option<Choice>,
     pub started: bool,
     pub parked: Option<Parked>,
+    /// Unknown stored text reads `worktree` (WARN).
+    pub workspace: Workspace,
+    /// The owner confirmed in-place beside another in-place thread of the repo (P8).
+    pub collisions_ok: bool,
 }
 
 /// A card control press the router hands the job side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Press {
     Pick(Choice),
+    Workspace(Workspace),
     Start,
+    /// "Allow code collisions and start": in-place stored with `collisions_ok`, then Start.
+    Confirm,
 }
 
 /// Which control a custom id names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
     Mode,
+    Workspace,
     Start,
+    Confirm,
 }
 
-/// `saengharness:tset:<mode|start>:<channel>`.
+/// `saengharness:tset:<mode|workspace|start|confirm>:<channel>`.
 pub fn custom_id(control: Control, channel: u64) -> String {
     let action = match control {
         Control::Mode => "mode",
+        Control::Workspace => "workspace",
         Control::Start => "start",
+        Control::Confirm => "confirm",
     };
     format!("{PREFIX}{KIND}:{action}:{channel}")
 }
@@ -220,7 +415,9 @@ pub fn parse(custom_id: &str) -> Option<(Control, u64)> {
     let (action, channel) = rest.strip_prefix(':')?.split_once(':')?;
     let control = match action {
         "mode" => Control::Mode,
+        "workspace" => Control::Workspace,
         "start" => Control::Start,
+        "confirm" => Control::Confirm,
         _ => return None,
     };
     match channel.parse::<u64>() {
@@ -234,6 +431,8 @@ pub fn parse(custom_id: &str) -> Option<(Control, u64)> {
 pub enum Note {
     NotSaved,
     Dropped,
+    /// P10/D5: a workspace switch while the task phase is not idle.
+    Busy,
 }
 
 impl Note {
@@ -247,17 +446,112 @@ impl Note {
                 th: "🛑 ยกเลิก turn ที่รออยู่แล้ว: ข้อความถัดไปจะรอปุ่มเริ่มอีกครั้ง",
                 en: "🛑 The waiting turn was dropped: the next message waits for Start again"
             ),
+            Self::Busy => t!(
+                th: "❌ เปลี่ยน workspace ไม่ได้: มีงานที่ยังไม่จบใน thread นี้",
+                en: "❌ Workspace not changed: a task is still open in this thread"
+            ),
         }
     }
 }
 
-/// The card: `mode` = the resolver's answer now, `lock` = why the select is greyed.
+/// The card's workspace part.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Space {
+    /// The resolver's answer, or the in-place pick waiting for the collision confirm.
+    pub workspace: Workspace,
+    pub earlier: Earlier,
+    /// Start is swapped for "Allow code collisions and start" (P8).
+    pub confirm: bool,
+    /// In place on `main`/`master`: a warning line.
+    pub on_main: bool,
+}
+
+impl Space {
+    /// `shown` against `earlier`: the confirm shows when in-place meets an in-place earlier
+    /// thread that the owner has not confirmed yet.
+    pub fn new(
+        shown: Workspace,
+        earlier: Earlier,
+        collisions_ok: bool,
+        branch: Option<&str>,
+    ) -> Self {
+        let in_place = shown == Workspace::InPlace;
+        Self {
+            confirm: in_place && !collisions_ok && !earlier.in_place().is_empty(),
+            on_main: in_place && matches!(branch, Some("main" | "master")),
+            workspace: shown,
+            earlier,
+        }
+    }
+}
+
+fn space_lines(space: &Space) -> Vec<String> {
+    let label = space.workspace.label();
+    let mut lines = vec![t!(
+        th: format!("🗂️ Workspace: **{label}**"),
+        en: format!("🗂️ Workspace: **{label}**")
+    )];
+    if space.workspace == Workspace::InPlace {
+        lines.push(
+            t!(
+                th: "ℹ️ ถ้าคุณแก้ไฟล์ใน checkout นี้ระหว่างงาน การแก้จะปนกับของ agent",
+                en: "ℹ️ Edits you make in this checkout during a task mix with the agent's"
+            )
+            .to_owned(),
+        );
+    }
+    if space.on_main {
+        lines.push(
+            t!(
+                th: "⚠️ In-place บน `main`: แก้และ commit ลง main โดยตรง",
+                en: "⚠️ In-place on `main`: edits and commits land on main directly"
+            )
+            .to_owned(),
+        );
+    }
+    if !space.earlier.threads.is_empty() {
+        let mentions: Vec<String> = space
+            .earlier
+            .threads
+            .iter()
+            .map(|(id, _)| format!("<#{id}>"))
+            .collect();
+        let mentions = mentions.join(" ");
+        lines.push(t!(
+            th: format!("🧵 thread ก่อนหน้าของ repo นี้: {mentions}"),
+            en: format!("🧵 Earlier thread(s) of this repo: {mentions}")
+        ));
+    }
+    if space.earlier.failed {
+        lines.push(
+            t!(
+                th: "⚠️ ตรวจ thread อื่นของ repo นี้ไม่สำเร็จ: ใช้ค่า default",
+                en: "⚠️ Could not check other threads of this repo: the default applies"
+            )
+            .to_owned(),
+        );
+    }
+    if space.confirm {
+        lines.push(
+            t!(
+                th: "⚠️ มี thread ก่อนหน้าทำงาน in-place อยู่: กด **ยอมให้โค้ดชนกันแล้วเริ่ม** เพื่อยืนยัน",
+                en: "⚠️ An earlier thread works in place: press **Allow code collisions and start** to confirm"
+            )
+            .to_owned(),
+        );
+    }
+    lines
+}
+
+/// The card: `mode` = the resolver's answer now, `lock` = why the Mode select is greyed; the
+/// Workspace select stays enabled in both modes.
 pub fn card(
     channel: u64,
     mode: Mode,
     lock: Option<Lock>,
     started: bool,
     note: Option<Note>,
+    space: &Space,
 ) -> Message {
     let label = mode.label();
     let mut lines = vec![
@@ -274,6 +568,7 @@ pub fn card(
     if let Some(lock) = lock {
         lines.push(format!("🔒 {}", lock.reason()));
     }
+    lines.extend(space_lines(space));
     if started {
         lines.push(
             t!(
@@ -303,6 +598,35 @@ pub fn card(
             )
         })
         .collect();
+    let workspaces = [Workspace::InPlace, Workspace::Worktree]
+        .into_iter()
+        .map(|w| {
+            crate::components::option(
+                w.label().to_owned(),
+                w.as_str().to_owned(),
+                Some(w.description().to_owned()),
+                None,
+                w == space.workspace,
+            )
+        })
+        .collect();
+    let go = if space.confirm {
+        crate::components::button(
+            custom_id(Control::Confirm, channel),
+            t!(th: "ยอมให้โค้ดชนกันแล้วเริ่ม", en: "Allow code collisions and start"),
+            Some("⚠️"),
+            ButtonStyle::Danger,
+            false,
+        )
+    } else {
+        crate::components::button(
+            custom_id(Control::Start, channel),
+            t!(th: "เริ่ม", en: "Start"),
+            Some("▶️"),
+            ButtonStyle::Success,
+            started,
+        )
+    };
     Message {
         embeds: vec![Embed {
             author: None,
@@ -326,13 +650,13 @@ pub fn card(
                 options,
                 lock.is_some(),
             )]),
-            crate::components::row(vec![crate::components::button(
-                custom_id(Control::Start, channel),
-                t!(th: "เริ่ม", en: "Start"),
-                Some("▶️"),
-                ButtonStyle::Success,
-                started,
+            crate::components::row(vec![crate::components::select(
+                custom_id(Control::Workspace, channel),
+                "Workspace...".to_owned(),
+                workspaces,
+                false,
             )]),
+            crate::components::row(vec![go]),
         ],
         delete_button: DeleteButton::Never,
         ..Message::default()
@@ -360,23 +684,32 @@ pub fn dropped_label() -> String {
     "parked first turn (thread settings)".to_owned()
 }
 
+/// The ONE workspace resolver (P10): the thread's stored workspace; no row (or a read failure) =
+/// `worktree`, today's flow. The card, the harness env, the prompt line and the multi-item block
+/// read it.
+pub fn workspace(conn: &Connection, channel: u64) -> Workspace {
+    load(conn, channel).map(|s| s.workspace).unwrap_or_default() // silent-ok: no row = worktree; `load` logs a read failure
+}
+
 /// `channel`'s row; `None` = no row or a read failure (ERROR logged: the defaults apply).
 pub fn load(conn: &Connection, channel: u64) -> Option<Stored> {
     let read = sql_id(channel).and_then(|id| {
         conn.query_row(
-            "SELECT mode, started, prompt FROM thread_settings WHERE channel = ?1",
+            "SELECT mode, started, prompt, workspace, collisions_ok FROM thread_settings WHERE channel = ?1",
             [id],
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, i64>(1)?,
                     r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
                 ))
             },
         )
         .optional()
     });
-    let (mode, started, prompt) = match read {
+    let (mode, started, prompt, space, collisions_ok) = match read {
         Ok(row) => row?,
         Err(error) => {
             tracing::error!(op = "thread_settings.load", channel, %error, next = "defaults", "thread settings: not read");
@@ -387,10 +720,16 @@ pub fn load(conn: &Connection, channel: u64) -> Option<Stored> {
     if choice.is_none() {
         tracing::warn!(op = "thread_settings.load", channel, mode = %mode, next = "default mode", "thread settings: unknown mode text");
     }
+    let workspace = Workspace::parse(&space);
+    if workspace.is_none() {
+        tracing::warn!(op = "thread_settings.load", channel, workspace = %space, next = "worktree", "thread settings: unknown workspace text");
+    }
     Some(Stored {
         mode: choice,
         started: started != 0,
         parked: prompt.and_then(|text| parked_of(channel, &text)),
+        workspace: workspace.unwrap_or_default(), // silent-ok: WARN above; unknown text = worktree
+        collisions_ok: collisions_ok != 0,
     })
 }
 
@@ -416,13 +755,45 @@ fn log_write<T>(op: &str, channel: u64, result: &rusqlite::Result<T>) {
     }
 }
 
+/// The Workspace select (P10): stores `workspace`; `confirmed` also stores `collisions_ok = 1`
+/// (the collision confirm). A thread with no row counts as started, like [`save`].
+pub fn save_workspace(
+    conn: &Connection,
+    channel: u64,
+    workspace: Workspace,
+    confirmed: bool,
+) -> rusqlite::Result<()> {
+    let result = sql_id(channel).and_then(|id| {
+        conn.execute(
+            "INSERT INTO thread_settings (channel, mode, started, prompt, updated_at, workspace, collisions_ok)
+             VALUES (?1, 'orchestrator', 1, NULL, ?2, ?3, ?4)
+             ON CONFLICT(channel) DO UPDATE SET workspace = excluded.workspace,
+                 collisions_ok = MAX(collisions_ok, excluded.collisions_ok), updated_at = excluded.updated_at",
+            params![id, common::clock::secs_f64(), workspace.as_str(), i64::from(confirmed)],
+        )
+        .map(drop)
+    });
+    log_write("thread_settings.workspace", channel, &result);
+    if result.is_ok() {
+        tracing::info!(
+            op = "thread_settings.workspace",
+            channel,
+            workspace = workspace.as_str(),
+            confirmed,
+            "thread settings: workspace saved"
+        );
+    }
+    result
+}
+
 /// The Mode select: stores `choice`. A thread with no row counts as started (it never waited:
-/// only [`hold`] creates a waiting row), so a pick from `!settings` never parks the next turn.
+/// only [`hold`] creates a waiting row), so a pick from `!settings` never parks the next turn; its
+/// new row keeps `worktree` (the workspace it ran with).
 pub fn save(conn: &Connection, channel: u64, choice: Choice) -> rusqlite::Result<()> {
     let result = sql_id(channel).and_then(|id| {
         conn.execute(
-            "INSERT INTO thread_settings (channel, mode, started, prompt, updated_at)
-             VALUES (?1, ?2, 1, NULL, ?3)
+            "INSERT INTO thread_settings (channel, mode, started, prompt, updated_at, workspace)
+             VALUES (?1, ?2, 1, NULL, ?3, 'worktree')
              ON CONFLICT(channel) DO UPDATE SET mode = excluded.mode, updated_at = excluded.updated_at",
             params![id, choice.as_str(), common::clock::secs_f64()],
         )
@@ -440,17 +811,23 @@ pub fn save(conn: &Connection, channel: u64, choice: Choice) -> rusqlite::Result
     result
 }
 
-/// D4: parks `parked` as `channel`'s first turn (row not started; the mode is kept).
-pub fn hold(conn: &Connection, channel: u64, parked: &Parked) -> rusqlite::Result<()> {
+/// D4: parks `parked` as `channel`'s first turn (row not started; the mode is kept). A new row
+/// gets `workspace` (the P8 default the card showed); an existing row keeps its own.
+pub fn hold(
+    conn: &Connection,
+    channel: u64,
+    parked: &Parked,
+    workspace: Workspace,
+) -> rusqlite::Result<()> {
     let result = serde_json::to_string(parked)
         .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
         .and_then(|json| Ok((sql_id(channel)?, json)))
         .and_then(|(id, json)| {
             conn.execute(
-                "INSERT INTO thread_settings (channel, mode, started, prompt, updated_at)
-                 VALUES (?1, 'orchestrator', 0, ?2, ?3)
+                "INSERT INTO thread_settings (channel, mode, started, prompt, updated_at, workspace)
+                 VALUES (?1, 'orchestrator', 0, ?2, ?3, ?4)
                  ON CONFLICT(channel) DO UPDATE SET prompt = excluded.prompt, updated_at = excluded.updated_at",
-                params![id, json, common::clock::secs_f64()],
+                params![id, json, common::clock::secs_f64(), workspace.as_str()],
             )
             .map(drop)
         });
@@ -473,8 +850,8 @@ pub fn start(conn: &Connection, channel: u64) -> rusqlite::Result<Option<Parked>
             .optional()?
             .flatten();
         tx.execute(
-            "INSERT INTO thread_settings (channel, mode, started, prompt, updated_at)
-             VALUES (?1, 'orchestrator', 1, NULL, ?2)
+            "INSERT INTO thread_settings (channel, mode, started, prompt, updated_at, workspace)
+             VALUES (?1, 'orchestrator', 1, NULL, ?2, 'worktree')
              ON CONFLICT(channel) DO UPDATE SET started = 1, prompt = NULL, updated_at = excluded.updated_at",
             params![id, common::clock::secs_f64()],
         )?;

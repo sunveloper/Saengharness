@@ -288,6 +288,10 @@ worktree_cleanup = true
 # `!settings` re-opens the card. false = no card, no wait, every thread as today.
 [thread_settings]
 enabled = true
+# The card's Workspace default for a new thread: "in_place" (edit the checked-out branch, no
+# worktree; harness env SAENGHARNESS_WORKSPACE=in_place) or "worktree" (integration worktree per
+# task). A thread whose repo already has another thread listed in Discord defaults to "worktree".
+workspace = "in_place"
 
 # The Anvil backend (owner 2026-11-05: was [harness]; boot renames an old [harness] table here).
 [anvil]

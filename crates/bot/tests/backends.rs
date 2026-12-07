@@ -4745,6 +4745,54 @@ fn thread_settings_stored_direct_reaches_the_job_card_and_the_agent_flag() {
     );
 }
 
+/// AGENTS.md "UI state comes from one source" (thread-settings P10): the stored workspace differs
+/// from config `[thread_settings] workspace`; the harness env `SAENGHARNESS_WORKSPACE` and the
+/// per-turn prompt line both read the one resolver and agree, for either stored value.
+#[test]
+fn thread_settings_env_and_prompt_line_agree_with_the_stored_workspace() {
+    use bot::thread_settings::{Workspace, prompt_line, save_workspace};
+    let r = rig_with(
+        &[
+            KEY,
+            ("ORCHESTRATOR_ENABLED", "true"),
+            ("THREAD_SETTINGS_WORKSPACE", "in_place"),
+        ],
+        &harness_ok("ok"),
+        "",
+    );
+    assert_eq!(r.backends.workspace_default(), Workspace::InPlace);
+    r.sessions
+        .with_db(|c| save_workspace(c, CID, Workspace::Worktree, false))
+        .unwrap();
+    r.sessions
+        .with_db(|c| save_workspace(c, CID + 1, Workspace::InPlace, false))
+        .unwrap();
+    for (cid, want) in [(CID, "worktree"), (CID + 1, "in_place")] {
+        r.backends.run("anvil", "fix it", cid, JOB);
+        let env = env_of(
+            r.seen.lock().unwrap().last().unwrap(),
+            "SAENGHARNESS_WORKSPACE",
+        );
+        assert_eq!(env.as_deref(), Some(want), "env of {cid}");
+        let ws = r.backends.workspace(cid);
+        assert_eq!(ws.as_str(), want);
+        let line = prompt_line(ws, Some("main"), &[]);
+        assert_eq!(
+            line.is_some(),
+            want == "in_place",
+            "prompt line of {cid}: {line:?}"
+        );
+    }
+    // No row (an older thread): worktree in both, whatever the config default says.
+    r.backends.run("anvil", "fix it", CID + 2, JOB);
+    let env = env_of(
+        r.seen.lock().unwrap().last().unwrap(),
+        "SAENGHARNESS_WORKSPACE",
+    );
+    assert_eq!(env.as_deref(), Some("worktree"));
+    assert_eq!(prompt_line(r.backends.workspace(CID + 2), None, &[]), None);
+}
+
 #[test]
 fn a_policy_violation_turn_leaves_its_violation_for_the_job_pipeline() {
     let stdout = [

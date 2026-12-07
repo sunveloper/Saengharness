@@ -5478,7 +5478,7 @@ async fn thread_settings_hold_then_start_requeues_the_job_exactly_once() {
     let text = last.embeds.unwrap()[0].description.clone().unwrap();
     assert!(text.contains("**Direct**"), "{text}");
     let shown = serde_json::to_value(last.components.unwrap()).unwrap();
-    assert_eq!(shown[1]["components"][0]["disabled"], true, "{shown}");
+    assert_eq!(shown[2]["components"][0]["disabled"], true, "{shown}");
     assert_eq!(
         shown[0]["components"][0]["options"][1]["default"], true,
         "{shown}"
@@ -5541,12 +5541,156 @@ async fn thread_settings_restart_requeues_a_parked_job() {
     settings_rig(&r);
     let card = r
         .jobs
-        .thread_settings(CID, Some(bot::thread_settings::Press::Start));
+        .thread_settings(CID, Some(bot::thread_settings::Press::Start))
+        .await;
     assert!(card.is_some());
     settle(&r.jobs).await;
     let prompts = r.prompts();
     assert_eq!(prompts.len(), 1, "{prompts:?}");
     assert!(prompts[0].contains("survive"), "{}", prompts[0]);
+}
+
+/// P8 through the real router: an earlier in-place thread of the repo (listed by Discord) makes
+/// the hold's default `worktree`; picking In-place is not stored but swaps Start for the
+/// collision confirm; the confirm stores `in_place` + `collisions_ok` and starts the parked turn,
+/// whose prompt carries the workspace line naming the shared thread.
+#[tokio::test]
+async fn thread_settings_confirm_stores_collisions_ok_and_starts() {
+    use bot::thread_settings::{Control, Workspace};
+    let _en = bot::i18n::scoped(bot::i18n::Lang::En);
+    let r = rig(&["done"]);
+    let repo = settings_rig(&r);
+    let sessions = r.jobs.shared().sessions.clone();
+    sessions.save_pending_repo(602, &repo.to_string_lossy());
+    sessions
+        .with_db(|c| bot::thread_settings::save_workspace(c, 602, Workspace::InPlace, false))
+        .unwrap();
+    {
+        let mut fake = r.fake.lock();
+        fake.thread_parents.insert(CID, 500);
+        let listed = [CID, 602]
+            .map(|id| bot::out::ThreadInfo {
+                id: Id::new(id),
+                last_message: None,
+            })
+            .to_vec();
+        fake.threads.insert(500, Ok(listed));
+    }
+    r.jobs.start(anvil_in("build it", &repo), 0);
+    settle(&r.jobs).await;
+    assert!(r.prompts().is_empty());
+    let stored = |c| {
+        sessions
+            .with_db(|db| bot::thread_settings::load(db, c))
+            .unwrap()
+    };
+    assert_eq!(stored(CID).workspace, Workspace::Worktree, "P8 default");
+    let card = settings_cards(&r).pop().unwrap();
+    let ids = serde_json::to_string(&card.components).unwrap();
+    assert!(ids.contains(&bot::thread_settings::custom_id(Control::Start, CID)));
+    assert!(
+        card.embeds[0]
+            .description
+            .clone()
+            .unwrap()
+            .contains("<#602>")
+    );
+
+    let router = settings_router(&r);
+    let pick = Click {
+        custom_id: bot::thread_settings::custom_id(Control::Workspace, CID),
+        values: vec!["in_place".into()],
+        ..start_click()
+    };
+    router.click(pick).await;
+    assert_eq!(
+        stored(CID).workspace,
+        Workspace::Worktree,
+        "not stored before the confirm"
+    );
+    let last = r.fake.lock().edits.last().unwrap().1.clone();
+    let shown = serde_json::to_string(&last.components.unwrap()).unwrap();
+    let confirm = bot::thread_settings::custom_id(Control::Confirm, CID);
+    assert!(shown.contains(&confirm), "{shown}");
+    assert!(r.prompts().is_empty(), "a pick never starts the turn");
+
+    router
+        .click(Click {
+            custom_id: confirm,
+            ..start_click()
+        })
+        .await;
+    settle(&r.jobs).await;
+    let s = stored(CID);
+    assert_eq!(
+        (s.workspace, s.collisions_ok, s.started),
+        (Workspace::InPlace, true, true)
+    );
+    let prompts = r.prompts();
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert!(prompts[0].contains("build it"));
+    assert!(
+        prompts[0].contains("[Workspace: in-place on the checked-out branch."),
+        "{}",
+        prompts[0]
+    );
+    assert!(
+        prompts[0].contains("Shared with thread(s) 602."),
+        "{}",
+        prompts[0]
+    );
+}
+
+/// P10/D5: a workspace switch is refused while the task phase is not idle (card says so, the
+/// store keeps the old workspace); once idle it is stored.
+#[tokio::test]
+async fn thread_settings_workspace_switch_refused_when_phase_not_idle() {
+    use bot::thread_settings::{Press, Workspace};
+    let _en = bot::i18n::scoped(bot::i18n::Lang::En);
+    let r = rig(&[]);
+    settings_rig(&r);
+    let sessions = r.jobs.shared().sessions.clone();
+    sessions.save_pending_repo(CID, &r.tmp.path().join("repo").to_string_lossy());
+    sessions
+        .with_db(|c| bot::thread_settings::save_workspace(c, CID, Workspace::Worktree, false))
+        .unwrap();
+    let dir = sessions.dir(CID);
+    bot::orchestrator::phase::on_owner_turn(&dir, "open task");
+    let card = r
+        .jobs
+        .thread_settings(CID, Some(Press::Workspace(Workspace::InPlace)))
+        .await
+        .unwrap();
+    let text = card.embeds[0].description.clone().unwrap();
+    assert!(text.contains("Workspace not changed"), "{text}");
+    assert!(text.contains("Workspace: **Worktree**"), "{text}");
+    assert_eq!(
+        sessions.with_db(|c| bot::thread_settings::workspace(c, CID)),
+        Workspace::Worktree
+    );
+    // Same workspace again is no switch: never refused.
+    let same = r
+        .jobs
+        .thread_settings(CID, Some(Press::Workspace(Workspace::Worktree)))
+        .await
+        .unwrap();
+    assert!(
+        !same.embeds[0]
+            .description
+            .clone()
+            .unwrap()
+            .contains("not changed")
+    );
+    // Idle again: the switch lands.
+    std::fs::remove_file(common::orchestrator_turn::path(&dir)).unwrap();
+    r.jobs
+        .thread_settings(CID, Some(Press::Workspace(Workspace::InPlace)))
+        .await
+        .unwrap();
+    assert_eq!(
+        sessions.with_db(|c| bot::thread_settings::workspace(c, CID)),
+        Workspace::InPlace
+    );
 }
 
 /// G-P4: goal loop, bot, feedback, browser and resume turns never park; G-P3: `!kill` drops a
@@ -5584,7 +5728,8 @@ async fn thread_settings_non_owner_kinds_never_park_and_kill_drops_the_parked_tu
     let cancelled = r.jobs.cancel_pending(CID);
     assert_eq!(cancelled, [bot::thread_settings::dropped_label()]);
     r.jobs
-        .thread_settings(CID, Some(bot::thread_settings::Press::Start));
+        .thread_settings(CID, Some(bot::thread_settings::Press::Start))
+        .await;
     settle(&r.jobs).await;
     assert!(r.prompts().is_empty(), "{:?}", r.prompts());
 }

@@ -171,15 +171,16 @@ pub trait JobControl: Send + Sync {
     /// The thread settings card (`thread_settings`, design D3/D5): `press` = a card control the
     /// owner pressed (saved, Start re-queues the parked first turn once), `None` = `!settings`.
     /// The card to show, read from the resolver after any write; `None` = not an Anvil thread
-    /// bound to a repo (or no job side: test fakes).
+    /// bound to a repo (or no job side: test fakes). Async: the card asks Discord for the repo's
+    /// earlier threads (P8).
     fn thread_settings(
         &self,
         channel: u64,
         press: Option<crate::thread_settings::Press>,
-    ) -> Option<Message> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Message>> + Send + '_>> {
         // silent-ok: default no-op for test fakes discards its arguments; no error exists
         let _ = (channel, press);
-        None
+        Box::pin(async { None })
     }
     /// One backend turn on `channel`'s session for `!skill on|off`, after its running job
     /// (holds the channel lock); the reply text, `""` = failed. Default: no turn (`""`).
@@ -822,7 +823,7 @@ impl Dispatcher {
             }
             "!settings" => {
                 tracing::info!(channel = cid, "cmd: settings");
-                match cmds.jobs.thread_settings(cid, None) {
+                match cmds.jobs.thread_settings(cid, None).await {
                     Some(card) => {
                         if let Err(error) = self.out.send(channel, &card).await {
                             tracing::error!(op = "thread_settings.card", channel = cid, %error, "cmd: settings card not sent");
