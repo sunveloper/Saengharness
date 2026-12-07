@@ -1003,6 +1003,8 @@ async fn merge_branch_refuses_an_own_tree_off_the_work_branch() {
         )
         .unwrap();
     };
+    // `int` exists: the tree was switched off it, not renamed (a rename follows the live name).
+    git(&r.orch, &["branch", "int"]);
     task("int");
     let head = git(&r.orch, &["rev-parse", "HEAD"]);
     let e = error_of(&r.merge("coder-1").await);
@@ -1020,6 +1022,33 @@ async fn merge_branch_refuses_an_own_tree_off_the_work_branch() {
         (json!(true), json!("orch")),
         "{v}"
     );
+}
+
+/// repo-branch-rules D2: the integration branch renamed after spawn (`git branch -m`, the
+/// recorded name gone): `merge_branch` merges into the live name, no "switch it back" refusal.
+#[tokio::test]
+async fn merge_branch_follows_a_renamed_integration_branch() {
+    let r = rig("accepted");
+    r.commit(&r.child, "src/x.rs", "x\n");
+    common::orchestrator_turn::write(
+        &r.session,
+        &common::orchestrator_turn::Task {
+            phase: "implementing".into(),
+            work_dir: r.orch.to_string_lossy().into_owned(),
+            work_branch: "orch".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    git(&r.orch, &["branch", "-m", "feature/orch"]);
+    let out = r.merge("coder-1").await;
+    let v: Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}"));
+    assert_eq!(
+        (v["merged"].clone(), v["into"].clone()),
+        (json!(true), json!("feature/orch")),
+        "{v}"
+    );
+    assert!(r.orch.join("src/x.rs").exists());
 }
 
 /// D4: no `work_branch` (the thread's repo already on a work branch): the first `plan` records
@@ -1751,6 +1780,32 @@ async fn merge_main_pushes_to_the_upstream_and_deletes_the_remote_branch() {
         "remote branch deleted"
     );
     assert!(!r.orch.exists());
+}
+
+/// repo-branch-rules D2: the integration branch renamed after spawn (`git branch -m`): `merge_main`
+/// lands and pushes the live name, then deletes that remote branch.
+#[tokio::test]
+async fn merge_main_lands_and_pushes_a_renamed_integration_branch() {
+    let r = main_rig();
+    let bare = add_origin(&r.root, OWNER_URL);
+    git(&r.root, &["push", "-q", "-u", "origin", "main"]);
+    git(&r.orch, &["branch", "-m", "feature/orch"]);
+    git(&r.root, &["push", "-q", "origin", "feature/orch"]);
+    let out = call_main(&r, "auto");
+    let v: Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}"));
+    assert_eq!(
+        (v["merged"].clone(), v["pushed"].clone()),
+        (json!(true), json!("yes")),
+        "{out}"
+    );
+    assert!(r.root.join("feature.txt").is_file());
+    assert_eq!(
+        git(&bare, &["rev-parse", "main"]),
+        git(&r.root, &["rev-parse", "main"]),
+        "origin main has the merge"
+    );
+    assert_eq!(git(&bare, &["branch", "--list", "feature/orch"]), "");
+    assert_eq!(git(&r.root, &["branch", "--list", "feature/orch"]), "");
 }
 
 #[tokio::test]

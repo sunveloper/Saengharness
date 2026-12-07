@@ -2091,7 +2091,7 @@ impl NotebookTool {
                         .map(|i| format!("{}: extra revision: {}", i.id, i.extra_revision_reason)),
                 )
                 .collect(),
-            branch: nb.task.work_branch.clone(),
+            branch: common::orchestrator_turn::live_work_branch(&nb.task),
             main: main.into(),
             leftovers,
         };

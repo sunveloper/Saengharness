@@ -58,6 +58,53 @@ pub struct Task {
     pub work_branch: String,
 }
 
+/// The task's integration branch as it stands now (docs/designs/repo-branch-rules.md D2): the
+/// current branch of `work_dir` when it is a named branch other than main/master and the recorded
+/// branch no longer exists (the orchestrator renamed it for a repo hook), else the recorded
+/// `work_branch` (no dir, gone dir, detached, on main, switched to another branch while the
+/// recorded one still exists, git failure). Never written back to `turn.json`: the live tree is
+/// the truth.
+pub fn live_work_branch(task: &Task) -> String {
+    if task.work_dir.is_empty() || task.work_branch.is_empty() {
+        return task.work_branch.clone();
+    }
+    let opts = crate::process::GitOpts {
+        scrub_env: true,
+        timeout: Some(std::time::Duration::from_secs(30)),
+        ..Default::default()
+    };
+    let live = match crate::process::git_text(
+        Path::new(&task.work_dir),
+        &["rev-parse", "--abbrev-ref", "HEAD"],
+        &opts,
+    ) {
+        Ok(live) => live,
+        Err(error) => {
+            tracing::warn!(op = "orchestrator.branch_renamed", dir = %task.work_dir, recorded = %task.work_branch, error = %error.trim(), next = "recorded name used", "orchestrator: integration branch not read");
+            return task.work_branch.clone();
+        }
+    };
+    if live.is_empty() || live == "HEAD" || ["main", "master"].contains(&live.as_str()) {
+        return task.work_branch.clone();
+    }
+    if live == task.work_branch {
+        return live;
+    }
+    // A switch, not a rename: the recorded branch still exists, so it stays the integration branch.
+    let recorded = format!("refs/heads/{}", task.work_branch);
+    if crate::process::git_text(
+        Path::new(&task.work_dir),
+        &["rev-parse", "--verify", "--quiet", &recorded],
+        &opts,
+    )
+    .is_ok()
+    {
+        return task.work_branch.clone();
+    }
+    tracing::info!(op = "orchestrator.branch_renamed", old = %task.work_branch, new = %live, dir = %task.work_dir, "orchestrator: integration branch renamed; live name used");
+    live
+}
+
 /// `<session_dir>/orchestrator/turn.json`.
 pub fn path(session_dir: &Path) -> PathBuf {
     session_dir.join(DIR).join(FILE)
