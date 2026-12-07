@@ -153,16 +153,45 @@ fn pin_owner_emails_card() {
 #[test]
 fn pin_thread_settings_card() {
     let _th = i18n::scoped(Lang::Th);
-    let m =
-        bot::thread_settings::card(42, bot::orchestrator::Mode::Orchestrator, None, false, None);
+    use bot::thread_settings::{Earlier, Space, Workspace};
+    let m = bot::thread_settings::card(
+        42,
+        bot::orchestrator::Mode::Orchestrator,
+        None,
+        false,
+        None,
+        &Space::new(Workspace::InPlace, Earlier::default(), false, None),
+    );
     let locked = bot::thread_settings::card(
         42,
         bot::orchestrator::Mode::Direct,
         Some(bot::thread_settings::Lock::ConfigOff),
         true,
         None,
+        &Space::new(Workspace::Worktree, Earlier::default(), false, None),
     );
-    pin("thread_settings", &(m.components, locked.components), &[]);
+    // P8: in-place beside an in-place earlier thread: Start becomes the collision confirm.
+    let confirm = bot::thread_settings::card(
+        42,
+        bot::orchestrator::Mode::Orchestrator,
+        None,
+        false,
+        None,
+        &Space::new(
+            Workspace::InPlace,
+            Earlier {
+                threads: vec![(43, Workspace::InPlace)],
+                failed: false,
+            },
+            false,
+            None,
+        ),
+    );
+    pin(
+        "thread_settings",
+        &(m.components, locked.components, confirm.components),
+        &[],
+    );
 }
 
 #[test]

@@ -208,15 +208,22 @@ pub const ORCH_EXTRA_REPOS_MAX_ENV: &str = "SAENGHARNESS_ORCH_EXTRA_REPOS_MAX";
 /// The owner's merge answer `<branch>@<head>` (`harness::tools::merge::MERGE_APPROVED_ENV`).
 pub const ORCH_MERGE_APPROVED_ENV: &str = "SAENGHARNESS_ORCH_MERGE_APPROVED";
 
+/// The thread's workspace `in_place|worktree` (`harness::shell_guard::in_place`, design
+/// thread-settings P0); every harness turn, orchestrator and base3.
+pub const WORKSPACE_ENV: &str = "SAENGHARNESS_WORKSPACE";
+
 /// The `[orchestrator]` settings every Anvil turn passes to the harness (docs/orchestrator.md),
-/// plus the owner's merge approval of this session when one is stored (bot memory only).
+/// plus the owner's merge approval of this session when one is stored (bot memory only), and the
+/// thread's resolved `workspace` ([`crate::thread_settings::workspace`]).
 pub fn orchestrator_env(
     settings: &common::config::Settings,
     session_dir: &std::path::Path,
     repo: Option<&std::path::Path>,
+    workspace: crate::thread_settings::Workspace,
 ) -> Vec<(String, String)> {
     use common::config::keys;
     let mut env = vec![
+        (WORKSPACE_ENV.to_string(), workspace.as_str().to_string()),
         (
             POLICY_STRIKES_ENV.to_string(),
             settings

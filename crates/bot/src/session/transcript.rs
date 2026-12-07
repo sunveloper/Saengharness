@@ -20,7 +20,7 @@ CREATE INDEX transcript_channel ON transcript (channel_id, id);";
 
 /// Blocks the bot appends to a turn prompt,
 /// plus this bot's own (memory suffix, tree watch, memory nudge, language anchor).
-pub const INJECTED_BLOCK_HEADERS: [&str; 14] = [
+pub const INJECTED_BLOCK_HEADERS: [&str; 15] = [
     "[Repo goal",
     "[Waiting on the owner",
     "[Owner preferences",
@@ -35,6 +35,7 @@ pub const INJECTED_BLOCK_HEADERS: [&str; 14] = [
     "[Changed outside this thread",
     "[Memory review]",
     "LANGUAGE: write every reply",
+    crate::thread_settings::PROMPT_HEADER,
 ];
 
 /// Blocks the bot puts before a turn prompt: (how the block starts, what ends it). Outermost

@@ -1480,6 +1480,19 @@ impl Backends {
         self.d.settings.bool(keys::THREAD_SETTINGS_ENABLED)
     }
 
+    /// `[thread_settings] workspace`: a new thread's workspace when no earlier thread of its repo
+    /// exists (thread-settings P8).
+    pub fn workspace_default(&self) -> crate::thread_settings::Workspace {
+        crate::thread_settings::config_workspace(&self.d.settings)
+    }
+
+    /// The thread's workspace ([`crate::thread_settings::workspace`], the one resolver).
+    pub fn workspace(&self, channel_id: u64) -> crate::thread_settings::Workspace {
+        self.d
+            .sessions
+            .with_db(|c| crate::thread_settings::workspace(c, channel_id))
+    }
+
     /// (`[orchestrator] enabled`, card thread, profile allows the orchestrator).
     fn mode_inputs(&self, backend: &str, channel_id: u64) -> (bool, bool, bool) {
         let enabled = self.d.settings.bool(crate::orchestrator::ENABLED_KEY);

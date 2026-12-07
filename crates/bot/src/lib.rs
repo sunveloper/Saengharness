@@ -388,5 +388,7 @@ pub const MIGRATIONS: common::store::Migrations = common::store::Migrations {
         crate::owner_emails::SCHEMA,
         // Owner 2026-12-07: the per-thread settings card (mode, parked first turn).
         crate::thread_settings::SCHEMA,
+        // Owner 2026-12-07: thread settings phase 2, the workspace (phase-1 rows read worktree).
+        crate::thread_settings::WORKSPACE_SCHEMA,
     ],
 };
