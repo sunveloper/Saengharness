@@ -977,8 +977,10 @@ never widened.
   `AlreadyExists` = `Decided::Already(existing)` (first writer wins). `decide` refuses an invalid id
   or one with no request file. `read_decision`: missing or empty file = pending; unparsable = `Err`
   (caller treats as reject). `pending` / `expire_pending(session, by)` for boot.
-- Wait (`Gate::wait`): poll the decision every 1 s, event `approval_wait` every 30 s (progress for
-  the bot's stall watchdog); at the timeout the harness `decide`s `{timeout, by: harness}`; if the
+- Wait (`Gate::wait`): poll the decision every 1 s, event `approval_wait` every 30 s (corrected
+  2026-12-08: no bot code reads it, it is not watchdog progress; the wait sits inside a pending tool
+  call, so the watchdog's Tool limit `[saengharness] watch_tool_min` 120 applies, `bot::watch` ~562,
+  above the 3540 s card max); at the timeout the harness `decide`s `{timeout, by: harness}`; if the
   owner's file is already there, the owner's decision applies. Calls are dispatched in order, so at
   most one pending card per process; background tasks and children keep running.
 - Events: `events::ApprovalEvent` (not `Event`), one snake_case JSON line on process stdout via

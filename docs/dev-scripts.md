@@ -458,12 +458,15 @@ cargo xtask check-push     # .githooks/pre-push, git's push lines on stdin
   `check-branch: <name>: branch name must be YYYY-MM-DD-HHMMSS (e.g. 2026-10-26-105737) (...)`,
   `check-branch: detached HEAD; ...`. Pass: `check-branch ok: branch <name>` / `check-branch ok: merge commit on main`.
 - In-place exception (owner 2026-12-07, [thread-settings](designs/thread-settings.md) P7 rev 5):
-  env `SAENGHARNESS_WORKSPACE=in_place` (set by the bot on an in-place thread's harness turn,
-  inherited by its hooks) lets `check-branch` pass a direct commit on `main`
+  env `SAENGHARNESS_WORKSPACE=in_place` (set by the bot on an in-place thread's harness turn) lets `check-branch` pass a direct commit on `main`
   (`check-branch ok: in-place commit on main`) and `check-push` pass direct commits on
   `refs/heads/main`. Deleting `main`, the name rule and the behind-`origin/main` check stay.
   Known limit: the env is a convention, not a secret; a shell that sets it by hand passes the
   hook. The harness push card (`shell:push_in_place`) is the hard gate.
+  Gap (observed 2026-12-07): an agent's `git commit` runs in the harness shell, whose
+  `terminal::scrub_env` drops every `SAENGHARNESS_` var not in `KEPT_ENV_VARS`, so its hooks never
+  see the env and `check-branch` refuses main; workaround: `git switch -c <YYYY-MM-DD-HHMMSS>`,
+  commit, `cargo xtask merge` ([lesson](agent-lessons.md#in-place-commit-on-main-refused-the-harness-shell-scrubs-saengharness_workspace-2026-12-07)).
 - `check-push`, per stdin line `<local ref> <local oid> <remote ref> <remote oid>`:
   `refs/heads/main` — deletion rejected; every commit of
   `git rev-list --first-parent --parents <local> --not <remote oid>` (new remote main:
@@ -928,6 +931,9 @@ cargo xtask config-set <key> <value> [--section <name>] [--file <path>] [--dry-r
 - Line-based (`xtask/src/config_set.rs`): a `key =` line inside a multi-line string would match; no
   config holds one. Write = temp file + rename.
 - Example (owner 2026-11-14): `cargo xtask config-set goal_continuations 200`.
+- A key new in `config.example.toml` and not yet in the file exits 2 `<key> not found in [<s>]`;
+  `cargo xtask install` (repair) adds it with the example default, then set it.
+  Seen 2026-12-07: `models_card_timeout_s`.
 - Smoke: [smoke-config-set](#smoke-config-set).
 
 ## disk

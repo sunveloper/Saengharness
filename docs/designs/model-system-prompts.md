@@ -99,7 +99,7 @@ Status: revision 2, approved and built 2026-12-07 (W1 harness, W2 embed/pin/env,
 - D2: `system_prompts::new_thread_pick_at(config_file)` reads `[anvil] system_prompt` from the config file on every call (the dashboard writes it at runtime); the turn's `new_thread_pick(settings)` uses the same read, then falls back to `Settings` when the file lacks the key.
 - D2: `[anvil] system_prompt` is in `common::config::picks::RUNTIME_PICKS`, so a reinstall keeps the pick.
 - D3: the select and the embed line need a wired profile file (the pick writes through it); labels drop `.md`; a sixth row is skipped with WARN `op=system_prompt.select outcome=skipped`.
-- Tests: `system_prompts::set_embedded_for_thread` (thread-local) replaces `EMBEDDED` in the bot tests; the real slice is empty while the dir holds only `.gitkeep`.
+- Tests: `system_prompts::set_embedded_for_thread` (thread-local) replaces `EMBEDDED` in the bot tests. Since the real files are tracked (2026-12-07), `tests/dashboard.rs` `rig_with` sets an empty list first and each system prompt test sets its own list after `rig_on`; a test that builds a rig never sees the real files.
 
-## Open
-- Git tracking of the `.md` files: the repo is public. The owner decides whether to commit them or list `assets/system-prompts/*.md` in `.gitignore` (the build embeds local files either way). Agents never stage them.
+## Decided after build
+- Git tracking of the `.md` files (owner 2026-12-07): committed and pushed to the public repo with the approval-card change (`b8acb03`, merged in `388b30d`), staged unread. Agents still never read them.
