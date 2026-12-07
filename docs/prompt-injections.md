@@ -25,7 +25,22 @@ All are built in `crates/bot/src/jobs.rs` `run_job` and collected by the `Inject
 - Constants: `jobs::TASK_HEADER`, `jobs::HARNESS_CONTEXT_HEADER`. `assets/prompts/backend_rules.md` (Precedence) names both.
 - Callees that wrap a prompt get an empty one and return only their block: `multi_item::maybe_inject_at` (runs on the owner text, block = the suffix), `inject_external_changes("")`, `send_file::prompt_with_line("")`, `MemoryUi::before_turn("")` (failure feedback + nudge, both under `memory_nudge`).
 - Transcript and session-limit retry get the owner text (`owner` in `run_job`), not the rendered prompt.
-- The backend's goal-block dedupe (`claude::run::dedupe_inject`) still finds the block by `contains`: `add` stores it verbatim.
+- The backend's static-block dedupe (`claude::run::dedupe_inject`) finds each block by its last occurrence (`rfind`): `add` stores it verbatim.
+
+## Once per session (claude and Anvil, design step 2)
+Only on claude and Anvil, and only on the thread's top-level turn (`run_job`), these static blocks are sent whole once per backend session, then replaced by a one-line stub (`claude::run::inject_stub(name)`, which names the block and says it still holds):
+- `goal_contracts`: the marker-contracts part of row 2 (`Goals::turn_parts` second half: `GOAL_CONTRACT`/`GOAL_DRAFT_CONTRACT`, `GATE_CONTRACT`, `PREF_CONTRACT`). The goal / gates / prefs state part goes every turn.
+- `owner_emails` (row 6), `keeper` (row 7), `send_file` (row 8; never on Anvil, which gets no such line).
+
+Flow:
+- `run_job` still renders every block. The backend rebuilds the list (`Backends::turn_inject_blocks(backend, cid)`) and calls `dedupe_inject(prompt, blocks, resumed, last, backend)`.
+- Resume signal:
+  - claude: the final `resumed` in `claude::run::run_turn`, false on no id, cold cache or rollover. A rejected stale resume retries with the unstubbed prompt.
+  - Anvil: `!(force_new || fresh) && session_warm` in `harness_turn.rs`.
+- A block is stubbed only when its sha256 equals its entry in the rollover state's `inject_hash` (`name=hash;...`; `claude_rollover.json`, `harness_rollover.json`). A changed block goes whole.
+- A turn that compacted (claude `compact_boundary`, Anvil compaction notice, `!compact`) records no hash, so the next turn sends every block whole.
+- Log: INFO `op=turn.inject.stubbed backend=claude|anvil blocks=<names>`. `op=turn.inject` (logged before the backend acts) still lists every block.
+- Unchanged: agy, grok, codex always get the full prompt; sub-agents never get these blocks. No config key; the compaction reset replaces the planned refresher.
 
 | # | Block | Source | Trigger | Switch |
 |---|---|---|---|---|
@@ -65,7 +80,7 @@ At most one per finish, picked by `next_turn.rs` `PRIORITY`: Goal > Auto > Conti
 - Rule-check notice.
 
 ## Observed problem and redesign candidates
-Chosen order: D (built 2026-12-07, layout above), then A, B, C (not built). See [designs/prompt-injections](designs/prompt-injections.md).
+Chosen order: D (built 2026-12-07, layout above), A (built 2026-12-07 for claude and Anvil, [once per session](#once-per-session-claude-and-anvil-design-step-2)), then B, C (not built). See [designs/prompt-injections](designs/prompt-injections.md).
 Symptom: 5-14 blocks reach the model next to the owner's task. The task competes with standing procedure text, and the model drops steps.
 
 Candidates:

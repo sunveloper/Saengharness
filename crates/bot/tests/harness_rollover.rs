@@ -573,6 +573,10 @@ fn a_resumed_session_gets_the_unchanged_inject_block_as_a_stub() {
         .unwrap();
     let block = || goals.turn_blocks(Some(&key), CID, Some(&gates), None);
     assert!(block().contains(bot::gate::GATE_CONTRACT), "{}", block());
+    // Design prompt-injections step 2: only the contracts part is stubbed; the goal / gates
+    // state goes every turn.
+    let state = || goals.turn_parts(Some(&key), CID, Some(&gates), None).0;
+    let stubbed = |text: &str| format!("{text}\n\n{}\n\n{INJECT_UNCHANGED_STUB}", state());
     let turn = |r: &Rig, text: &str| {
         r.run(&format!("{text}\n\n{}", block()));
         r.seen().last().unwrap().stdin.clone()
@@ -582,14 +586,12 @@ fn a_resumed_session_gets_the_unchanged_inject_block_as_a_stub() {
     r.session_at(None);
     let full = turn(&r, "two");
     assert!(full.contains(&block()), "state reset: whole again");
-    assert_eq!(
-        turn(&r, "three"),
-        format!("three\n\n{INJECT_UNCHANGED_STUB}")
-    );
-    // A new gate changes the block: whole, then stubbed again.
+    assert_eq!(turn(&r, "three"), stubbed("three"));
+    // A new gate changes the state only: sent with it, the unchanged contracts stay stubbed.
     gates.open(&key, CID, "Merge?", &[], "", "").unwrap();
-    assert!(turn(&r, "four").contains("Merge?"));
-    assert_eq!(turn(&r, "five"), format!("five\n\n{INJECT_UNCHANGED_STUB}"));
+    assert_eq!(turn(&r, "four"), stubbed("four"));
+    assert!(state().contains("Merge?"), "{}", state());
+    assert_eq!(turn(&r, "five"), stubbed("five"));
     // A compaction during the turn: the next turn gets it whole.
     r.push(out(&ok("done"), &compaction_line()));
     assert!(turn(&r, "six").ends_with(INJECT_UNCHANGED_STUB));

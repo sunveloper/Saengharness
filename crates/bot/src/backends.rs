@@ -542,20 +542,45 @@ impl Backends {
         self.goals.clone()
     }
 
-    /// The inject block `Jobs` appended to this channel's turn (`Goals::turn_blocks` over the
-    /// thread's repo); `""` without a goal store or a repo. Blocking (git for the repo key).
-    pub(crate) fn turn_inject_block(&self, channel_id: u64) -> String {
-        let Some(goals) = &self.goals else {
-            return String::new();
-        };
+    /// The static blocks `Jobs` appended to this channel's turn, `(name, text)` (design
+    /// prompt-injections step 2): the marker contracts of `Goals::turn_parts` (never the goal
+    /// state), the owner-email line, the keeper hint and, off Anvil, the `<send_file>` hint.
+    /// Rebuilt the way `jobs.rs` `run_job` builds them; one absent from the prompt is skipped
+    /// by `dedupe_inject`. Blocking (git for the repo key, the DB).
+    pub(crate) fn turn_inject_blocks(
+        &self,
+        backend: &str,
+        channel_id: u64,
+    ) -> Vec<(&'static str, String)> {
         let repo = self.d.sessions.load_pending_repo(channel_id);
-        let key = crate::memory_ui::project_of(repo.as_deref());
-        goals.turn_blocks(
-            key.as_deref(),
-            channel_id,
-            self.gates.as_deref(),
-            self.preferences.as_deref(),
-        )
+        let mut blocks = Vec::new();
+        if let Some(goals) = &self.goals {
+            let key = crate::memory_ui::project_of(repo.as_deref());
+            let (_, contracts) = goals.turn_parts(
+                key.as_deref(),
+                channel_id,
+                self.gates.as_deref(),
+                self.preferences.as_deref(),
+            );
+            blocks.push(("goal_contracts", contracts));
+        }
+        if let Some(repo) = &repo {
+            let owner = self
+                .d
+                .sessions
+                .with_db(|c| crate::owner_emails::load(c, repo));
+            if let Some(line) = crate::owner_emails::prompt_line(&owner) {
+                blocks.push(("owner_emails", line));
+            }
+        }
+        if let Some(line) = crate::keeper::api::prompt_line(crate::keeper::api::service().is_some())
+        {
+            blocks.push(("keeper", line.to_owned()));
+        }
+        if crate::harness::backend_profile(backend).is_none() {
+            blocks.push(("send_file", common::send_file::PROMPT_LINE.to_owned()));
+        }
+        blocks
     }
 
     /// The post-turn check the job consumer starts after a done turn in a repo.

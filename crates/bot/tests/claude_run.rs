@@ -79,6 +79,8 @@ struct Fake {
     diff: String,
     memory: bool,
     block: String,
+    /// More static blocks after `block` (`inject_blocks`).
+    extra: Vec<(&'static str, String)>,
     /// (stdout, stderr) per call; the last one repeats.
     outs: Vec<(String, String)>,
     /// The first call fails with a runner error.
@@ -107,6 +109,7 @@ impl Fake {
             diff: String::new(),
             memory: false,
             block: String::new(),
+            extra: Vec::new(),
             outs: vec![(res(), STALE.into())],
             fail_first: false,
             killed_at: None,
@@ -186,8 +189,10 @@ impl TurnEnv for Fake {
     fn end_memory_session(&mut self) {
         self.ended += 1;
     }
-    fn inject_block(&self, _repo: Option<&Path>) -> String {
-        self.block.clone()
+    fn inject_blocks(&self, _repo: Option<&Path>) -> Vec<(&'static str, String)> {
+        let mut blocks = vec![("goal_contracts", self.block.clone())];
+        blocks.extend(self.extra.iter().map(|(n, t)| (*n, t.clone())));
+        blocks
     }
     fn git_diff_stat(&self, _repo: &Path) -> String {
         self.diff.clone()
@@ -855,6 +860,95 @@ fn resumed_turn_strips_unchanged_injected_blocks() {
     );
     turn(&e, &mut f, &format!("two\n\n{BLOCK}"));
     assert_eq!(f.calls[1].stdin, format!("two\n\n{INJECT_UNCHANGED_STUB}"));
+}
+
+/// Design prompt-injections step 2: each static block is stubbed alone with a stub naming it;
+/// a changed one goes whole while the unchanged ones stay stubbed.
+#[test]
+fn dedupe_inject_stubs_each_unchanged_static_block_and_sends_a_changed_one() {
+    use bot::claude::run::{dedupe_inject, inject_stub};
+    let blocks = |keeper: &str| {
+        vec![
+            ("goal_contracts", "[Goal marker]\nC".to_string()),
+            ("owner_emails", "[Owner emails: a@example.com]".to_string()),
+            ("keeper", keeper.to_string()),
+        ]
+    };
+    let prompt = |b: &[(&str, String)]| {
+        let texts: Vec<&str> = b.iter().map(|(_, t)| t.as_str()).collect();
+        format!("[Task]\ndo\n\nGoal state\n\n{}", texts.join("\n\n"))
+    };
+    let first = blocks("KEEP");
+    let (sent, hashes) = dedupe_inject(prompt(&first), &first, false, None, "claude");
+    assert_eq!(sent, prompt(&first), "not resumed: whole");
+    let hashes = hashes.expect("three hashes recorded");
+    assert_eq!(hashes.split(';').count(), 3, "{hashes}");
+    let (sent, _) = dedupe_inject(prompt(&first), &first, true, Some(&hashes), "claude");
+    assert_eq!(
+        sent,
+        format!(
+            "[Task]\ndo\n\nGoal state\n\n{INJECT_UNCHANGED_STUB}\n\n{}\n\n{}",
+            inject_stub("owner_emails"),
+            inject_stub("keeper")
+        )
+    );
+    assert!(inject_stub("keeper").contains("Keeper"));
+    let changed = blocks("KEEP v2");
+    let (sent, _) = dedupe_inject(prompt(&changed), &changed, true, Some(&hashes), "claude");
+    assert!(
+        sent.contains("KEEP v2") && !sent.contains("[Owner emails"),
+        "{sent}"
+    );
+    // Not resumed: everything whole even with matching hashes.
+    let (sent, _) = dedupe_inject(prompt(&first), &first, false, Some(&hashes), "claude");
+    assert_eq!(sent, prompt(&first));
+}
+
+/// A state file from before step 2 holds one bare `inject_hash`: it parses, matches no block,
+/// so the next resumed turn sends every block whole and records the per-block hashes.
+#[test]
+fn old_single_inject_hash_state_parses_and_sends_blocks_whole() {
+    use sha2::{Digest, Sha256};
+    let e = blank();
+    let mut f = inject(Fake::accepted(e.tmp.path()));
+    let old = format!("{:x}", Sha256::digest(BLOCK.as_bytes()));
+    std::fs::write(
+        e.tmp.path().join(CLAUDE_STATE_FILE),
+        format!(r#"{{"turn_base": 0, "prefix_tokens": null, "inject_hash": "{old}"}}"#),
+    )
+    .unwrap();
+    assert_eq!(f.state().inject_hash.as_deref(), Some(old.as_str()));
+    turn(&e, &mut f, &format!("one\n\n{BLOCK}"));
+    assert!(f.calls[0].stdin.contains(BLOCK), "{}", f.calls[0].stdin);
+    turn(&e, &mut f, &format!("two\n\n{BLOCK}"));
+    assert_eq!(f.calls[1].stdin, format!("two\n\n{INJECT_UNCHANGED_STUB}"));
+}
+
+/// Several static blocks through a real claude turn: all stubbed on resume, a compaction turn
+/// records nothing, so the next turn sends them whole.
+#[test]
+fn inject_static_blocks_stubbed_on_resume_and_whole_after_compaction() {
+    let e = blank();
+    let mut f = inject(Fake::accepted(e.tmp.path())).stdouts(&[
+        res(),
+        COMPACTED.to_string() + &res(),
+        res(),
+    ]);
+    f.extra = vec![("keeper", "KEEPER LINE".into())];
+    let p = |t: &str| format!("{t}\n\n{BLOCK}\n\nKEEPER LINE");
+    turn(&e, &mut f, &p("one"));
+    assert_eq!(f.calls[0].stdin, p("one"));
+    turn(&e, &mut f, &p("two"));
+    assert_eq!(
+        f.calls[1].stdin,
+        format!(
+            "two\n\n{INJECT_UNCHANGED_STUB}\n\n{}",
+            bot::claude::run::inject_stub("keeper")
+        )
+    );
+    assert_eq!(f.state().inject_hash, None, "compacted: nothing recorded");
+    turn(&e, &mut f, &p("three"));
+    assert_eq!(f.calls[2].stdin, p("three"), "after compaction: whole");
 }
 
 #[test]

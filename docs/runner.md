@@ -207,14 +207,20 @@ Runs a backend CLI as a subprocess (+ helpers) and the `!kill` command.
        before the seed (feedback theme 9; INFO `rollover: gate answer placed before the seed`).
     3. Run `--force-new`; state reset. Reply led by `size_notice(reason, summary|transcript)` +
        digest line via `with_rollover_notice` (same text as the claude rollover).
-  - Inject dedupe (feedback theme 8, 2026-11-24): `Backends::turn_inject_block(cid)` rebuilds the
-    goal / gates / preferences block `Jobs` appended (`Goals::turn_blocks`);
-    `claude::run::dedupe_inject(prompt, block, resumed, state.inject_hash)` swaps it once for
-    `INJECT_UNCHANGED_STUB` when `resumed` (not force-new / fresh, `main.json` mtime < 30 min =
-    the harness cache-expiry gap, `session_warm`) and the hash in `harness_rollover.json` matches.
-    After the run the hash is saved (`save_inject_hash`) unless the run compacted
-    (`compact_notice`); `!compact` clears it; a rollover resets the whole state. Not for a ping.
-    INFO `inject: block stubbed`; WARN `harness: session age unreadable` (block sent whole).
+  - Inject dedupe (feedback theme 8, 2026-11-24; per block since design prompt-injections step 2,
+    2026-12-07, [prompt-injections](prompt-injections.md#once-per-session-claude-and-anvil-design-step-2)):
+    `Backends::turn_inject_blocks(backend, cid)` rebuilds the static blocks `Jobs` appended:
+    `goal_contracts` (contracts part of `Goals::turn_parts`; the goal / gates / prefs state is
+    never stubbed), `owner_emails`, `keeper` (no `send_file` on Anvil).
+    `claude::run::dedupe_inject(prompt, blocks, resumed, state.inject_hash, "anvil")` replaces
+    each one whose sha256 equals its entry in `harness_rollover.json` `inject_hash`
+    (`name=hash;name=hash...`) by `inject_stub(name)` (`goal_contracts` = `INJECT_UNCHANGED_STUB`)
+    when `resumed` (not force-new / fresh, `main.json` mtime < 30 min = the harness cache-expiry
+    gap, `session_warm`). An old bare hash matches no block: that turn sends all whole.
+    After the run the hashes are saved (`save_inject_hash`) unless the run compacted
+    (`compact_notice`); `!compact` clears them; a rollover resets the whole state. Not for a ping.
+    INFO `op=turn.inject.stubbed backend=anvil blocks=..`; WARN `harness: session age unreadable`
+    (blocks sent whole).
     Tests `harness_rollover::a_resumed_session_gets_the_unchanged_inject_block_as_a_stub`,
     `..::a_rollover_turn_reads_the_gate_answer_before_the_handoff`,
     `..::a_rollover_resends_the_rules_then_the_repo_rules_before_the_seed`; smoke S11.260.

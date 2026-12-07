@@ -658,7 +658,7 @@ impl Injected {
 
     /// Adds `name`'s block; kept in [`BLOCK_ORDER`] whatever order the job adds them in.
     pub fn add(&mut self, name: &'static str, text: &str) {
-        // Stored verbatim: the backend finds the goal block by `contains` (`dedupe_inject`).
+        // Stored verbatim: the backend finds each static block by `rfind` (`dedupe_inject`).
         if text.trim().is_empty() {
             return;
         }
@@ -2268,7 +2268,7 @@ impl Jobs {
         injected.add("memory", &suffix);
         // Repo goal + open gates + preferences blocks, then their marker contracts, joined by
         // blank lines; only inside a repo.
-        // The backend rebuilds the same block (`Goals::turn_blocks`) and stubs it on a resumed
+        // The backend rebuilds the contracts part (`Goals::turn_parts`) and stubs it on a resumed
         // session that already got it unchanged (`claude::run::dedupe_inject`, feedback theme 8).
         if let Some(goals) = self.p.backend.goals() {
             let (gates, prefs) = (self.p.backend.gates(), self.p.backend.preferences());

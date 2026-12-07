@@ -1,6 +1,6 @@
 # Design: fewer stacked per-turn instructions
 
-Status: step 1 (D) built 2026-12-07 (layout: [prompt-injections](../prompt-injections.md#turn-start-blocks)); steps 2-4 not built. Inventory: [prompt-injections](../prompt-injections.md). Measurement: the `op=turn.inject` log line in `crates/bot/src/jobs.rs` `run_job`.
+Status: step 1 (D) built 2026-12-07 (layout: [prompt-injections](../prompt-injections.md#turn-start-blocks)); step 2 (A) built 2026-12-07 as revision 3, claude and Anvil only ([once per session](../prompt-injections.md#once-per-session-claude-and-anvil-design-step-2)); steps 3-4 not built. Inventory: [prompt-injections](../prompt-injections.md). Measurement: the `op=turn.inject` log line in `crates/bot/src/jobs.rs` `run_job`.
 
 ## Problem
 - Up to 14 automatic blocks are added to the owner's message in one turn (memory, goals and markers, multi-item, workspace, suite gate, owner emails, keeper, send_file, output schema, tree watch, skill hint, rules fold, marker feedback, memory nudge).
@@ -84,9 +84,13 @@ Why not A first: a resumed session has edge cases (a stale system prompt, a `/cl
       - A sub-agent's prompt is unchanged by step 2.
       - Sub-agents that the claude CLI starts itself (its Task tool) get their prompt from the CLI, not from the bot.
     - Alternative: run step 0 first (install the build, collect `op=turn.inject` for a week), then build A only if the static blocks are a large share of `chars`.
-  - Test: a block is sent on turn 1, skipped on turn 2, resent on a hash change and on turn N.
-  - Config: `config.example.toml` gets `inject_refresh_turns = 20`, read as `keys::`.
-  - Docs: `docs/config.md`.
+  - Built 2026-12-07 (revision 3):
+    - `claude::run::dedupe_inject(prompt, blocks, resumed, last, backend)` takes `(name, text)` blocks from `Backends::turn_inject_blocks` (`goal_contracts`, `owner_emails`, `keeper`, `send_file`) and stubs each with `inject_stub(name)`. It logs `op=turn.inject.stubbed`.
+    - `goal.rs` `Goals::inject_parts` / `turn_parts` return `(state, contracts)`; only the contracts are passed as a block.
+    - Deviation: no `jobs/injected.rs`, no `injected.json` and no `inject_refresh_turns` key. The per-block hashes live in the existing rollover state field `inject_hash` as `name=hash;...`. An old bare hash matches no block, so one turn after the upgrade sends everything whole. Its reset paths (fresh session, compaction, `!compact`) are unchanged.
+    - Deviation: `op=turn.inject skipped=` is not logged from `run_job`; the backend logs `op=turn.inject.stubbed`.
+    - Tests: `claude_run::dedupe_inject_stubs_each_unchanged_static_block_and_sends_a_changed_one`, `claude_run::old_single_inject_hash_state_parses_and_sends_blocks_whole`, `claude_run::inject_static_blocks_stubbed_on_resume_and_whole_after_compaction`, `goal::inject_parts_split_goal_state_from_marker_contracts`, `backends::claude_resumed_turn_stubs_the_unchanged_goal_block`.
+  - Superseded (revision 1-2): tests for a resend on turn N, and the `inject_refresh_turns` config key.
 - Step 3 (B):
   - Code: `marker_feedback.rs` and `memory_tool.rs` post cards and route buttons, following the `post_turn.rs` and `router.rs` sync-docs pattern.
   - Tests: a click starts the job. Remove the old inline block tests.

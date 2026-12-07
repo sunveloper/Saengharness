@@ -32,9 +32,11 @@ every turn's prompt from the store, never from model memory.
   and preferences (`preference::prefs_block(key, channel, now)`, cap 1200, + `PREF_CONTRACT`);
   prompt = prompt + `\n\n` + `Goals::turn_blocks(key, channel, gates, prefs)` (= `inject_blocks`
   over those siblings): goal block, gates block, prefs block, `GOAL_CONTRACT` (open goal only),
-  `GATE_CONTRACT`, `PREF_CONTRACT`, joined `\n\n`. Runs in `spawn_blocking`. The backends rebuild
-  the same block (`Backends::turn_inject_block`) to stub it on a resumed session that got it
-  unchanged ([claude](claude.md) step 6, [runner](runner.md) Anvil inject dedupe).
+  `GATE_CONTRACT`, `PREF_CONTRACT`, joined `\n\n`. Runs in `spawn_blocking`. `Goals::turn_parts` /
+  `inject_parts` return it as `(state, contracts)`; the contracts are its suffix. The backends
+  rebuild the contracts part (`Backends::turn_inject_blocks`, `goal_contracts`) to stub only it on
+  a resumed session that got it unchanged; the goal / gates / prefs state goes every turn
+  ([claude](claude.md) step 6, [runner](runner.md) Anvil inject dedupe).
   No repo: nothing goal-related is added.
 - Post-turn, before the gate markers: `apply_markers(reply, key, channel)` when the reply holds
   `SAENGHARNESS_GOAL` and is not an error result; lines stripped from what Discord shows.
