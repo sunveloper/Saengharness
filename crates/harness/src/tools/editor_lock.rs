@@ -66,9 +66,15 @@ pub struct EditorGuard {
     root: Option<PathBuf>,
     base: Option<String>,
     advisory: Option<PathBuf>,
+    notice: Option<String>,
 }
 
 impl EditorGuard {
+    /// P8: the one-line notice naming live editors of other sessions; `None` = none.
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
     /// The tree snapshot taken before the child started (its review and attestation base).
     pub fn base_tree(&self) -> Option<&str> {
         self.base.as_deref()
@@ -120,6 +126,7 @@ pub fn take(session_dir: &Path, tree: &Path, agent: &str) -> Result<EditorGuard,
         .as_deref()
         .and_then(|r| common::process::snapshot_tree(r).ok());
     let advisory = root.as_deref().and_then(advisory_path);
+    let mut notice = None;
     if let Some(path) = &advisory {
         let row = Row {
             thread: session_dir
@@ -131,7 +138,10 @@ pub fn take(session_dir: &Path, tree: &Path, agent: &str) -> Result<EditorGuard,
             pid: std::process::id(),
             since,
         };
-        advisory_update(path, |rows| rows.push(row));
+        advisory_update(path, |rows| {
+            notice = others_notice(rows, &row.session);
+            rows.push(row);
+        });
     }
     log(
         Level::Info,
@@ -145,6 +155,28 @@ pub fn take(session_dir: &Path, tree: &Path, agent: &str) -> Result<EditorGuard,
         root,
         base,
         advisory,
+        notice,
+    })
+}
+
+/// P4/P8: the notice naming `rows` (already live) of sessions other than `session`; never a
+/// refusal.
+fn others_notice(rows: &[Row], session: &str) -> Option<String> {
+    let others: Vec<String> = rows
+        .iter()
+        .filter(|r| r.session != session)
+        .map(|r| format!("{} (thread {}, since {})", r.agent, r.thread, r.since))
+        .collect();
+    log(
+        Level::Info,
+        "workspace: other live editors",
+        json!({"op": "workspace.editors_notice", "others": others.len()}),
+    );
+    (!others.is_empty()).then(|| {
+        format!(
+            "Other live editors on this checkout: {}. They may change files you touch: check git status before and after.",
+            others.join(", ")
+        )
     })
 }
 

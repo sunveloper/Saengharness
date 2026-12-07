@@ -1131,6 +1131,10 @@ Phase 2 of [thread-settings](designs/thread-settings.md) (P0-P10, built 2026-12-
   since}` written at take, removed at release; rows whose pid is not running are dropped (Windows
   process census; elsewhere every row is kept). Never refuses; IO error = ERROR
   `op=workspace.advisory`, spawn continues.
+- Editors notice (P8): `editor_lock::take` reads the live rows before adding its own; rows of other
+  sessions become `EditorGuard::notice`, appended as one line to the `agent` tool result:
+  `Other live editors on this checkout: <agent> (thread <thread>, since <since>). They may change files you touch: check git status before and after.`
+  No other rows = no line; never refuses. INFO `op=workspace.editors_notice others=<n>`.
 - Child commit: `shell_guard.rs` `main_only_hit` for a child when `shared_tree()`: `git commit`,
   `stash`, `commit-tree` refused; in place (not main-only) kind `workspace:child_commit`, else
   `shell:main_only_commit`.

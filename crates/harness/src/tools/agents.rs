@@ -1835,6 +1835,7 @@ impl Tool for AgentTool {
             if !base_tree.is_empty() {
                 super::notebook::set_base_tree(&ctx.session_dir, &name, &base_tree);
             }
+            let notice = editor.as_ref().and_then(|g| g.notice()).map(str::to_owned);
             let briefed = brief.map(|b| {
                 let tree = meta.cwd.as_deref().map_or(ctx.cwd.clone(), PathBuf::from);
                 record_brief(
@@ -1857,6 +1858,10 @@ impl Tool for AgentTool {
                 editor,
             )
             .await?;
+            let out = match notice {
+                Some(n) => format!("{out}\n{n}"),
+                None => out,
+            };
             Ok(match note {
                 Some(note) => format!("{note}\n{out}"),
                 None => out,
