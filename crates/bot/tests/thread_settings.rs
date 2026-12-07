@@ -492,7 +492,7 @@ fn thread_settings_prompt_line_in_place_only() {
     assert_eq!(prompt_line(Workspace::Worktree, Some("main"), &[1]), None);
     assert_eq!(
         prompt_line(Workspace::InPlace, Some("main"), &[]).unwrap(),
-        "[Workspace: in-place on branch main. One editing sub-agent at a time, no cwd, no worktree, no merge_branch/merge_main.]"
+        "[Workspace: in-place on branch main. One editing sub-agent at a time, no cwd, no worktree, no merge_branch/merge_main. Edit here first. Before you commit, follow this repo's branch rules and hooks: if they forbid commits on main, create the branch they require (git switch -c <name>) and merge it the way they require.]"
     );
     let shared = prompt_line(Workspace::InPlace, Some("dev"), &[602, 603]).unwrap();
     assert!(
@@ -500,4 +500,21 @@ fn thread_settings_prompt_line_in_place_only() {
         "{shared}"
     );
     assert!(shared.is_ascii());
+}
+
+/// D1 (repo-branch-rules): on `main`/`master` the in-place line tells the LLM to follow the
+/// repo's branch rules and hooks before committing; a work branch or an unknown branch gets none.
+#[test]
+fn thread_settings_prompt_line_names_the_repo_branch_rule_on_main_only() {
+    for b in ["main", "master"] {
+        let line = prompt_line(Workspace::InPlace, Some(b), &[602]).unwrap();
+        let want = format!(
+            " Edit here first. Before you commit, follow this repo's branch rules and hooks: if they forbid commits on {b}, create the branch they require (git switch -c <name>) and merge it the way they require.]"
+        );
+        assert!(line.ends_with(&want), "{line}");
+    }
+    for b in [Some("feature/x"), Some("2026-12-07-101010"), None] {
+        let line = prompt_line(Workspace::InPlace, b, &[]).unwrap();
+        assert!(!line.contains("branch rules"), "{line}");
+    }
 }

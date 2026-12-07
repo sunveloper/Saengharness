@@ -1167,9 +1167,34 @@ Phase 2 of [thread-settings](designs/thread-settings.md) (P0-P10, built 2026-12-
   `assets/roles/orchestrator.md` and `skills/role-orchestrator/SKILL.md` `## In-place workspace`;
   repo-agnostic exceptions in `assets/prompts/{backend_rules,sub_agent_rules}.md` and
   `skills/self-repair/SKILL.md`.
+- Repo branch rules in place ([repo-branch-rules](designs/repo-branch-rules.md) D1, built; no bot
+  guard, the LLM follows the repo's rules): on `main`/`master` `thread_settings::prompt_line` appends
+  `Edit here first. Before you commit, follow this repo's branch rules and hooks: if they forbid
+  commits on <b>, create the branch they require (git switch -c <name>) and merge it the way they
+  require.`; any other branch or an unknown one gets none. Same rule in SKILL `## In-place
+  workspace` step 5 and `backend_rules.md`. Side effect: the owner's checkout (and every other
+  in-place thread on it) moves to the new branch; the per-turn line reads the branch fresh each
+  turn; switching back to `main` after the merge follows the repo's rules. A child's commit a hook
+  rejects for its branch name: the coder reports `Blocked:` (`assets/roles/coder.md`), the
+  orchestrator runs `git branch -m <old> <new>` and sends a revision (SKILL `## Merge and
+  handover` step 7).
+- Renamed integration branch ([repo-branch-rules](designs/repo-branch-rules.md) D2, built):
+  `common::orchestrator_turn::live_work_branch(task)` = the live branch of `work_dir` when the
+  recorded `work_branch` no longer exists and the tree is on a named non-main branch, else the
+  recorded name (a plain switch to another existing branch keeps the recorded name and its
+  refusals); INFO `op=orchestrator.branch_renamed old new dir`; never written back to `turn.json`.
+  Callers: `merge_branch` own-tree check, `merge_main` prepare/approved merge, notebook handover
+  text, bot `phase` integration cleanup. Tests: common
+  `orchestrator_turn::live_work_branch_follows_a_rename_and_falls_back_to_the_recorded_name`,
+  harness `merge::{merge_branch_follows_a_renamed_integration_branch,
+  merge_main_lands_and_pushes_a_renamed_integration_branch}`, bot
+  `orchestrator_phase::a_renamed_empty_integration_branch_is_removed_at_close`.
 - Known limits: the env is a convention (a hand-set env passes the hooks; the push card is the
-  hard gate); owner edits during a task mix with the agent's (the card says so; the drift base
-  hides only edits before intake).
+  hard gate); a worktree branch name `YYYY-MM-DD-HHMMSS` is hardcoded
+  (`phase::integration_worktree`, `worktree::next_free_name`): a repo hook that rejects it is
+  handled by the orchestrator's `git branch -m` (SKILL `## Merge and handover` step 7); owner edits
+  during a task mix with the agent's (the card says so; the drift base hides only edits before
+  intake).
 - Tests: harness `tools_agents::{in_place_bare_editing_child_is_allowed_and_cwd_new_is_refused,
   editor_lock_refuses_a_second_editor_fg_and_bg_but_not_a_reader, editor_lock_is_released_after_kill,
   editor_lock_advisory_file_drops_stale_rows_and_never_refuses,
@@ -1180,7 +1205,8 @@ Phase 2 of [thread-settings](designs/thread-settings.md) (P0-P10, built 2026-12-
   common `rule_hook_r7::{push_in_place_is_the_always_card_kind_for_every_top_level_push,
   push_in_place_off_keeps_the_worktree_push_rules}`; bot
   `orchestrator_phase::orchestrator_phase_in_place_*`,
-  `backends::thread_settings_env_and_prompt_line_agree_with_the_stored_workspace`, lib
+  `backends::thread_settings_env_and_prompt_line_agree_with_the_stored_workspace`,
+  `thread_settings::thread_settings_prompt_line_names_the_repo_branch_rule_on_main_only`, lib
   `multi_item::tests::an_in_place_turn_gets_one_editor_at_a_time_and_no_worktree`.
 
 ## Unattended approvals

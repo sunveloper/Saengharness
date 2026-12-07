@@ -442,6 +442,25 @@ fn a_task_on_main_gets_an_integration_worktree_and_an_empty_one_is_removed() {
     );
 }
 
+/// repo-branch-rules D2: the integration branch renamed after spawn (`git branch -m`): the close
+/// removes the worktree and the renamed branch, not the recorded name.
+#[test]
+fn a_renamed_empty_integration_branch_is_removed_at_close() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, _) = repo(tmp.path());
+    git(&repo, &["checkout", "-q", "-B", "main"]);
+    let s = tmp.path().join("s1");
+    phase::on_owner_turn_in(&s, "add x", Some(&repo));
+    let task = phase::state(&s).unwrap();
+    let wt = PathBuf::from(&task.work_dir);
+    git(&wt, &["branch", "-m", "feature/x"]);
+    handover_file(&s);
+    assert!(phase::on_turn_end(&s).is_some());
+    assert!(!wt.exists(), "worktree removed");
+    assert_eq!(git(&repo, &["branch", "--list", "feature/x"]), "");
+    assert_eq!(git(&repo, &["branch", "--list", &task.work_branch]), "");
+}
+
 /// Thread-settings P3/P9: in place, an owner turn on main opens the task with no integration
 /// worktree and stores `base_tree` = the tree snapshot including the owner's uncommitted edit; an
 /// open task never gets one later, the turn end and the close remove nothing, and the next task

@@ -235,11 +235,13 @@ pub fn on_owner_turn_at(
     // The task was not stored: nothing would ever remove the fresh worktree and branch.
     if let Some(main) = repo.filter(|_| !next.work_dir.is_empty()) {
         // unlink_links logs its own ERROR; Err keeps the worktree (never --force over a link).
+        // Read before the worktree goes: a removed tree falls back to the recorded name.
+        let branch = common::orchestrator_turn::live_work_branch(&next);
         let removed = common::worktree_include::unlink_links(main, Path::new(&next.work_dir))
             .and_then(|_| git_in(main, &["worktree", "remove", "--force", &next.work_dir]))
-            .and_then(|_| git_in(main, &["branch", "-D", &next.work_branch]));
+            .and_then(|_| git_in(main, &["branch", "-D", &branch]));
         if let Err(error) = removed {
-            tracing::error!(op = "orchestrator.worktree", dir = %next.work_dir, branch = %next.work_branch, %error, next = "worktree and branch left for the owner", "orchestrator: integration worktree not cleaned after a failed task store");
+            tracing::error!(op = "orchestrator.worktree", dir = %next.work_dir, %branch, %error, next = "worktree and branch left for the owner", "orchestrator: integration worktree not cleaned after a failed task store");
         }
     }
     None
@@ -359,6 +361,7 @@ fn remove_empty_integration(
     if task.work_dir.is_empty() || task.work_branch.is_empty() {
         return None;
     }
+    let branch = common::orchestrator_turn::live_work_branch(task);
     let dir = Path::new(&task.work_dir);
     let found = common::worktree_gc::main_worktree(dir)
         .ok_or_else(|| "no main worktree".to_owned())
@@ -369,12 +372,12 @@ fn remove_empty_integration(
     let (main_dir, main_branch) = match found {
         Ok(m) => m,
         Err(error) => {
-            tracing::warn!(op = "orchestrator.worktree", dir = %task.work_dir, branch = %task.work_branch, %error, next = "integration branch kept", "orchestrator: integration branch not checked");
+            tracing::warn!(op = "orchestrator.worktree", dir = %task.work_dir, %branch, %error, next = "integration branch kept", "orchestrator: integration branch not checked");
             return None;
         }
     };
-    let outcome = try_remove(session_dir, &main_dir, dir, &task.work_branch, &main_branch);
-    tracing::info!(op = "orchestrator.worktree", dir = %task.work_dir, branch = %task.work_branch, into = %main_branch, outcome = ?outcome, "orchestrator: integration worktree checked");
+    let outcome = try_remove(session_dir, &main_dir, dir, &branch, &main_branch);
+    tracing::info!(op = "orchestrator.worktree", dir = %task.work_dir, %branch, into = %main_branch, outcome = ?outcome, "orchestrator: integration worktree checked");
     Some(outcome)
 }
 
@@ -459,6 +462,7 @@ pub fn on_thread_gone(session_dir: &Path) -> Option<Vec<String>> {
     }
     let mut kept = Vec::new();
     let integration = Path::new(&task.work_dir);
+    let work_branch = common::orchestrator_turn::live_work_branch(&task);
     for row in common::worktree_gc::notebook_rows(session_dir) {
         let wt = Path::new(&row.cwd);
         if row.cwd.is_empty()
@@ -475,10 +479,10 @@ pub fn on_thread_gone(session_dir: &Path) -> Option<Vec<String>> {
         if same_dir(&main_dir, wt) {
             continue;
         }
-        let into = if task.work_branch.is_empty() {
+        let into = if work_branch.is_empty() {
             git_in(&main_dir, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default() // silent-ok: an unknown branch keeps the tree (unmerged)
         } else {
-            task.work_branch.clone()
+            work_branch.clone()
         };
         if let common::worktree_gc::Outcome::Kept(reason) =
             try_remove(session_dir, &main_dir, wt, &row.branch, &into)
@@ -489,7 +493,7 @@ pub fn on_thread_gone(session_dir: &Path) -> Option<Vec<String>> {
     if let Some(common::worktree_gc::Outcome::Kept(reason)) =
         remove_empty_integration(session_dir, &task)
     {
-        kept.push(format!("{} {}: {reason}", task.work_dir, task.work_branch));
+        kept.push(format!("{} {}: {reason}", task.work_dir, work_branch));
     }
     archive_task(session_dir);
     set_merge_approval(session_dir, None);

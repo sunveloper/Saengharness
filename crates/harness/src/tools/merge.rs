@@ -299,9 +299,8 @@ impl MergeBranch {
         }
         if own_tree {
             let nb = super::notebook::load(session);
-            let want = [nb.task.work_branch, nb.into_branch]
-                .into_iter()
-                .find(|b| !b.is_empty());
+            let live = common::orchestrator_turn::live_work_branch(&nb.task);
+            let want = [live, nb.into_branch].into_iter().find(|b| !b.is_empty());
             match want {
                 Some(want) if want != into => {
                     return merge_refused(
@@ -979,7 +978,10 @@ pub fn approved_merge(ctx: &ToolCtx) -> Option<String> {
     let repo = request["repo"].as_str().map(str::to_owned);
     let task = super::notebook::load(session).task;
     let (now_branch, work_dir) = match &repo {
-        None => (task.work_branch.clone(), task.work_dir.clone()),
+        None => (
+            common::orchestrator_turn::live_work_branch(&task),
+            task.work_dir.clone(),
+        ),
         Some(r) => (
             worktree::facts(Path::new(r))
                 .and_then(|f| f.branch)
@@ -1104,7 +1106,7 @@ fn prepare(
             }
             (
                 PathBuf::from(&task.work_dir),
-                task.work_branch.clone(),
+                common::orchestrator_turn::live_work_branch(task),
                 None,
             )
         }
