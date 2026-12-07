@@ -811,7 +811,7 @@ mod tests {
         let coder = rules_text(Role::Coder, None);
         let has = |issues: &[String], want: &str| issues.iter().any(|i| i.contains(want));
         // A rule without its tag, and so a guard without a rule.
-        let untagged = coder.replacen(" [guard: worktree]", "", 1);
+        let untagged = coder.replacen(" [guard: worktree] [guard: workspace]", "", 1);
         let issues = pairing_issues(Role::Coder, &untagged);
         assert!(has(&issues, "rule without a guard"), "{issues:?}");
         assert!(has(&issues, "guard `worktree` has no rule"), "{issues:?}");

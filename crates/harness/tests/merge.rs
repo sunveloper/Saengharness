@@ -14,7 +14,7 @@ use harness::tools::notebook::{self, Notebook, NotebookTool, Spawn};
 use harness::tools::{Tool, ToolCtx};
 use serde_json::{Value, json};
 
-use crate::main_only_seam;
+use crate::{in_place_seam, main_only_seam};
 
 const ORCH: &str = "orchestrator";
 const MERGE_TAG: &str = "[guard: merge]";
@@ -2753,4 +2753,64 @@ async fn main_only_merge_main_ask_records_the_diffstat_of_the_patch() {
         "{req}"
     );
     assert_eq!(git(&r.root, &["rev-list", "--count", "HEAD"]), "1");
+}
+
+/// Design thread-settings P6: in place `merge_branch` merges nothing, marks the agent's accepted
+/// items merged and says so `[guard: workspace]`; `merge_main` is refused the same way.
+#[tokio::test]
+async fn in_place_merge_branch_marks_merged_and_merge_main_is_refused() {
+    let r = rig("accepted");
+    let head = git(&r.orch, &["rev-parse", "HEAD"]);
+    let _ip = in_place_seam();
+    let e = error_of(&r.merge("coder-1").await);
+    assert!(e.contains("already in the tree"), "{e}");
+    assert!(e.contains("W1"), "{e}");
+    assert!(e.ends_with("[guard: workspace]"), "{e}");
+    assert_eq!(r.item("W1").status, "merged");
+    assert_eq!(git(&r.orch, &["rev-parse", "HEAD"]), head, "nothing merged");
+    let out = harness::tools::merge::MergeMain
+        .call(json!({}), &r.ctx())
+        .await
+        .unwrap();
+    let e = error_of(&out);
+    assert!(e.contains("no integration branch"), "{e}");
+    assert!(e.ends_with("[guard: workspace]"), "{e}");
+}
+
+/// P3: the bot's `base_tree` in `turn.json` is the drift base: the drift brief diffs it against
+/// the work tree and the handover gate names it.
+#[tokio::test]
+async fn in_place_drift_uses_base_tree() {
+    let r = rig("merged");
+    let path = common::orchestrator_turn::path(&r.session);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        json!({"title": "t", "phase": "implementing", "design_doc": "docs/designs/x.md", "base_tree": "feedc0de"}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        notebook::task_base_tree(&r.session).as_deref(),
+        Some("feedc0de")
+    );
+    let value = json!({"work_item": "DRIFT", "kind": "drift", "goal": "compare"});
+    let mut brief = harness::brief::parse(&value, "reviewer").unwrap();
+    notebook::drift_brief(&r.session, &mut brief);
+    assert!(
+        brief
+            .context
+            .iter()
+            .any(|c| c.starts_with("Diff to review: `git diff feedc0de`")),
+        "{:?}",
+        brief.context
+    );
+    assert!(
+        !brief.context.iter().any(|c| c.contains("..HEAD")),
+        "{:?}",
+        brief.context
+    );
+    // No base_sha, but base_tree set: the handover still needs the drift review.
+    let out = r.notebook(json!({"action": "handover"})).await;
+    let e = error_of(&out);
+    assert!(e.contains("against base feedc0de"), "{e}");
 }

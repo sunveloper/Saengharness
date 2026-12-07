@@ -225,6 +225,28 @@ pub fn full_shell_role() -> bool {
     FULL_SHELL_ROLE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// `in_place` | `worktree` (unset = `worktree`): the thread's workspace, set by the bot on every
+/// harness turn and inherited by children and their shells (docs/designs/thread-settings.md P0).
+pub const WORKSPACE_ENV: &str = "SAENGHARNESS_WORKSPACE";
+
+thread_local! {
+    /// Test seam ([`in_place_for_test`]): overrides [`in_place`] on this thread only.
+    static IN_PLACE_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Test seam: `Some` = in-place on/off for this thread; `None` = read the env again.
+pub fn in_place_for_test(on: Option<bool>) {
+    IN_PLACE_TEST.set(on);
+}
+
+/// This turn works in place: every agent edits the thread's checkout, no worktree (P0). The one
+/// resolver: R7's push arm and `harness::shell_guard::in_place` read it.
+pub fn in_place() -> bool {
+    IN_PLACE_TEST.get().unwrap_or_else(|| {
+        std::env::var(WORKSPACE_ENV).is_ok_and(|v| v.trim() == "in_place") // silent-ok: unset = worktree
+    })
+}
+
 /// Approval kinds (`shell_guard::approval_key` prefix) the owner's prompt orders.
 /// Never `shell:force_push`: an order to push is not an order to force-push.
 pub fn ordered_kinds(owner_prompt: &str) -> Vec<&'static str> {

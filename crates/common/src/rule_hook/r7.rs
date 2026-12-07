@@ -1348,6 +1348,21 @@ fn git_hit(
                     &[&branch()],
                 ));
             }
+            // In-place workspace (design thread-settings P7): every push of the top-level turn,
+            // any branch or remote, waits for the owner's card (`approval::ALWAYS_CARD_KINDS`).
+            if super::in_place() {
+                tracing::info!(
+                    op = "rule_hook.push_in_place",
+                    decision = "card",
+                    "rule hook: in-place push waits for the owner's card"
+                );
+                return Some(refs_hit(
+                    "git push",
+                    Some("shell:push_in_place"),
+                    "in an in-place workspace every push waits for the owner's card".into(),
+                    &[&branch()],
+                ));
+            }
             if let Some(solo) = full {
                 let push_pos = positionals(
                     rest,

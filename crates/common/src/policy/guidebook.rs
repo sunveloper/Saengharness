@@ -7,7 +7,7 @@
 use super::guard::{Access, Verdict, check_read, may_write};
 use super::{
     Class, GUARD_BRIEF, GUARD_FILE_READ, GUARD_FILE_WRITE, GUARD_LANGUAGE, GUARD_MERGE,
-    GUARD_REPORT, GUARD_SHELL, GUARD_TOOLS, GUARD_WORKTREE, Role,
+    GUARD_REPORT, GUARD_SHELL, GUARD_TOOLS, GUARD_WORKSPACE, GUARD_WORKTREE, Role,
 };
 
 /// Who may perform an action.
@@ -145,6 +145,30 @@ pub const GUARD_ROUTES: &[GuardRoute] = &[
         what: "an editing child spawned without its own worktree on its own branch (`cwd: \"new\"`)",
     },
     GuardRoute {
+        id: GUARD_WORKSPACE,
+        kind: "workspace:editor_busy",
+        actors: &[ORCH],
+        what: "in place: a second editing child, or the orchestrator's own file write, while an editor runs (wait with task_output)",
+    },
+    GuardRoute {
+        id: GUARD_WORKSPACE,
+        kind: "workspace:child_cwd",
+        actors: &[ORCH],
+        what: "in place: an editing child given a `cwd` (`new` or a dir); spawn it without `cwd`",
+    },
+    GuardRoute {
+        id: GUARD_WORKSPACE,
+        kind: "workspace:child_commit",
+        actors: &[ORCH],
+        what: "in place: a child's commit or stash in the shared tree; the top-level turn commits at handover",
+    },
+    GuardRoute {
+        id: GUARD_WORKSPACE,
+        kind: "workspace:no_merge",
+        actors: &[ORCH],
+        what: "in place: merge_branch has nothing to merge (it marks accepted items merged) and merge_main has no integration branch; commit at handover",
+    },
+    GuardRoute {
         id: GUARD_LANGUAGE,
         kind: "language:non_english",
         actors: &[ORCH],
@@ -209,6 +233,12 @@ pub const GUARD_ROUTES: &[GuardRoute] = &[
         kind: "shell:force_push",
         actors: &[Actor::Owner],
         what: "a force/mirror/prune/delete push, reset, rename or delete of main/master, or a history rewrite",
+    },
+    GuardRoute {
+        id: GUARD_SHELL,
+        kind: "shell:push_in_place",
+        actors: &[Actor::Owner],
+        what: "an in-place top-level git push: always the owner's card, even unattended (design thread-settings P7)",
     },
     GuardRoute {
         id: GUARD_SHELL,
@@ -309,6 +339,7 @@ pub const OWNER_ONLY: &[&str] = &[
     "shell:push_main_non_solo",
     "merge:main_owner",
     "shell:force_push",
+    "shell:push_in_place",
     "shell:symbolic_ref",
     "shell:main_rewrite",
     "shell:deploy",

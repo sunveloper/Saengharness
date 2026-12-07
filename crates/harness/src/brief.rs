@@ -844,7 +844,7 @@ pub fn diff_facts(tree: &Path, base: &str) -> Result<Facts, String> {
     // main-only repo (design main-only-repos D5): nothing is committed, so the worktree is the
     // only state; diff the base tree against a snapshot of it, and a seeded untracked file reads
     // unchanged instead of an add of a file the base reports deleted.
-    let snap = if crate::shell_guard::main_only() {
+    let snap = if crate::shell_guard::shared_tree() {
         Some(common::process::snapshot_tree(tree)?)
     } else {
         None

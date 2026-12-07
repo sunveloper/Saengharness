@@ -2298,3 +2298,67 @@ async fn a_child_commit_or_stash_is_refused_in_a_main_only_repo() {
         "the orchestrator lands main"
     );
 }
+
+/// Design thread-settings P2: in place a child's commit or stash is refused at layer 3, tagged
+/// `[guard: workspace]`; the orchestrator's own commit is not this rule's business.
+#[tokio::test]
+async fn in_place_child_commit_is_refused() {
+    let r = repo();
+    let _ip = crate::in_place_seam();
+    for command in ["git commit -m x", "git stash"] {
+        let mut turn = coder_turn(&r);
+        let refusal = shell_guard::before_call(
+            &mut turn,
+            Role::Coder,
+            "run_terminal_command",
+            &json!({"command": command}),
+            &r.ctx(),
+        )
+        .expect_err(command);
+        assert_eq!(refusal.layer, 3, "{refusal:?}");
+        assert_eq!(refusal.kind, Some("workspace:child_commit"), "{refusal:?}");
+        assert!(refusal.reason.contains("in-place"), "{refusal:?}");
+        assert!(
+            refusal.reason.ends_with("[guard: workspace]"),
+            "{refusal:?}"
+        );
+    }
+    shell_guard::full_shell_for_test(Some(false));
+    let mut turn = shell_guard::turn_start(Some(Role::Orchestrator), &r.ctx());
+    let out = shell_guard::before_call(
+        &mut turn,
+        Role::Orchestrator,
+        "run_terminal_command",
+        &json!({"command": "git commit -m x"}),
+        &r.ctx(),
+    );
+    shell_guard::full_shell_for_test(None);
+    assert!(
+        out.as_ref()
+            .err()
+            .is_none_or(|e| e.kind != Some("shell:main_only_commit")),
+        "{out:?}"
+    );
+}
+
+/// P1: with full_shell off, the paths an in-place editing child changed are excused from the
+/// parent's turn-end check when its editor lock is released; anything else is still judged.
+#[tokio::test]
+async fn in_place_parent_turn_end_does_not_blame_excused_child_paths() {
+    let r = repo();
+    let ctx = r.ctx();
+    shell_guard::full_shell_for_test(Some(false));
+    let turn = shell_guard::turn_start(Some(Role::Orchestrator), &ctx);
+    let editor = harness::tools::editor_lock::take(&ctx.session_dir, &r.root, "coder-1").unwrap();
+    r.write("src/lib.rs", "child\n");
+    drop(editor);
+    let clean = shell_guard::turn_end(turn, Some(Role::Orchestrator), &ctx);
+    let turn = shell_guard::turn_start(Some(Role::Orchestrator), &ctx);
+    std::fs::write(r.root.join("src/other.rs"), "x\n").unwrap();
+    let caught = shell_guard::turn_end(turn, Some(Role::Orchestrator), &ctx);
+    shell_guard::full_shell_for_test(None);
+    assert_eq!(clean, None, "the child's path is excused");
+    assert_eq!(r.read("src/lib.rs").unwrap(), "child\n");
+    let caught = caught.expect("a change outside the child's is still judged");
+    assert_eq!(caught.paths, ["src/other.rs"], "{caught:?}");
+}
