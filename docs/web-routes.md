@@ -11,12 +11,15 @@ spec for an LLM or Swagger UI: `GET /openapi.yaml` ([OpenAPI](#openapi)).
   `crates/bot/src/lan.rs`. `tests/web_docs.rs` fails when a mounted `.route(..)` is missing from
   `ROUTES`, from this page or from [`openapi.yaml`](openapi.yaml), when a route's LAN flag drifts,
   or when a `src/` file mounts routes but is not in the test's `SOURCES` (`OTHER_SERVERS` =
-  `key_entry.rs`, its own socket).
+  `key_entry.rs`, its own socket). A `{BASE}` route literal resolves to the module's own `BASE`
+  (`kanban_api::BASE`, `keeper::api::BASE`).
 
 ## Routes
 Guard names: **Host** = `kanban_api::local_check` Host/Origin check only; **Secret** = the same plus
 `SAENGHARNESS_API_SECRET` (when set, `X-Api-Secret` or `Authorization: Bearer`) and `application/json`
-on writes (415); **Bearer** = memory API per-launch bearer + loopback Host; **Loopback** = cc-api
+on writes (415); **Keep** = Host/Origin check + per-thread `Authorization: Bearer <SAENGHARNESS_KEEP_TOKEN>`
+(401) + `application/json` on writes ([keeper](keeper.md#http-api)); **Link** = `lan::layer` only, the
+expiring random token in the path is the credential ([out](out.md#file-uploads)); **Bearer** = memory API per-launch bearer + loopback Host; **Loopback** = cc-api
 loopback Host; **Proxy** = `lan::loopback_guard` with `lan: true` (loopback, or a LAN peer's IP
 literal Host). Provider rows exist only while their `[saengharness]` switch is on (`grok_api`,
 `chatgpt_api`, `opencode_api`, `claude_code_api`, `claude_api`); the `/agy/v1` set is retired
@@ -54,6 +57,11 @@ literal Host). Provider rows exist only while their `[saengharness]` switch is o
 | POST | `/v1/web_search` | api | no | Loopback | cc-api Anthropic web search for the harness `web_search` tool (same switch); [cc-api](cc-api.md#routes). |
 | POST | `/api/memory/mem-search` | api | no | Bearer | Memory search (memory MCP). |
 | GET | `/api/memory/observations/by-file` | api | no | Bearer | Observations by file (read gate). |
+| POST | `/api/keep/start` | api | yes | Keep | Start a kept process (only while `[keep] enabled`). |
+| GET | `/api/keep/list` | api | yes | Keep | The thread's kept processes. |
+| POST | `/api/keep/stop` | api | yes | Keep | Stop a kept process. |
+| GET | `/api/keep/log` | api | yes | Keep | Log tail `?name=&lines=` (default 50, max 1000). |
+| GET | `/files/{token}` | file | yes | Link | Download of a file over Discord's cap (`send_file`; TTL `SEND_FILE_LINK_TTL_MIN`). |
 | POST | `/grok/v1/chat/completions` | api | yes | Proxy | Grok chat on the Grok CLI login ([grok](grok.md#routes)). |
 | GET | `/grok/v1/models` | api | yes | Proxy | Grok chat models. |
 | GET | `/grok/v1/usage` | api | yes | Proxy | Grok plan billing/credits. |
