@@ -586,22 +586,20 @@ fn smoke_agy_retries_a_capacity_error_once() {
         "@echo off\r\nmore >nul\r\nif exist \"%~dp0seen\" (echo {\"event\":\"init\",\"init\":{\"model\":\"m\"}} & echo {\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"pong\"}} & exit /b 0)\r\necho x>\"%~dp0seen\"\r\necho {\"event\":\"result\",\"result\":{\"status\":\"ERROR\",\"error\":\"503 No capacity\"}}\r\nexit /b 1\r\n",
     )
     .unwrap();
+    // Read the id from the live table so a model rename never stales this test.
+    let model = bot::agy::profile::MODELS
+        .iter()
+        .find(|m| m.efforts.contains(&"low"))
+        .expect("an agy model with effort low")
+        .id;
     let out = diag_smoke(
         dir.path(),
-        &[
-            "agy",
-            "--model",
-            "gemini-3.8-flash",
-            "--effort",
-            "low",
-            "--jobs",
-            "1",
-        ],
+        &["agy", "--model", model, "--effort", "low", "--jobs", "1"],
     );
     let stdout = text(out.stdout);
     assert!(out.status.success(), "{stdout}{}", text(out.stderr));
     assert!(
-        stdout.contains("OK   gemini-3.8-flash low     (retried) pong [m]"),
+        stdout.contains(&format!("OK   {model:<16} low     (retried) pong [m]")),
         "{stdout}"
     );
 }

@@ -21,8 +21,9 @@ pub const PASSWORD_KEY: StrKey = keys::SAENGHARNESS_LAN_PASSWORD;
 /// `[saengharness] api_secret`: the Bearer a non-loopback caller may present instead of the Basic
 /// password, so an OpenAI-compatible client (no Basic support) reaches the provider routes.
 pub const SECRET_KEY: StrKey = keys::SAENGHARNESS_API_SECRET;
-/// Path prefixes a LAN peer never reaches: the Claude subscription proxy and the memory API.
-pub const LOOPBACK_ONLY: [&str; 2] = ["/v1", "/api/memory"];
+/// Path prefixes a LAN peer never reaches: the Claude subscription proxy, the memory API and the
+/// keeper API (its only client is the backend child on this machine, `SAENGHARNESS_KEEP_URL`).
+pub const LOOPBACK_ONLY: [&str; 3] = ["/v1", "/api/memory", "/api/keep"];
 
 /// Request extension: a non-loopback peer that passed [`layer`].
 #[derive(Clone, Copy, Debug)]
