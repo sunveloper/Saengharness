@@ -14,6 +14,7 @@ use bot::backends::{AccountEnv, Backends, Both, Deps, Spawn, auth_hint, claude_c
 use bot::job_phase::JobPhases;
 use bot::kill_job::JobProcs;
 use bot::memory_inject::MemoryInject;
+use bot::model_resolve::ThreadStore as _;
 use bot::runner::{RunEnd, RunHooks, RunOutput, Tick, Verdict};
 use bot::session::SessionStore;
 use bot::session::pending::{Marker, Pending};
@@ -4875,4 +4876,75 @@ fn a_non_agy_thread_never_runs_the_agy_probe() {
     let _ = r.backends.usage_limits("claude", CID);
     let _ = r.backends.card_meter("claude", CID);
     assert!(!dir.path().join("calls").exists());
+}
+
+const PROMPTS: &[(&str, &str)] = &[("GLM-test.md", "made-up system prompt")];
+
+/// Design model-system-prompts D4: the first bare-anvil turn pins the config's pick (name or
+/// `-`), a later config change never reaches the thread, an embedded pin hands the harness
+/// `<session dir>/system_prompt.md` holding the text, a `-` or no-longer-embedded pin sets no env.
+#[test]
+fn harness_pins_the_system_prompt_on_the_first_turn_and_hands_its_file_to_the_run() {
+    bot::system_prompts::set_embedded_for_thread(Some(PROMPTS));
+    let r = rig_with(&[KEY], &harness_ok("ok"), "");
+    write_config(
+        &r,
+        &format!("{PROFILES}\n[anvil]\nsystem_prompt = \"GLM-test.md\"\n"),
+    );
+    r.backends.run("anvil", "one", CID, JOB);
+    assert_eq!(
+        r.sessions.read_pin(CID, "system_prompt").as_deref(),
+        Some("GLM-test.md")
+    );
+    let file = r.sessions.dir(CID).join("system_prompt.md");
+    let seen = r.seen.lock().unwrap()[0].clone();
+    assert_eq!(
+        env_of(&seen, bot::harness::SYSTEM_PROMPT_FILE_ENV).as_deref(),
+        file.to_str()
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), "made-up system prompt");
+    // A later pick (here: none) never reaches the running thread.
+    write_config(&r, &format!("{PROFILES}\n[anvil]\nsystem_prompt = \"\"\n"));
+    r.backends.run("anvil", "two", CID, JOB);
+    assert_eq!(
+        r.sessions.read_pin(CID, "system_prompt").as_deref(),
+        Some("GLM-test.md")
+    );
+    let seen = r.seen.lock().unwrap()[1].clone();
+    assert_eq!(
+        env_of(&seen, bot::harness::SYSTEM_PROMPT_FILE_ENV).as_deref(),
+        file.to_str()
+    );
+    bot::system_prompts::set_embedded_for_thread(None);
+}
+
+#[test]
+fn harness_pins_a_dash_without_a_pick_and_sets_no_env_for_a_dash_or_a_missing_file() {
+    bot::system_prompts::set_embedded_for_thread(Some(PROMPTS));
+    let r = rig_with(&[KEY], &harness_ok("ok"), "");
+    r.backends.run("anvil", "one", CID, JOB);
+    assert_eq!(
+        r.sessions.read_pin(CID, "system_prompt").as_deref(),
+        Some("-")
+    );
+    // The pick set later does not reach this thread.
+    write_config(
+        &r,
+        &format!("{PROFILES}\n[anvil]\nsystem_prompt = \"GLM-test.md\"\n"),
+    );
+    r.backends.run("anvil", "two", CID, JOB);
+    assert_eq!(
+        r.sessions.read_pin(CID, "system_prompt").as_deref(),
+        Some("-")
+    );
+    for seen in r.seen.lock().unwrap().iter() {
+        assert_eq!(env_of(seen, bot::harness::SYSTEM_PROMPT_FILE_ENV), None);
+    }
+    assert!(!r.sessions.dir(CID).join("system_prompt.md").exists());
+    // A pinned name the exe no longer embeds: WARN, turn goes on, no env.
+    r.sessions.set_pin(CID, "system_prompt", Some("gone.md"));
+    r.backends.run("anvil", "three", CID, JOB);
+    let seen = r.seen.lock().unwrap()[2].clone();
+    assert_eq!(env_of(&seen, bot::harness::SYSTEM_PROMPT_FILE_ENV), None);
+    bot::system_prompts::set_embedded_for_thread(None);
 }

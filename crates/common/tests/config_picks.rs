@@ -207,6 +207,7 @@ fn the_list_holds_the_dashboard_picks_and_the_key_card() {
         names,
         [
             "[anvil] default_profile",
+            "[anvil] system_prompt",
             "[provider_*] last_profile",
             "[provider_*] api_key",
             "[profile_*] effort",

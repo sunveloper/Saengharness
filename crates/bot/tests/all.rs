@@ -183,6 +183,7 @@ mod startup_task;
 mod state;
 mod state_sync;
 mod storage_cleanup;
+mod system_prompts;
 mod tag_block;
 mod terminal;
 mod thread_naming;
