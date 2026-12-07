@@ -33,14 +33,25 @@ fn rust_files(dir: &Path, found: &mut Vec<PathBuf>) {
 #[test]
 fn only_thread_presence_calls_out_presence() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    // out.rs holds the `Out` methods, their Discord trait impls and their unit tests.
-    let allowed = [src.join("out.rs"), src.join("thread_presence.rs")];
+    let (out_rs, presence_rs) = (src.join("out.rs"), src.join("thread_presence.rs"));
     let mut files = Vec::new();
     rust_files(&src, &mut files);
     let mut hits = Vec::new();
-    for file in files.iter().filter(|f| !allowed.contains(f)) {
+    for file in files.iter().filter(|f| **f != presence_rs) {
         let text = std::fs::read_to_string(file).expect("read source");
+        let plumbing = *file == out_rs;
         for (n, line) in text.lines().enumerate() {
+            // out.rs: the `Out` methods delegate to the Discord trait; its unit tests drive the
+            // twilight impl. Any other call there is a decision and must go through presence.
+            if plumbing && line.trim() == "mod tests {" {
+                break;
+            }
+            if plumbing
+                && (line.contains("self.discord.channel_state(")
+                    || line.contains("self.discord.threads("))
+            {
+                continue;
+            }
             if line.contains(".channel_state(") || line.contains(".threads(") {
                 hits.push(format!("{}:{}", file.display(), n + 1));
             }
