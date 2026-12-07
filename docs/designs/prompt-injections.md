@@ -70,6 +70,13 @@ Why not A first: a resumed session has edge cases (a stale system prompt, a `/cl
     - Cost: touches 5 backend turn paths plus `goal.rs` (size L); each backend's resume detection is a new place for a regression.
     - Risk: compaction or the CLI's own context trimming can drop a block the bot believes was sent. The model then works without it until the next refresh (up to `inject_refresh_turns` turns). `dedupe_inject` already handles this for claude and Anvil; agy, grok and codex expose no compaction signal.
     - Risk: step 1 (D) already separates the task from the procedure text. The extra gain from A is unproven until step 0 data exists.
+    - Compaction facts (checked 2026-12-07):
+      - claude: `claude/run.rs` reads `compacted(&out.stdout)` after the turn and then does not record the hash (`inject_hash.filter(|_| !was_compacted)`).
+      - Anvil: `harness_turn.rs` calls `save_inject_hash(.., inject_hash.filter(|_| !compacted))`.
+      - In both, the next turn sends the full block again. The block is missing only from the compaction point to the end of that turn.
+      - The claude SessionStart "compact" hook re-prints the repo rules (`repo_rules_context`), not the inject blocks.
+      - agy, grok and codex give no compaction signal.
+    - Revision 3 scope: skip static blocks on claude and Anvil only, through the existing `dedupe_inject` path. agy, grok and codex always get the full prompt. No `inject_refresh_turns` key: the compaction reset replaces the refresher. Files: `jobs.rs`, `claude/run.rs`, `backends/harness_turn.rs`, `goal.rs`, docs.
     - Alternative: run step 0 first (install the build, collect `op=turn.inject` for a week), then build A only if the static blocks are a large share of `chars`.
   - Test: a block is sent on turn 1, skipped on turn 2, resent on a hash change and on turn N.
   - Config: `config.example.toml` gets `inject_refresh_turns = 20`, read as `keys::`.
