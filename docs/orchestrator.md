@@ -1100,8 +1100,9 @@ Phase 2 of [thread-settings](designs/thread-settings.md) (P0-P10, built 2026-12-
   multi-item block read it. Migration `WORKSPACE_SCHEMA` adds `workspace` and `collisions_ok`;
   phase-1 rows become `worktree`. New-thread default: [dispatch](dispatch.md) `!settings`.
 - Env: `bot::harness::orchestrator_env` passes `SAENGHARNESS_WORKSPACE=in_place|worktree`
-  (`WORKSPACE_ENV`) to every harness turn, orchestrator and base3; children and git hooks inherit
-  it. Harness reader `shell_guard::in_place()` = `common::rule_hook::in_place()`; test seam
+  (`WORKSPACE_ENV`) to every harness turn, orchestrator and base3; children inherit it;
+  the harness shell's `terminal::scrub_env` drops it, so a hook run by an agent's `git commit` does not see it
+  (corrected 2026-12-07, [check-branch](dev-scripts.md#check-branch) gap). Harness reader `shell_guard::in_place()` = `common::rule_hook::in_place()`; test seam
   `shell_guard::in_place_for_test` (also seen by R7). `shell_guard::shared_tree()` =
   `main_only() || in_place()`: child leaves changes uncommitted, diff base = tree snapshot
   (`brief::diff_facts`, `agents.rs` `main_only_line` coder text `Leave changes uncommitted: never

@@ -1095,3 +1095,41 @@ this page is only for what bites every task. Append; correct a fact only with "(
   test reads the id from `MODELS`. Lesson: tests name models from the live table, never a literal.
 - Brief gotcha: root-package tests aggregate under `--test all` (`tests/diag_cli.rs` is a module);
   the `agent` tool refuses `--test diag_cli`.
+
+## In-place commit on main refused: the harness shell scrubs `SAENGHARNESS_WORKSPACE` (2026-12-07)
+- Symptom: in an in-place thread the orchestrator's `git commit` on `main` failed
+  `check-branch: direct commit on main is not allowed; commit on a YYYY-MM-DD-HHMMSS branch, then merge it into main`.
+  `env` in that shell listed only `SAENGHARNESS_KEEP_*`, `SAENGHARNESS_SCRATCH`.
+- Root cause (confirmed by code): `bot::harness::orchestrator_env` sets `SAENGHARNESS_WORKSPACE=in_place` on
+  the harness process, but `run_terminal_command` spawns with `env_clear()` + `terminal::scrub_env`, which drops
+  every `SAENGHARNESS_` var outside `KEPT_ENV_VARS` (`crates/harness/src/tools/terminal.rs` ~710). The
+  hook never sees the env, so the in-place exception ([check-branch](dev-scripts.md#check-branch)) cannot fire.
+- Fix used: `git switch -c <YYYY-MM-DD-HHMMSS>`, commit and push there, then `cargo xtask merge <branch>`
+  on the owner's order; switch the main checkout back to `main` before the merge. Not fixed in code: adding
+  `SAENGHARNESS_WORKSPACE` to `KEPT_ENV_VARS` would let the hook pass; needs an owner decision.
+- Lesson: in place, plan for the branch route; never set the env by hand to get past the hook.
+
+## Tracked asset files changed tests that read the build-time embed (2026-12-07)
+- Symptom: after `assets/system-prompts/*.md` were committed, `cargo xtask test --all` on main `388b30d`:
+  `6567 passed, 7 failed`, all `bot/dashboard::*`, e.g. left `[.., "model", "sysprompt"]` right `[.., "model"]`.
+- Root cause (confirmed): `crates/bot/build.rs` embeds every file in the dir; the dashboard adds the 📝 row
+  when the list is non-empty. The tests were written while the dir held only `.gitkeep`; the filtered runs
+  during the feature passed for the same reason.
+- Fix (`9ed15a3`): `tests/dashboard.rs` `rig_with` sets `system_prompts::set_embedded_for_thread(Some(&[]))`;
+  the 4 system prompt tests set `PROMPTS` after `rig_on`. `dashboard` 106 passed.
+- Lesson: a test that reads a build-time embed pins its own list through the seam in the shared rig,
+  never the real dir; rerun the touched filters after committing owner assets into an embedded dir.
+
+## Agent `cargo xtask merge` in the main checkout: works now, switch back to `main` first (2026-12-07)
+- Three merges ran clean from the in-place orchestrator shell (`388b30d`, `5759a76`, `91c5c46`): no HEAD-guard
+  stop (the 2026-12-05 entry above is from the worktree mode, `full_shell` judged nothing here).
+- Steps: `git switch main` (tree clean), `cargo xtask merge <branch>`; it rebases a branch behind
+  `origin/main` itself (`rebased onto origin/main`), pushes main, deletes remote, worktree and local branch.
+
+## Flaky under full-suite load: `common/worktree_gc::sweep_removes_old_merged_orphans_skips_young_and_keeps_unmerged` (2026-12-08)
+- Symptom: `cargo xtask test --all` on main `91c5c46`: `6573 passed, 1 failed`; the sweep removed
+  `young` along with `old` (`crates/common/tests/worktree_gc.rs:375`). Alone: `1 passed`.
+- Root cause (suspected, not reproduced): the test sleeps 1.5 s, creates `young`, then sweeps with
+  `min_age` 1 s against the worktree dir mtime (`worktree_gc::sweep_orphans` ~340). Under load more than
+  1 s can pass between `add(young)` and the sweep, so `young` reads old.
+- Open: widen the margin (larger `min_age` and sleeps) or set `young`'s mtime to the future; not done.
