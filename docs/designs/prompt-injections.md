@@ -65,6 +65,12 @@ Why not A first: a resumed session has edge cases (a stale system prompt, a `/cl
   - Goals block: `goal.rs` `inject_blocks` joins the state and the contracts into one string. It must return them as two parts, so the contracts can be skipped and the state is still sent every turn.
   - Files: `jobs.rs`, `jobs/injected.rs`, `claude/run.rs`, `backends/{harness_turn,agy_turn,grok_turn,codex_turn}.rs`, `goal.rs`, config, docs.
   - Superseded first plan: `run_job` skips on its own, and `/clear` resets the store.
+  - Trade-offs (owner asked 2026-12-07):
+    - Gain: blocks 2 (contracts part), 6, 7 and 8 are sent once per session instead of every turn. Their size is unmeasured; the estimate is 1-3k chars per turn, and the contracts are most of it. The model sees fewer repeated rules beside the task.
+    - Cost: touches 5 backend turn paths plus `goal.rs` (size L); each backend's resume detection is a new place for a regression.
+    - Risk: compaction or the CLI's own context trimming can drop a block the bot believes was sent. The model then works without it until the next refresh (up to `inject_refresh_turns` turns). `dedupe_inject` already handles this for claude and Anvil; agy, grok and codex expose no compaction signal.
+    - Risk: step 1 (D) already separates the task from the procedure text. The extra gain from A is unproven until step 0 data exists.
+    - Alternative: run step 0 first (install the build, collect `op=turn.inject` for a week), then build A only if the static blocks are a large share of `chars`.
   - Test: a block is sent on turn 1, skipped on turn 2, resent on a hash change and on turn N.
   - Config: `config.example.toml` gets `inject_refresh_turns = 20`, read as `keys::`.
   - Docs: `docs/config.md`.
