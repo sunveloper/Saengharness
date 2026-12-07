@@ -457,6 +457,13 @@ cargo xtask check-push     # .githooks/pre-push, git's push lines on stdin
   Fail lines: `check-branch: direct commit on main is not allowed; commit on a YYYY-MM-DD-HHMMSS branch, then merge it into main (docs/dev-scripts.md#check-branch)`,
   `check-branch: <name>: branch name must be YYYY-MM-DD-HHMMSS (e.g. 2026-10-26-105737) (...)`,
   `check-branch: detached HEAD; ...`. Pass: `check-branch ok: branch <name>` / `check-branch ok: merge commit on main`.
+- In-place exception (owner 2026-12-07, [thread-settings](designs/thread-settings.md) P7 rev 5):
+  env `SAENGHARNESS_WORKSPACE=in_place` (set by the bot on an in-place thread's harness turn,
+  inherited by its hooks) lets `check-branch` pass a direct commit on `main`
+  (`check-branch ok: in-place commit on main`) and `check-push` pass direct commits on
+  `refs/heads/main`. Deleting `main`, the name rule and the behind-`origin/main` check stay.
+  Known limit: the env is a convention, not a secret; a shell that sets it by hand passes the
+  hook. The harness push card (`shell:push_in_place`) is the hard gate.
 - `check-push`, per stdin line `<local ref> <local oid> <remote ref> <remote oid>`:
   `refs/heads/main` — deletion rejected; every commit of
   `git rev-list --first-parent --parents <local> --not <remote oid>` (new remote main:

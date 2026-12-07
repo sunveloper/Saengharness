@@ -9,7 +9,7 @@ line endings, hook output, coverage seams); add a lesson there when one bites yo
 - `origin` = `https://github.com/sunveloper/Saengharness` (public; recreated 2026-12-04, its history starts there with one commit).
 - Commit ids written in docs and comments up to 2026-12-04 belong to deleted history and resolve nowhere:
   search the text or the date instead.
-- Own branch per task (owner, 2026-10-26): before the first code edit, create a branch named
+- Own branch per task (owner, 2026-10-26; worktree threads only): before the first code edit, create a branch named
   `YYYY-MM-DD-HHMMSS` (local time) in its own worktree:
   `git worktree add ../saengharness-wt/<branch> -b <branch> origin/main` ([worktrees](docs/worktrees.md)).
   Never `git switch` in the main checkout: it stays on `main` for the owner. Work, commit and
@@ -19,6 +19,9 @@ line endings, hook output, coverage seams); add a lesson there when one bites yo
   worktree and local branch; [merge](docs/dev-scripts.md#merge)). Hooks enforce
   it: `check-branch` (pre-commit) and `check-push` (pre-push)
   ([check-branch](docs/dev-scripts.md#check-branch)).
+  Exception (owner, 2026-12-07): an in-place thread (Saengharness thread settings, env
+  `SAENGHARNESS_WORKSPACE=in_place`) commits on the checked-out branch, `main` included, and
+  pushes only after the owner's push card.
 - Commits allowed since M3 (owner gate, 2026-10-22); overrides the global commit rule.
 - Commit right after each verified change (tests green); stage only the paths you
   changed (`git add <paths>`, never `-A` unless the owner says "all files" / "ทุกไฟล์"); push
