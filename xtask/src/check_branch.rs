@@ -3,7 +3,9 @@
 //!        cargo xtask check-push   (run by `.githooks/pre-push`, push lines on stdin)
 //! (docs/dev-scripts.md#check-branch). Work branches are named `YYYY-MM-DD-HHMMSS`; `main` takes
 //! no direct commit: only a merge commit (`git merge --no-ff <branch>`); a work branch push must
-//! contain `origin/main` (fetched first; else rebase + `--force-with-lease`). Checks the git repo of
+//! contain `origin/main` (fetched first; else rebase + `--force-with-lease`). Env
+//! `SAENGHARNESS_WORKSPACE=in_place` (an in-place thread) allows direct commits on `main` and
+//! their push. Checks the git repo of
 //! the cwd, so the hook smoke can run it on a temp repo.
 
 use crate::util;
@@ -21,7 +23,7 @@ pub fn run(_root: &Path, args: &[String]) -> Result<i32, String> {
     // silent-ok: symbolic-ref fails on a detached HEAD, which commit_verdict rejects
     let branch = util::git(cwd, &["symbolic-ref", "--short", "-q", "HEAD"]).ok();
     let merging = util::git(cwd, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_ok();
-    match commit_verdict(branch.as_deref().map(str::trim), merging) {
+    match commit_verdict(branch.as_deref().map(str::trim), merging, in_place()) {
         Ok(ok) => {
             println!("check-branch ok: {ok}");
             Ok(0)
@@ -41,7 +43,7 @@ pub fn run_push(_root: &Path, args: &[String]) -> Result<i32, String> {
     std::io::stdin()
         .read_to_string(&mut input)
         .map_err(|e| format!("cannot read push lines from stdin: {e}"))?;
-    let failures = push_verdicts(Path::new("."), &input)?;
+    let failures = push_verdicts(Path::new("."), &input, in_place())?;
     for line in &failures {
         println!("{line}");
     }
@@ -52,8 +54,17 @@ pub fn run_push(_root: &Path, args: &[String]) -> Result<i32, String> {
     Ok(0)
 }
 
+/// In-place thread (docs/designs/thread-settings.md P7 rev 5): the harness turn's shell, and so
+/// every hook it runs, inherits `SAENGHARNESS_WORKSPACE=in_place`.
+/// ponytail: the env is a convention, not a secret; the harness push card is the hard gate.
+fn in_place() -> bool {
+    // config-ok: per-turn signal the bot sets for a harness turn, not a setting
+    std::env::var("SAENGHARNESS_WORKSPACE").is_ok_and(|v| v == "in_place")
+}
+
 /// The per-line push verdicts of [`run_push`]: one failure line per rejected ref update.
-fn push_verdicts(cwd: &Path, input: &str) -> Result<Vec<String>, String> {
+/// `in_place` lets direct commits onto `main` through (deleting it stays refused).
+fn push_verdicts(cwd: &Path, input: &str, in_place: bool) -> Result<Vec<String>, String> {
     let mut failures = Vec::new();
     for line in input.lines().filter(|l| !l.trim().is_empty()) {
         let Some(push) = parse_push_line(line) else {
@@ -63,6 +74,7 @@ fn push_verdicts(cwd: &Path, input: &str) -> Result<Vec<String>, String> {
             Some(MAIN) if is_zero(push.local_oid) => {
                 Some("deleting main is not allowed".to_owned())
             }
+            Some(MAIN) if in_place => None,
             Some(MAIN) => {
                 let range = if is_zero(push.remote_oid) {
                     vec![push.local_oid, "--not", "--remotes"]
@@ -136,11 +148,13 @@ pub fn branch_ok(name: &str) -> bool {
     (1..=12).contains(&mo) && (1..=31).contains(&d) && h < 24 && mi < 60 && s < 60
 }
 
-/// Ok(summary) or Err(reason) for a commit on `branch` (None = detached HEAD).
-fn commit_verdict(branch: Option<&str>, merging: bool) -> Result<String, String> {
+/// Ok(summary) or Err(reason) for a commit on `branch` (None = detached HEAD); `in_place`
+/// allows a direct commit on `main`.
+fn commit_verdict(branch: Option<&str>, merging: bool, in_place: bool) -> Result<String, String> {
     match branch {
         None => Err("detached HEAD; commit on a YYYY-MM-DD-HHMMSS branch".to_owned()),
         Some(MAIN) if merging => Ok("merge commit on main".to_owned()),
+        Some(MAIN) if in_place => Ok("in-place commit on main".to_owned()),
         Some(MAIN) => Err("direct commit on main is not allowed; commit on a YYYY-MM-DD-HHMMSS branch, then merge it into main".to_owned()),
         Some(name) if branch_ok(name) => Ok(format!("branch {name}")),
         Some(name) => Err(format!("{name}: {FORMAT_HINT}")),
@@ -209,21 +223,36 @@ mod tests {
 
     #[test]
     fn main_takes_only_a_merge_commit() {
-        assert!(commit_verdict(Some("main"), true).is_ok());
-        let err = commit_verdict(Some("main"), false).unwrap_err();
+        assert!(commit_verdict(Some("main"), true, false).is_ok());
+        let err = commit_verdict(Some("main"), false, false).unwrap_err();
         assert!(
             err.starts_with("direct commit on main is not allowed"),
             "{err}"
         );
-        assert!(commit_verdict(Some("2026-10-26-105737"), false).is_ok());
-        assert!(commit_verdict(Some("2026-10-26-105737"), true).is_ok());
-        let err = commit_verdict(Some("fix-x"), false).unwrap_err();
+        assert!(commit_verdict(Some("2026-10-26-105737"), false, false).is_ok());
+        assert!(commit_verdict(Some("2026-10-26-105737"), true, false).is_ok());
+        let err = commit_verdict(Some("fix-x"), false, false).unwrap_err();
         assert!(err.starts_with("fix-x: branch name must be"), "{err}");
         assert!(
-            commit_verdict(None, false)
+            commit_verdict(None, false, false)
                 .unwrap_err()
                 .starts_with("detached HEAD")
         );
+    }
+
+    #[test]
+    fn in_place_commits_directly_on_main() {
+        assert_eq!(
+            commit_verdict(Some("main"), false, true).unwrap(),
+            "in-place commit on main"
+        );
+        assert_eq!(
+            commit_verdict(Some("main"), true, true).unwrap(),
+            "merge commit on main"
+        );
+        // Only main gains the exception: the rest of the rule is unchanged.
+        assert!(commit_verdict(Some("fix-x"), false, true).is_err());
+        assert!(commit_verdict(None, false, true).is_err());
     }
 
     #[test]
@@ -308,29 +337,30 @@ mod tests {
         // A work branch holding origin/main pushes clean; an unparsable line is a setup error.
         util::git(&root, &["update-ref", "refs/remotes/origin/main", &c1]).unwrap();
         let ok = format!("{work} {c2} {work} {zero}\n");
-        assert!(push_verdicts(&root, &ok).unwrap().is_empty());
-        assert!(push_verdicts(&root, "short line\n").is_err());
+        assert!(push_verdicts(&root, &ok, false).unwrap().is_empty());
+        assert!(push_verdicts(&root, "short line\n", false).is_err());
         // A non-heads ref and a work branch delete are not our business.
         let tag = format!("refs/tags/v1 {c2} refs/tags/v1 {zero}\n");
-        assert!(push_verdicts(&root, &tag).unwrap().is_empty());
+        assert!(push_verdicts(&root, &tag, false).unwrap().is_empty());
         let del = format!("{work} {zero} {work} {c2}\n");
-        assert!(push_verdicts(&root, &del).unwrap().is_empty());
+        assert!(push_verdicts(&root, &del, false).unwrap().is_empty());
         // A badly named branch is rejected; deleting main too.
         let named = format!("refs/heads/feature {c2} refs/heads/feature {zero}\n");
         assert!(
-            push_verdicts(&root, &named).unwrap()[0].contains("feature: branch name must be"),
+            push_verdicts(&root, &named, false).unwrap()[0]
+                .contains("feature: branch name must be"),
             "{named}"
         );
         let del_main = format!("refs/heads/main {zero} refs/heads/main {c1}\n");
         assert_eq!(
-            push_verdicts(&root, &del_main).unwrap(),
+            push_verdicts(&root, &del_main, false).unwrap(),
             [
                 "check-push: refs/heads/main rejected: deleting main is not allowed (docs/dev-scripts.md#check-branch)"
             ]
         );
         // A direct commit on main is rejected; the merge commit of it is not.
         let direct = format!("refs/heads/main {c2} refs/heads/main {c1}\n");
-        let fails = push_verdicts(&root, &direct).unwrap();
+        let fails = push_verdicts(&root, &direct, false).unwrap();
         assert_eq!(fails.len(), 1);
         assert!(
             fails[0].contains("main takes only merge commits"),
@@ -343,12 +373,16 @@ mod tests {
             fails[0]
         );
         let merged = format!("refs/heads/main {m1} refs/heads/main {c1}\n");
-        assert!(push_verdicts(&root, &merged).unwrap().is_empty());
+        assert!(push_verdicts(&root, &merged, false).unwrap().is_empty());
         // A work branch without origin/main (an unrelated remote head) is behind: rebase first.
         util::git(&root, &["update-ref", "refs/remotes/origin/main", &orphan]).unwrap();
-        let fails = push_verdicts(&root, &ok).unwrap();
+        let fails = push_verdicts(&root, &ok, false).unwrap();
         assert_eq!(fails.len(), 1);
         assert!(fails[0].contains("is behind origin/main"), "{}", fails[0]);
+        // In place: direct commits on main push; deleting main and a stale branch stay refused.
+        assert!(push_verdicts(&root, &direct, true).unwrap().is_empty());
+        assert_eq!(push_verdicts(&root, &del_main, true).unwrap().len(), 1);
+        assert_eq!(push_verdicts(&root, &ok, true).unwrap().len(), 1);
         std::fs::remove_dir_all(&root).ok();
     }
 }
