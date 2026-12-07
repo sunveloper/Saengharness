@@ -1054,8 +1054,8 @@ relayed through the orchestrator (a role child refuses a free `send_message`).
   (WARN) or no row = `orchestrator::mode(...)` above, so `[orchestrator] enabled = false`, a card
   thread and an `orchestrator = false` profile still force `Direct`. A pick applies from the next
   turn. Card, hold of the first turn, `!settings`: [dispatch](dispatch.md) `!settings` and
-  `bot::thread_settings` (key `[thread_settings] enabled`). In-place workspace (no worktrees,
-  one editing child at a time, `[guard: workspace]`): phase 2 design, not built.
+  `bot::thread_settings` (key `[thread_settings] enabled`). In-place workspace (phase 2, built
+  2026-12-07): [Workspace](#workspace).
 - `Backends::agent_mode(backend, cid)` (= `RunBackend::agent_mode`, default `Direct`) feeds it
   the stored pick, the setting and the card flag. Readers, all through it:
   - `harness_turn::run_harness`: `harness::argv(dir, mode.agent(), ...)` = `--agent`; a ping is
@@ -1090,6 +1090,94 @@ relayed through the orchestrator (a role child refuses a free `send_message`).
 - Open: a default-on main turn loses the host tools the orchestrator row lacks (craft,
   computer, rust__, gemini, browser): it must delegate; `assets/prompts/backend_rules.md` still
   names `agent {cwd}` (owner payload, repo-agnostic).
+
+## Workspace
+Phase 2 of [thread-settings](designs/thread-settings.md) (P0-P10, built 2026-12-07). A thread is
+`in_place` (every agent edits the repo's checked-out branch, `main` included; no worktree) or
+`worktree` (the flow of [Merge and handover](#merge-and-handover)).
+- Resolver: `bot::thread_settings::workspace(conn, channel)` = the stored
+  `thread_settings.workspace`; no row or a read failure = `worktree`. Card, env, prompt line and
+  multi-item block read it. Migration `WORKSPACE_SCHEMA` adds `workspace` and `collisions_ok`;
+  phase-1 rows become `worktree`. New-thread default: [dispatch](dispatch.md) `!settings`.
+- Env: `bot::harness::orchestrator_env` passes `SAENGHARNESS_WORKSPACE=in_place|worktree`
+  (`WORKSPACE_ENV`) to every harness turn, orchestrator and base3; children and git hooks inherit
+  it. Harness reader `shell_guard::in_place()` = `common::rule_hook::in_place()`; test seam
+  `shell_guard::in_place_for_test` (also seen by R7). `shell_guard::shared_tree()` =
+  `main_only() || in_place()`: child leaves changes uncommitted, diff base = tree snapshot
+  (`brief::diff_facts`, `agents.rs` `main_only_line` coder text `Leave changes uncommitted: never
+  commit or stash; ...`, child-commit refusal).
+- Prompt line (`thread_settings::prompt_line`, header `PROMPT_HEADER` = `[Workspace:`, stripped
+  from transcripts): `[Workspace: in-place on branch <b>. One editing sub-agent at a time, no cwd,
+  no worktree, no merge_branch/merge_main.]`; when other listed threads of the repo work in place
+  it adds `Shared with thread(s) <ids>. Other threads may edit this checkout: run git status before
+  editing, never revert or commit changes you did not make, stage only your own paths.` Worktree:
+  no line. Multi-item block: `multi_item::block_at(n, orchestrator, in_place)` swaps steps 3-4 for
+  `ORCHESTRATOR_IN_PLACE`/`ORCHESTRATOR_INTEGRATE_IN_PLACE` (direct: `DIRECT_IN_PLACE`/
+  `DIRECT_INTEGRATE_IN_PLACE`): one editor at a time, read-only beside it, no merge.
+- Child spawn (`worktree::check_child_cwd`): in place an editing child with no `cwd` runs in the
+  parent's tree; any `cwd` (`new` or a dir) is refused (`worktree::in_place_refusal`, kind
+  `workspace:child_cwd`). Read-only children keep the worktree rules. No seed in place.
+- Editor lock (`harness::tools::editor_lock`): `agents.rs` `editor_guard` calls `take(session_dir,
+  cwd, agent)` for a non-read-only child in place (base3 children too). One holder per session
+  dir; a second editor (fg or bg) is refused with `editor_lock::refusal` (kind
+  `workspace:editor_busy`); the parent's own `write_file`/`str_replace` is refused while a holder
+  runs (`edit.rs`, same kind). `EditorGuard` releases on fg return, bg finish, kill, panic (a
+  holder whose task ended reads free). Take snapshots the tree (`EditorGuard::base_tree`, the
+  child's Notebook `base_tree`); release diffs it against a new snapshot and
+  `shell_guard::excuse`s the changed paths, so the parent's turn end does not blame them.
+  Logs: INFO `op=workspace.editor_lock action=take|release|refused`, `op=workspace.excuse paths`;
+  ERROR `op=workspace.excuse` when not excused.
+- Advisory file `<git-common-dir>/saengharness/editors.json`: rows `{thread, session, agent, pid,
+  since}` written at take, removed at release; rows whose pid is not running are dropped (Windows
+  process census; elsewhere every row is kept). Never refuses; IO error = ERROR
+  `op=workspace.advisory`, spawn continues.
+- Child commit: `shell_guard.rs` `main_only_hit` for a child when `shared_tree()`: `git commit`,
+  `stash`, `commit-tree` refused; in place (not main-only) kind `workspace:child_commit`, else
+  `shell:main_only_commit`.
+- Review base (`notebook::review_brief`): in place cwd = the parent's tree, base = the coder's
+  spawn snapshot (`agent_base_tree`), line `git diff <tree>`.
+- Drift base: bot `orchestrator::phase::on_owner_turn_at` stores `base_tree` (a
+  `common::process::snapshot_tree` of the repo, owner's uncommitted edits included) in
+  `orchestrator/turn.json` at intake (INFO/ERROR `op=orchestrator.workspace`). Harness
+  `notebook::task_base_tree` reads it raw (`common::orchestrator_turn::Task` has no such field);
+  `drift_brief` gives `git diff <tree>` and `drift_verdict(nb, override, base_tree)` uses it over
+  `task.base_sha`.
+- `merge_branch` in place: `notebook::merge_in_place` marks the agent's `accepted` items `merged`
+  and returns `[BLOCKED] merge_branch: in-place: the child's changes are already in the tree;
+  accept the item, nothing to merge. Items now merged: <ids>.` `merge_main` in place: `[BLOCKED]
+  merge_main: in-place: no integration branch; commit at handover per the repo's rules.` Both kind
+  `workspace:no_merge`, tools still offered.
+- Bot phase: in place `on_owner_turn_at` never makes an integration worktree; the close notice
+  `phase::in_place_notice` = `Changes are in <checkout> on branch <b>, committed: yes|no`
+  (`git status --porcelain` empty).
+- Commit and push: the top-level turn commits on the checked-out branch, no card; repo hooks run
+  (`check-branch`/`check-push` accept direct commits on `main` when the env says `in_place`:
+  [check-branch](dev-scripts.md#check-branch)). Every top-level `git push` in place is kind
+  `shell:push_in_place` (`rule_hook::r7` push arm, before `full_push`; INFO
+  `op=rule_hook.push_in_place decision=card`), in `common::approval::ALWAYS_CARD_KINDS`: never
+  auto-run by `full_shell` (`shell_guard::auto_run`), always the owner's card even unattended
+  (`harness::approval`). Children keep `shell:child_push`.
+- Guard: `common::policy::GUARD_WORKSPACE` = `workspace`; routes in `guidebook::GUARD_ROUTES`
+  (`workspace:editor_busy|child_cwd|child_commit|no_merge`, actor orchestrator). Rule text:
+  `assets/roles/{coder,writer}.md` (`[guard: worktree] [guard: workspace]`),
+  `assets/roles/orchestrator.md` and `skills/role-orchestrator/SKILL.md` `## In-place workspace`;
+  repo-agnostic exceptions in `assets/prompts/{backend_rules,sub_agent_rules}.md` and
+  `skills/self-repair/SKILL.md`.
+- Known limits: the env is a convention (a hand-set env passes the hooks; the push card is the
+  hard gate); owner edits during a task mix with the agent's (the card says so; the drift base
+  hides only edits before intake).
+- Tests: harness `tools_agents::{in_place_bare_editing_child_is_allowed_and_cwd_new_is_refused,
+  editor_lock_refuses_a_second_editor_fg_and_bg_but_not_a_reader, editor_lock_is_released_after_kill,
+  editor_lock_advisory_file_drops_stale_rows_and_never_refuses,
+  in_place_parent_file_write_is_refused_while_an_editor_runs,
+  in_place_review_brief_carries_the_tree_base}`, `shell_guard::{in_place_child_commit_is_refused,
+  in_place_parent_turn_end_does_not_blame_excused_child_paths}`,
+  `merge::{in_place_merge_branch_marks_merged_and_merge_main_is_refused, in_place_drift_uses_base_tree}`;
+  common `rule_hook_r7::{push_in_place_is_the_always_card_kind_for_every_top_level_push,
+  push_in_place_off_keeps_the_worktree_push_rules}`; bot
+  `orchestrator_phase::orchestrator_phase_in_place_*`,
+  `backends::thread_settings_env_and_prompt_line_agree_with_the_stored_workspace`, lib
+  `multi_item::tests::an_in_place_turn_gets_one_editor_at_a_time_and_no_worktree`.
 
 ## Unattended approvals
 - Owner gate 2026-12-03 ([design](designs/task-unattended-approvals.md), W1): `[orchestrator]

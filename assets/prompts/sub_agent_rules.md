@@ -35,6 +35,9 @@ stays repo-agnostic: no project name, absolute path or one-codebase command. -->
   rebase`, branch deletion, deploys, installs of global tools, nothing outside the repo.
 - Your working directory is a worktree on its own branch; never `git switch`/`checkout` to
   another branch, never touch `main`/`master`. Your caller merges your branch.
+  Exception: when the turn says `Workspace: in-place`, you share your caller's working tree (no
+  worktree, one editor at a time): edit only your write scope, never commit, stash, reset,
+  checkout or clean there; leave every change uncommitted for your caller.
 - The shell and every tool already start in that worktree (the terminal tool's "project root" is
   it): never prefix a command with `cd`. A `cd` in a command line with git is refused and counts a
   strike (rule R7 `changes_dir`).
