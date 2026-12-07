@@ -45,6 +45,7 @@ At most one per finish, picked by `next_turn.rs` `PRIORITY`: Goal > Auto > Conti
 - Rule-check notice.
 
 ## Observed problem and redesign candidates (not built)
+Chosen order (proposed, awaiting owner approval): D, then A, B, C. See [designs/prompt-injections](designs/prompt-injections.md).
 Symptom: 5-14 blocks reach the model next to the owner's task. The task competes with standing procedure text, and the model drops steps.
 
 Candidates:
@@ -53,4 +54,4 @@ Candidates:
 - C. One budget per turn: a cap on injected chars, with a priority order and a log line naming the dropped blocks.
 - D. Gather every block under one `[Harness context]` section after the owner's text, separated from the task.
 
-Measure first: log the injected block names and their sizes per turn (`op=turn.inject blocks=.. chars=..`).
+Measure first: `run_job` logs one INFO line per turn after assembly (`jobs.rs` `Injected`): `op=turn.inject job=.. channel=.. blocks=<names in order> chars=<total injected chars> owner_chars=<owner text chars> sizes=<name:chars,...>`. Names are the 14 rows above (`memory`, `goals`, `multi_item`, `workspace`, `suite_gate`, `owner_emails`, `keeper`, `send_file`, `output_schema`, `tree_watch`, `skill_hint`, `rules_fold`, `marker_feedback`, `memory_nudge`); only blocks that added text are listed. Size = char-count delta of the prompt across that step, so separators count and `memory_nudge` also covers failed memory-marker feedback from `before_turn`. No block content is logged.
