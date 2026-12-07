@@ -211,6 +211,12 @@ pub fn prompt_line(workspace: Workspace, branch: Option<&str>, shared: &[u64]) -
             ids.join(", ")
         ));
     }
+    // repo-branch-rules D1: a protected branch may be one the repo's hooks refuse commits on.
+    if let Some(b @ ("main" | "master")) = branch {
+        line.push_str(&format!(
+            " Edit here first. Before you commit, follow this repo's branch rules and hooks: if they forbid commits on {b}, create the branch they require (git switch -c <name>) and merge it the way they require."
+        ));
+    }
     line.push(']');
     Some(line)
 }
