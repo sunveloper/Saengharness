@@ -27,6 +27,8 @@ const SECRET: &str = "Host/Origin, SAENGHARNESS_API_SECRET when set, JSON writes
 const BEARER: &str = "loopback Host/Origin, per-launch bearer";
 const LOOPBACK: &str = "loopback Host";
 const PROXY: &str = "Host: loopback, or a LAN peer's IP literal";
+const KEEP: &str = "Host/Origin, per-thread bearer, JSON writes";
+const LINK: &str = "LAN gate only; the unguessable expiring token is the credential";
 
 /// `docs/openapi.yaml`, served as `GET /openapi.yaml`.
 pub const OPENAPI: &str = include_str!("../../../docs/openapi.yaml");
@@ -255,6 +257,46 @@ pub const ROUTES: &[Route] = &[
         lan: false,
         guard: BEARER,
         what: "Observations touching given files (read gate).",
+    },
+    Route {
+        methods: "POST",
+        path: "/api/keep/start",
+        kind: "api",
+        lan: true,
+        guard: KEEP,
+        what: "Keeper: start a named process that outlives the turn (when [keep] enabled).",
+    },
+    Route {
+        methods: "GET",
+        path: "/api/keep/list",
+        kind: "api",
+        lan: true,
+        guard: KEEP,
+        what: "Keeper: the thread's kept processes.",
+    },
+    Route {
+        methods: "POST",
+        path: "/api/keep/stop",
+        kind: "api",
+        lan: true,
+        guard: KEEP,
+        what: "Keeper: stop one of the thread's kept processes.",
+    },
+    Route {
+        methods: "GET",
+        path: "/api/keep/log",
+        kind: "api",
+        lan: true,
+        guard: KEEP,
+        what: "Keeper: tail of a kept process's log (?name=&lines=).",
+    },
+    Route {
+        methods: "GET",
+        path: "/files/{token}",
+        kind: "file",
+        lan: true,
+        guard: LINK,
+        what: "Download link of a file over Discord's upload cap (send_file; expires).",
     },
     Route {
         methods: "POST",

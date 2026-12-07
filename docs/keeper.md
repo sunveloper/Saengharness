@@ -9,7 +9,7 @@ Named background processes a turn can keep running after the turn ends (dev serv
 Exit 0 ok, 1 refused/unreachable, 2 env missing. Name: `[A-Za-z0-9._-]{1,40}`.
 
 ## HTTP API
-Loopback on the web port, `/api/keep/{start,list,stop,log}`, `Authorization: Bearer <thread token>`. A token maps to one thread; another thread's name answers 404. Host/Origin check as `kanban_api::local_check`. Body cap 64 KiB.
+On the web port (main socket, `lifecycle/wiring.rs` merges `keeper::api::routes`; listed in `web_docs::ROUTES`, [web-routes](web-routes.md), `openapi.yaml`), `/api/keep/{start,list,stop,log}`, `Authorization: Bearer <thread token>`. A token maps to one thread; another thread's name answers 404. Host/Origin check as `kanban_api::local_check`. Body cap 64 KiB.
 
 ## Env (per turn, from `keeper::api::turn_env`)
 `SAENGHARNESS_KEEP_URL`, `SAENGHARNESS_KEEP_TOKEN`, `SAENGHARNESS_KEEP_EXE`. Empty when the keeper is off. The harness shell keeps all three (`KEPT_ENV_VARS` in `harness/src/tools/terminal.rs`). Every turn prompt gets `keeper::api::PROMPT_LINE` while the service runs (English only; `jobs.rs` next to the owner-emails line).
