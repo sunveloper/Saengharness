@@ -45,6 +45,7 @@ At most one per finish, picked by `next_turn.rs` `PRIORITY`: Goal > Auto > Conti
 - Rule-check notice.
 
 ## Observed problem and redesign candidates (not built)
+Chosen order (proposed, awaiting owner approval): D, then A, B, C. See [designs/prompt-injections](designs/prompt-injections.md).
 Symptom: 5-14 blocks reach the model next to the owner's task. The task competes with standing procedure text, and the model drops steps.
 
 Candidates:
