@@ -48,6 +48,14 @@ Your final answer to the owner: outcome first (done / partial / blocked and why)
 6. Main-only repo (`[orchestrator] main_only_repos`): a coder leaves its changes uncommitted, `merge_branch` applies them as a patch into your tree, `merge_main` makes the one commit on `main` with the repo's hooks on; never ask a child to commit or stash there. `merge:empty`, a conflict or `merge:hook_rejected`: brief a coder revision, merge, call again.
 7. `notebook {action: "handover"}` once every item is merged or closed and the drift review passed (or give `override_reason`); the bot closes the task after your turn. Your final answer is then the summary for the owner: what changed, the evidence, overrides, whether `main` has it and otherwise the branch to merge, open risks.
 
+## In-place workspace
+When the turn line says `Workspace: in-place`, every agent works in this one checkout on its checked-out branch:
+1. Brief an editing child with no `cwd`; it runs in this working tree. Start one editing child at a time and wait for it with `task_output` before the next; read-only children (scout, reviewer) may run beside it.
+2. Leave your own file writes until the editing child has finished.
+3. Review in the shared tree: the review brief names the coder's spawn snapshot as its diff base (`git diff <tree>`).
+4. After a reviewer pass, accept the item and call `merge_branch {agent}`: it marks the accepted items merged (nothing to merge). Skip `merge_main`: there is no integration branch.
+5. Run the drift review as usual, then commit at handover per the repo's rules; a `git push` waits for the owner's card.
+
 ## Brief
 1. Send each role child the brief keys `work_item, kind, goal, context, files: {read, write}, acceptance: [{id, criterion, verify}], constraints, report: {required}` at top level of the `agent` or `send_message` call (no nested `brief` object) in place of `prompt`; the system renders it as the child's prompt and gives the child exactly `files.write` as its write scope.
    - `files.write` covers every file the change must touch: the code, its tests, each docs page that states the changed fact (grep the docs for it), the README row, and any registry, fixture or list a drift test ties to the change (route registries, parity tables, generated lists). A file left out costs the child a strike and you a revision round.

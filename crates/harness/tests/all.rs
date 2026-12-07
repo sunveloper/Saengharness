@@ -36,6 +36,22 @@ pub fn main_only_seam() -> MainOnly {
     MainOnly
 }
 
+/// In-place workspace for one test through the thread-local seam
+/// ([`harness::shell_guard::in_place_for_test`]), cleared on drop like [`MainOnly`].
+pub struct InPlace;
+
+impl Drop for InPlace {
+    fn drop(&mut self) {
+        harness::shell_guard::in_place_for_test(None);
+    }
+}
+
+/// In-place on for this test's thread: bind it (`let _ip = in_place_seam();`).
+pub fn in_place_seam() -> InPlace {
+    harness::shell_guard::in_place_for_test(Some(true));
+    InPlace
+}
+
 mod agent_loop;
 mod approval;
 mod brief;

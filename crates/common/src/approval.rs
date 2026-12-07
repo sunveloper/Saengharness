@@ -21,6 +21,26 @@ pub const TOOL_GRANTS_ENV: &str = "SAENGHARNESS_TOOL_GRANTS";
 /// card for those kinds.
 pub const ORDERED_KINDS_ENV: &str = "SAENGHARNESS_APPROVAL_ORDERED";
 
+/// Approval kinds that always raise the owner's card, attended or unattended: an unattended turn
+/// (`[orchestrator] bypass_approval_wait`) never answers them alone (design thread-settings P7).
+pub const ALWAYS_CARD_KINDS: &[&str] = &["shell:push_in_place"];
+
+/// The kind of an approval key: `<kind>-<12 hex>` (`harness::shell_guard::approval_key`) minus
+/// the hash, else the key itself.
+pub fn key_kind(key: &str) -> &str {
+    match key.rsplit_once('-') {
+        Some((kind, hash)) if hash.len() == 12 && hash.bytes().all(|c| c.is_ascii_hexdigit()) => {
+            kind
+        }
+        _ => key,
+    }
+}
+
+/// `key` (or its kind) is one of [`ALWAYS_CARD_KINDS`].
+pub fn always_cards(key: &str) -> bool {
+    ALWAYS_CARD_KINDS.contains(&key_kind(key))
+}
+
 pub const TIMEOUT_DEFAULT_S: u64 = 300;
 pub const TIMEOUT_MIN_S: u64 = 30;
 pub const TIMEOUT_MAX_S: u64 = 3600;

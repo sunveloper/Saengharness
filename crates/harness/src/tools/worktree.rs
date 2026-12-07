@@ -120,6 +120,8 @@ pub fn inside(tree: &Path, path: &Path) -> bool {
 }
 
 /// The owner-facing refusal when a parent in a work tree spawns a child without a `cwd`.
+/// The worktree-mode text; in place a bare editing child is allowed ([`check_child_cwd`]), so the
+/// in-place variant is [`in_place_refusal`].
 fn bare_refusal(parent: &Facts) -> String {
     let branch = parent
         .branch
@@ -134,6 +136,19 @@ fn bare_refusal(parent: &Facts) -> String {
 /// The verdict for a child of a parent running in `parent_cwd`: `child_cwd` is the call's `cwd`
 /// (none = the parent's), `read_only` the call's flag. A refusal ends in `[guard: worktree]`.
 pub fn check_child_cwd(parent_cwd: &Path, child_cwd: Option<&Path>, read_only: bool) -> Verdict {
+    // In-place workspace (design thread-settings P6): an editing child works in this tree, no
+    // worktree; any `cwd` is refused. A read-only child keeps the rules below.
+    if crate::shell_guard::in_place() && !read_only {
+        let parent = facts(parent_cwd);
+        return match child_cwd {
+            None => Verdict::Allowed {
+                cwd: parent_cwd.to_path_buf(),
+                branch: parent.and_then(|p| p.branch),
+                parent_tree: None,
+            },
+            Some(c) => Verdict::Refused(in_place_refusal(&c.display().to_string())),
+        };
+    }
     match child_verdict(parent_cwd, child_cwd, read_only) {
         Verdict::Refused(reason) => Verdict::Refused(tagged(&reason)),
         allowed => allowed,
@@ -453,6 +468,14 @@ pub fn discard(agent: &str, caller: &Path, dir: &Path) {
             json!({"op": "worktree.discard", "agent": agent, "branch": branch, "error": error, "next": "the owner deletes it"}),
         ),
     }
+}
+
+/// The in-place refusal of an editing child's `cwd` (`new` or a dir), tagged `[guard: workspace]`.
+pub fn in_place_refusal(cwd: &str) -> String {
+    format!(
+        "Refused: this thread works in place: an editing sub-agent runs in this working tree, with no worktree and no `cwd` (got `{cwd}`). Fix: call `agent` again without `cwd`; one editing sub-agent runs at a time. {}",
+        common::policy::guard_tag(common::policy::GUARD_WORKSPACE)
+    )
 }
 
 /// `reason` + ` [guard: worktree]` (O.R3: a refusal names the guard its rule is tagged with).

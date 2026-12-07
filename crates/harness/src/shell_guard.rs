@@ -72,6 +72,24 @@ pub fn main_only() -> bool {
         .unwrap_or_else(crate::tools::merge::main_only)
 }
 
+/// Test seam: `Some` = in-place on/off for this thread; `None` = read the env again
+/// (`common::rule_hook::in_place_for_test`, so R7's push arm sees it too).
+pub fn in_place_for_test(on: Option<bool>) {
+    common::rule_hook::in_place_for_test(on);
+}
+
+/// The thread works in place (design thread-settings P0): env `SAENGHARNESS_WORKSPACE=in_place`,
+/// one resolver `common::rule_hook::in_place`.
+pub fn in_place() -> bool {
+    common::rule_hook::in_place()
+}
+
+/// Children leave changes uncommitted and a diff base is a tree snapshot (P0): main-only or
+/// in place.
+pub fn shared_tree() -> bool {
+    main_only() || in_place()
+}
+
 /// A child's `git commit`/`stash`/`commit-tree` in a main-only repo (design main-only-repos D4,
 /// layer 3): every change stays uncommitted in its worktree and `merge_main` makes the one commit
 /// on main, so its hooks run where they expect to. Fail closed (W3 D3): a git subcommand the
@@ -93,7 +111,13 @@ fn main_only_hit(role: Role, command: &str) -> Option<common::rule_hook::ShellHi
         }
     }
     let (what, readable) = found?;
-    let reason = if readable {
+    let reason = if readable && in_place() && !main_only() {
+        format!(
+            "the {} role never commits or stashes in an in-place workspace; leave every change uncommitted in the shared tree, the top-level turn commits at handover {}",
+            role.id(),
+            policy::guard_tag(policy::GUARD_WORKSPACE)
+        )
+    } else if readable {
         format!(
             "the {} role never commits or stashes in a main-only repo; leave every change uncommitted in your worktree, and merge_main lands it on main",
             role.id()
@@ -528,7 +552,7 @@ pub fn before_call(
     // `kind` is the dangerous set, which runs at once (`auto_run` of this module, `run.rs`).
     // Design main-only-repos D4: a child never commits or stashes in a main-only repo; the
     // orchestrator lands the integration tree with `merge_main` (one commit on main, hooks on).
-    let hit = if !role.top_level() && main_only() {
+    let hit = if !role.top_level() && shared_tree() {
         main_only_hit(role, command).or(hit)
     } else {
         hit
@@ -602,6 +626,10 @@ pub fn auto_run(role: Role, input: &Value, refusal: &Refusal) -> bool {
     let Some(kind) = refusal.kind.filter(|_| full_shell(role)) else {
         return false;
     };
+    // Design thread-settings P7: an always-card kind waits for the owner ([`owner_card`]).
+    if common::approval::always_cards(kind) {
+        return false;
+    }
     let command = input
         .get("command")
         .or_else(|| input.get("cmd"))
@@ -614,6 +642,25 @@ pub fn auto_run(role: Role, input: &Value, refusal: &Refusal) -> bool {
         json!({"op": "orchestrator.full_shell", "decision": "auto", "kind": kind, "cmd": cmd.chars().take(200).collect::<String>()}),
     );
     true
+}
+
+/// Design thread-settings P7: the owner-card key of a layer-3 `refusal` whose kind always cards
+/// (`common::approval::ALWAYS_CARD_KINDS`, top-level only); `None` = refuse as usual.
+pub fn owner_card(role: Role, input: &Value, refusal: &Refusal) -> Option<String> {
+    let kind = refusal
+        .kind
+        .filter(|k| role.top_level() && common::approval::always_cards(k))?;
+    let command = input
+        .get("command")
+        .or_else(|| input.get("cmd"))
+        .and_then(Value::as_str)
+        .unwrap_or_default(); // silent-ok: no command = the key hashes an empty text
+    log(
+        Level::Info,
+        "rule hook: in-place push waits for the owner's card",
+        json!({"op": "rule_hook.push_in_place", "decision": "card", "kind": kind, "role": role.id()}),
+    );
+    Some(approval_key(kind, command))
 }
 
 /// The layers 4-5 setup of one call, the part of [`before_call`] after layer 3: `Some` = judge
