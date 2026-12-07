@@ -41,6 +41,12 @@ pub fn always_cards(key: &str) -> bool {
     ALWAYS_CARD_KINDS.contains(&key_kind(key))
 }
 
+/// `key` is an always-card kind with no command hash (`shell:push_in_place`): its session grant
+/// holds for the whole thread until `!clear`, not one task (owner 2026-12-07).
+pub fn thread_wide(key: &str) -> bool {
+    ALWAYS_CARD_KINDS.contains(&key)
+}
+
 pub const TIMEOUT_DEFAULT_S: u64 = 300;
 pub const TIMEOUT_MIN_S: u64 = 30;
 pub const TIMEOUT_MAX_S: u64 = 3600;

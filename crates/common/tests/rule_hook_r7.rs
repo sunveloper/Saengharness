@@ -1424,6 +1424,22 @@ fn in_place_seam(on: bool) -> InPlace {
     InPlace
 }
 
+/// Owner 2026-12-07: the push card's key is the kind alone (no command hash), a valid grant key
+/// whose session grant lasts the whole thread; a hashed key keeps the per-task lifetime.
+#[test]
+fn push_in_place_kind_only_key_is_a_thread_wide_grant() {
+    let key = "shell:push_in_place";
+    assert!(common::approval::is_valid_key(key));
+    assert_eq!(common::approval::key_kind(key), key);
+    assert!(common::approval::always_cards(key));
+    assert!(common::approval::thread_wide(key));
+    assert!(!common::approval::thread_wide(
+        "shell:push_in_place-0123456789ab"
+    ));
+    assert!(!common::approval::thread_wide("shell:deploy-0123456789ab"));
+    assert!(!common::approval::thread_wide("tool:merge_main"));
+}
+
 /// Design thread-settings P7: in place every top-level push (any branch, solo or not, full_shell
 /// on or off) is `shell:push_in_place`, an always-card kind; a child keeps `shell:child_push`;
 /// the full_shell orchestrator's commit on main stays allowed.

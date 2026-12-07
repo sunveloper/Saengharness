@@ -600,6 +600,54 @@ async fn a_session_grant_of_a_shell_key_runs_the_command_with_no_card() {
     assert!(events.lock().unwrap().is_empty());
 }
 
+/// Owner 2026-12-07: the push card's key is the kind alone, so one session grant covers every
+/// later push of the thread; any other kind still hashes the command text.
+#[test]
+fn the_push_card_key_has_no_command_hash_and_says_thread_scope() {
+    let refusal = |kind| harness::policy_guard::Refusal {
+        role: common::policy::Role::Orchestrator,
+        tool: "run_terminal_command".into(),
+        paths: Vec::new(),
+        classes: Vec::new(),
+        reason: "r".into(),
+        kind: Some(kind),
+        layer: 3,
+        restored: false,
+        quarantined: false,
+    };
+    let push = refusal("shell:push_in_place");
+    let key = |cmd: &str| {
+        shell_guard::owner_card(
+            common::policy::Role::Orchestrator,
+            &json!({"command": cmd}),
+            &push,
+        )
+    };
+    assert_eq!(key("git push").as_deref(), Some("shell:push_in_place"));
+    assert_eq!(key("git push -u origin feat"), key("git push"));
+    assert_eq!(
+        shell_guard::owner_card(
+            common::policy::Role::Orchestrator,
+            &json!({"command": "cargo xtask deploy"}),
+            &refusal("shell:deploy")
+        ),
+        None
+    );
+    assert_ne!(
+        shell_guard::approval_key("shell:deploy", "cargo xtask deploy"),
+        shell_guard::approval_key("shell:deploy", "cargo xtask deploy --x")
+    );
+    let scope = |k: &str| {
+        header(
+            &approval::approved_header(k, true, "owner", 1, None),
+            approval::APPROVED,
+        )["scope"]
+            .clone()
+    };
+    assert_eq!(scope("shell:push_in_place"), "this thread until !clear");
+    assert_eq!(scope("shell:deploy-0123456789ab"), "this task");
+}
+
 static ENV: Mutex<()> = Mutex::new(());
 
 /// Only the mode, grants and timeout envs are set here: `SAENGHARNESS_APPROVAL_TOOLS` is read by

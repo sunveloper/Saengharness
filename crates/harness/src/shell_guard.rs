@@ -650,22 +650,19 @@ pub fn auto_run(role: Role, input: &Value, refusal: &Refusal) -> bool {
 }
 
 /// Design thread-settings P7: the owner-card key of a layer-3 `refusal` whose kind always cards
-/// (`common::approval::ALWAYS_CARD_KINDS`, top-level only); `None` = refuse as usual.
-pub fn owner_card(role: Role, input: &Value, refusal: &Refusal) -> Option<String> {
+/// (`common::approval::ALWAYS_CARD_KINDS`, top-level only); `None` = refuse as usual. The key is
+/// the kind alone, no command hash: every push differs, and the owner's session grant covers
+/// every later push of the thread until `!clear` (owner 2026-12-07).
+pub fn owner_card(role: Role, _input: &Value, refusal: &Refusal) -> Option<String> {
     let kind = refusal
         .kind
         .filter(|k| role.top_level() && common::approval::always_cards(k))?;
-    let command = input
-        .get("command")
-        .or_else(|| input.get("cmd"))
-        .and_then(Value::as_str)
-        .unwrap_or_default(); // silent-ok: no command = the key hashes an empty text
     log(
         Level::Info,
         "rule hook: in-place push waits for the owner's card",
         json!({"op": "rule_hook.push_in_place", "decision": "card", "kind": kind, "role": role.id()}),
     );
-    Some(approval_key(kind, command))
+    Some(kind.to_owned())
 }
 
 /// The layers 4-5 setup of one call, the part of [`before_call`] after layer 3: `Some` = judge

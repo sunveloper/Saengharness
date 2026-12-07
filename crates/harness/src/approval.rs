@@ -333,6 +333,11 @@ pub fn approved_header(
             "this thread until !clear or !tool off",
             "runs without asking",
         ),
+        (true, false) if proto::thread_wide(key) => (
+            "approved_session",
+            "this thread until !clear",
+            "runs without asking",
+        ),
         (true, false) => ("approved_session", "this task", "runs without asking"),
     };
     let mut v =
@@ -450,6 +455,13 @@ impl Gate {
         {
             let state = self.state();
             if state.grants.iter().any(|g| g == key) {
+                if proto::thread_wide(key) {
+                    log(
+                        Level::Info,
+                        "approval: thread-wide grant used",
+                        json!({"op": "approval.grant", "scope": "thread", "key": key, "tool": tool}),
+                    );
+                }
                 log(
                     Level::Info,
                     "approval: granted from cache",

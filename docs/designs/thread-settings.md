@@ -267,6 +267,9 @@ Closes G-I1..G-I9. Replaces D6-D8 where they differ. Facts checked at base 8f846
     unattended (`bypass_approval_wait` never auto-allows it; it joins the kinds that always
     card). Seam: `rule_hook::r7` `"push"` arm (`r7.rs:1339`), checked before `full_push`
     when `SAENGHARNESS_WORKSPACE=in_place`. Children keep `shell:child_push` (refused).
+    Owner 2026-12-07: the card key is `shell:push_in_place` with no command hash, and a session
+    approval of the push card lasts the whole thread until `!clear` (not one task); see
+    [orchestrator Workspace](../orchestrator.md#workspace).
   - This repo's rule changes with it (rev 5, owner 2026-12-07: "change the repo rule to the
     new logic"). Signal = env `SAENGHARNESS_WORKSPACE=in_place`, which the harness turn's shell
     (and so every git hook it runs) inherits (P0).

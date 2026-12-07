@@ -429,7 +429,10 @@ fn base_sha(session: &Path) -> String {
 fn add_grant(session: &Path, key: &str) -> io::Result<()> {
     let sha = base_sha(session);
     let mut grants = read_grants(session);
-    if grants.iter().any(|g| g.key == key && g.base_sha == sha) {
+    if grants
+        .iter()
+        .any(|g| g.key == key && (g.base_sha == sha || approval::thread_wide(key)))
+    {
         return Ok(());
     }
     grants.push(Grant {
@@ -450,7 +453,9 @@ fn add_grant(session: &Path, key: &str) -> io::Result<()> {
 }
 
 /// The one resolver of the grants a thread's next turn starts with (`SAENGHARNESS_TOOL_GRANTS`):
-/// the `tools.txt` bundles as `bundle:<name>`, then the `grants.json` keys of the current task.
+/// the `tools.txt` bundles as `bundle:<name>`, then the `grants.json` keys of the current task,
+/// plus a thread-wide key (`approval::thread_wide`, the push card) of any task: it lasts until
+/// `!clear` removes the session dir (owner 2026-12-07).
 pub fn turn_grants(sessions: &SessionStore, channel: u64) -> Vec<String> {
     let session = sessions.dir(channel);
     let mut keys: Vec<String> = sessions
@@ -460,7 +465,8 @@ pub fn turn_grants(sessions: &SessionStore, channel: u64) -> Vec<String> {
         .collect();
     let sha = base_sha(&session);
     for g in read_grants(&session) {
-        if g.base_sha == sha && approval::is_valid_key(&g.key) && !keys.contains(&g.key) {
+        let live = g.base_sha == sha || approval::thread_wide(&g.key);
+        if live && approval::is_valid_key(&g.key) && !keys.contains(&g.key) {
             keys.push(g.key);
         }
     }
