@@ -5,6 +5,11 @@ to another agent live here, never in `docs/todo.md` (that page is gone). Open ta
 `- [ ] <id> <task> — verify: <check>`; tick `[x]` in the commit that finishes a task and append the
 result with measured numbers; a fully ticked section moves verbatim to `docs/done-log.md`.
 
+## Open work — per-model system prompt files, Anvil (owner 2026-12-07, design approved rev 2: docs/designs/model-system-prompts.md, branch 2026-12-07-224558)
+- [x] W1 harness prepends `SAENGHARNESS_SYSTEM_PROMPT_FILE` with a highest-priority header + closing reminder (D5) — verify: `cargo test -p harness --test all system_prompt`. Done 2026-12-07: reviewer pass, `a51ceaf`.
+- [ ] W2 embed `assets/system-prompts/*.md` at build, `[anvil] system_prompt` resolver, thread pin, turn env (D1, D2, D4) — verify: `cargo test -p bot --test all system_prompts backends`.
+- [ ] W3 dashboard select + embed line (D3) — verify: `cargo test -p bot --test all dashboard`.
+
 ## Open work — agy ACP backend (owner 2026-12-04, design docs/designs/agy-acp-backend.md)
 - [x] W1 ACP client `crates/bot/src/agy/acp.rs` (design steps 1-2): handshake, session open/reopen with fallback, one prompt turn, permission answers, timeout cancel, `authRequired`, quota/verification text classes — verify: `cargo test -p bot --test all agy_acp`. Done 2026-12-04: 13 passed, 0 failed. Spike: CLI not signed in, only `initialize` + `authRequired` recorded ([spikes](docs/spikes.md#agy-acp-2026-12-04)).
 - [x] W2 wiring: `backends/agy_turn.rs` runs the ACP turn (spawn `agy acp`, save `agy_acp_session.txt`, kill tree after timeout), `agy` back in `backend_taxonomy`/`dispatch`, discovered models feed the dashboard selects and reach the CLI, `!agy login` + `authRequired` reply, docs (README row, help, `config.example.toml`). Redo the spike signed in first (model shape and set method unconfirmed) — verify: `cargo test -p bot --test all agy_turn backends backend_taxonomy dashboard`. Done 2026-12-05: `--test all agy_` 145 passed; `--test all -- backends backend_taxonomy dashboard profile_panel help dispatch retired anvil_rename commands limit_live` 496 passed; check-config, check-lang ok. Open: signed-in spike not redone (no signed-in CLI here): model list shape and set method still unconfirmed; no live progress from ACP tool updates.
