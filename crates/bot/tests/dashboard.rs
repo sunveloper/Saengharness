@@ -191,6 +191,8 @@ fn panel(
 }
 
 fn rig_with(send_delay: Duration, lookup: Option<Error>, help: &str) -> Rig {
+    // No sysprompt select row unless a test sets its own list after building the rig.
+    bot::system_prompts::set_embedded_for_thread(Some(&[]));
     let dir = tempfile::tempdir().expect("temp dir");
     let fake = Fake::new();
     let wire = Arc::new(Wire {
@@ -2132,6 +2134,7 @@ async fn anvil_system_prompt_select_lists_the_files_and_a_pick_writes_the_key() 
     let config =
         models_fake::with_profiles(&mut env, &["a"], "[anvil]\nsystem_prompt = \"A.md\"\n", "a");
     let (rig, _env) = rig_on("anvil", env);
+    bot::system_prompts::set_embedded_for_thread(Some(PROMPTS));
     rig.dashboard.update().await;
     {
         let state = rig.fake.lock();
@@ -2186,6 +2189,7 @@ async fn a_stored_system_prompt_that_is_not_embedded_renders_none_in_both_places
         "a",
     );
     let (rig, _env) = rig_on("anvil", env);
+    bot::system_prompts::set_embedded_for_thread(Some(PROMPTS));
     rig.dashboard.update().await;
     {
         let state = rig.fake.lock();
@@ -2214,6 +2218,7 @@ async fn the_system_prompt_select_needs_anvil_and_embedded_files() {
     }
     bot::system_prompts::set_embedded_for_thread(Some(PROMPTS));
     let (rig, _env) = rig_on("claude", models_fake::env("gemini-3.8-flash"));
+    bot::system_prompts::set_embedded_for_thread(Some(PROMPTS));
     rig.dashboard.update().await;
     {
         let state = rig.fake.lock();
@@ -2234,6 +2239,7 @@ async fn anvil_with_efforts_and_system_prompts_fills_exactly_five_rows() {
         "",
     );
     let (rig, _env) = rig_on("anvil", env);
+    bot::system_prompts::set_embedded_for_thread(Some(PROMPTS));
     rig.dashboard.update().await;
     {
         let state = rig.fake.lock();
