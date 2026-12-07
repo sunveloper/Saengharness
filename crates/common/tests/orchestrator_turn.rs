@@ -119,3 +119,80 @@ fn the_task_files_are_the_handover_notebook_and_repos_files() {
     assert_eq!(orchestrator_turn::repos_path(s), files[2].0);
     assert_eq!(orchestrator_turn::handover_path(s), files[0].0);
 }
+
+fn git(dir: &std::path::Path, args: &[&str]) -> bool {
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// D2 (docs/designs/repo-branch-rules.md): the integration branch renamed after spawn resolves to
+/// the live name; detached, main/master, a gone dir or no dir fall back to the recorded name.
+#[test]
+fn live_work_branch_follows_a_rename_and_falls_back_to_the_recorded_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    if !git(&repo, &["init", "-q", "-b", "main"]) {
+        eprintln!("git not available: skipped");
+        return;
+    }
+    for args in [
+        &["config", "user.email", "t@example.com"][..],
+        &["config", "user.name", "t"],
+        &["commit", "-q", "--allow-empty", "-m", "base"],
+        &["switch", "-q", "-c", "2026-12-07-101500"],
+    ] {
+        assert!(git(&repo, args), "git {args:?}");
+    }
+    let mut task = Task {
+        work_dir: repo.to_string_lossy().into_owned(),
+        work_branch: "2026-12-07-101500".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        orchestrator_turn::live_work_branch(&task),
+        "2026-12-07-101500"
+    );
+    assert!(git(&repo, &["branch", "-m", "feature/login"]));
+    assert_eq!(
+        orchestrator_turn::live_work_branch(&task),
+        "feature/login",
+        "renamed"
+    );
+    task.work_branch = "feature/login".into();
+    assert!(git(&repo, &["switch", "-q", "-c", "other"]));
+    assert_eq!(
+        orchestrator_turn::live_work_branch(&task),
+        "feature/login",
+        "switched while the recorded branch exists"
+    );
+    task.work_branch = "2026-12-07-101500".into();
+    assert!(git(&repo, &["switch", "-q", "main"]));
+    assert_eq!(
+        orchestrator_turn::live_work_branch(&task),
+        "2026-12-07-101500",
+        "main"
+    );
+    assert!(git(&repo, &["switch", "-q", "--detach", "HEAD"]));
+    assert_eq!(
+        orchestrator_turn::live_work_branch(&task),
+        "2026-12-07-101500",
+        "detached"
+    );
+    task.work_dir = tmp.path().join("gone").to_string_lossy().into_owned();
+    assert_eq!(
+        orchestrator_turn::live_work_branch(&task),
+        "2026-12-07-101500",
+        "gone dir"
+    );
+    task.work_dir = String::new();
+    assert_eq!(
+        orchestrator_turn::live_work_branch(&task),
+        "2026-12-07-101500",
+        "no dir"
+    );
+}
