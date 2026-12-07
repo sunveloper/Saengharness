@@ -1054,7 +1054,8 @@ relayed through the orchestrator (a role child refuses a free `send_message`).
   (WARN) or no row = `orchestrator::mode(...)` above, so `[orchestrator] enabled = false`, a card
   thread and an `orchestrator = false` profile still force `Direct`. A pick applies from the next
   turn. Card, hold of the first turn, `!settings`: [dispatch](dispatch.md) `!settings` and
-  `bot::thread_settings` (key `[thread_settings] enabled`).
+  `bot::thread_settings` (key `[thread_settings] enabled`). In-place workspace (no worktrees,
+  one editing child at a time, `[guard: workspace]`): phase 2 design, not built.
 - `Backends::agent_mode(backend, cid)` (= `RunBackend::agent_mode`, default `Direct`) feeds it
   the stored pick, the setting and the card flag. Readers, all through it:
   - `harness_turn::run_harness`: `harness::argv(dir, mode.agent(), ...)` = `--agent`; a ping is

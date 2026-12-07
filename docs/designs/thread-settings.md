@@ -1,6 +1,6 @@
 # Thread settings card (orchestrator mode, workspace)
 
-Status: phase 1 implemented (2026-12-07: mode card, hold, `!settings`; no Workspace select); phase 2 (in-place) not designed. Draft rev 2 (rev 2: impact of non-default choices on the item-3 options), owner request 2026-12-07. Pattern: [owner-emails](owner-emails.md) card.
+Status: phase 1 implemented (2026-12-07: mode card, hold, `!settings`; no Workspace select); phase 2 (in-place) designed below (rev 3, `## Phase 2 design`), awaiting approval. Draft rev 2 (rev 2: impact of non-default choices on the item-3 options), owner request 2026-12-07. Pattern: [owner-emails](owner-emails.md) card.
 
 ## Goals
 - G1 A new Anvil thread posts a settings card right after the repo binds (same point as the
@@ -185,6 +185,128 @@ Phase 2 (in-place workspace) gaps, large, NOT designed yet:
   `merge.rs:1974`) and `bare_refusal` (`worktree.rs:122-130`) hard-code worktree wording;
   hiding `merge_*` in place (`roles.rs:605,656`) is an alternative to refusing them.
 - Unverified: whether the orchestrator's own commit on `main` passes `rule_hook` R7.
+
+## Phase 2 design: in-place workspace (rev 3, 2026-12-07)
+Closes G-I1..G-I9. Replaces D6-D8 where they differ. Facts checked at base 8f846f3.
+
+- P0 Signal. Bot passes env `SAENGHARNESS_WORKSPACE=in_place|worktree` to every harness turn
+  (orchestrator and base3; `bot::harness::orchestrator_env`). Harness reader
+  `shell_guard::in_place()` with a thread-local seam `in_place_for_test` (same shape as
+  `main_only_for_test`, `shell_guard.rs:55-73`). Children inherit the env. Plus
+  `shell_guard::shared_tree() = main_only() || in_place()`: "children leave changes
+  uncommitted, diff base = tree snapshot".
+- P1 Turn-end blame (G-I1). Facts: with `full_shell` on (default) the orchestrator's
+  `turn_end_tree` returns early (`shell_guard.rs:1478`), so no blame; with it off, child code
+  edits in the shared tree would be judged as the orchestrator's. Fix, both settings:
+  - When an editing child's `agent` call returns (fg or bg completion), the parent calls the
+    existing `shell_guard::excuse(root, paths)` (`:1335`) with the child's changed paths
+    (child tree diff vs its spawn snapshot, `brief::diff_facts`). The parent's turn end then
+    skips them, as it does for merged files today.
+  - While an editing child runs, the orchestrator's own file-tool writes are refused
+    (`[guard: workspace]`, "editor <name> running; wait with task_output"), so a child's
+    turn-end diff never contains the parent's edits. Read tools and the shell's read-only
+    commands stay allowed.
+- P2 Main-only seams (G-I2). Each site reads `shared_tree()` instead of `main_only()` where the
+  meaning is "no child commit, tree-snapshot diff": `tools/agents.rs:1031` (base tree),
+  `:1081` (`main_only_line` brief line, text made neutral: "leave changes uncommitted"),
+  `:1693` (seed: in place no seed, the child already sees the tree), `brief.rs:847`
+  (`diff_facts`), `shell_guard.rs:531` (child commit/stash refusal). `notebook.rs:319`
+  (`merge_base`) and `efficiency.rs:473` (hint) stay main-only; in place handled by P3/P6.
+- P3 Review and drift base (G-I3).
+  - `review_brief` (`notebook.rs:312-325`): in place, cwd = the parent's tree, diff base = the
+    coder's spawn snapshot (`agent_base_tree`), line "diff: `git diff <tree>`" (a tree sha is a
+    valid diff base against the working tree).
+  - Drift: bot stores `Task.base_tree` at intake (snapshot of the tree, including the owner's
+    uncommitted edits at that moment); `drift_brief` (`notebook.rs:243`) and `drift_verdict`
+    (`merge.rs:1142`) use `base_tree` when set, else today's branch base.
+- P4 Editor lock (G-I4, G-I7 part). Two layers:
+  - In process: `tools::editor_lock` (new module) = `Mutex<Option<Editor{agent, since}>>`,
+    taken in the `agent` tool before spawn for a non-read-only child, released by a drop
+    guard in the spawn's completion path (fg return, bg finish, kill, panic). Not the
+    background registry: foreground children never register there (`background.rs:432`).
+  - Across processes/threads: lock file `<git-common-dir>/saengharness/editor.lock` (JSON
+    `{session, agent, pid, since}`), created with create-new; a stale file (pid gone) is
+    taken over with a WARN. Refusal names the holder.
+  - Read-only children (`read_only: true`) never take it. base3 children take it too.
+- P5 Guard and rule pairing (G-I5).
+  - `common/src/policy.rs`: `GUARD_WORKSPACE = "workspace"`, appended to `GUARDS` (10 entries);
+    each P1/P4/P6 refusal ends `[guard: workspace]`.
+  - Rule text stays unconditional, describing both modes, so the pairing tests
+    (`harness/src/roles.rs:814-832`) keep reading one static line per guard:
+    - `assets/roles/{coder,writer}.md:10`: "Edit only in your own worktree, or, when the turn
+      line says `Workspace: in-place`, in the shared tree inside `files.write` only; never
+      stash, reset, checkout or clean there, never commit. [guard: worktree] [guard: workspace]".
+    - `assets/roles/orchestrator.md` + `skills/role-orchestrator/SKILL.md`: new `## In-place
+      workspace` section (no `cwd`, one editing child at a time and no own file writes while it
+      runs, no `merge_branch`/`merge_main`, review in the shared tree, commit at handover per the
+      repo's rules) `[guard: workspace]`.
+    - `assets/prompts/backend_rules.md:30-36` and `sub_agent_rules.md:36-38`: one exception
+      sentence keyed on the per-turn line; `skills/self-repair/SKILL.md:40-41` same.
+    - `bot/src/multi_item.rs` block: in place, the "one sub-agent per item in its own worktree"
+      paragraph becomes "items run one editor at a time in the shared tree; read-only items may
+      run beside it" (bot reads the resolved workspace).
+  - Per-turn prompt line (bot): `[Workspace: in-place on branch <b>. One editing sub-agent
+    at a time, no cwd, no worktree, no merge_branch/merge_main.]`.
+- P6 Tools in place (G-I9). `merge_branch`, `merge_main` stay offered (stable tool list and
+  role cards) and return `[guard: workspace]` refusals: `merge_branch` = "in-place: the
+  child's changes are already in the tree; accept the item, nothing to merge" and marks the
+  agent's accepted items `merged`; `merge_main` = "in-place: no integration branch; commit at
+  handover per the repo's rules". Drift review still required before handover. `agent` tool
+  description and `bare_refusal` (`worktree.rs:122-130`) get an in-place variant; in place
+  `cwd` omitted = the parent's tree, `cwd: "new"` or any other dir is refused.
+- P7 Protected branch (G-I6). Decision (recommended): in place works on whatever branch is
+  checked out, `main` included (owner 2026-12-07: "the branch I see"). Children never commit
+  (P2). The orchestrator commits at handover only through the shell, so R7 and the repo's own
+  hooks judge it; a refusal (this repo's `check-branch` on `main`) = leave it uncommitted and
+  say so. The card shows a warning line when the checked-out branch is `main`/`master`.
+- P8 Two threads on one checkout (G-I7). Decision (recommended): bot refuses `Start` (and a
+  `!settings` switch) to in-place when another thread's open task (phase not `idle`) is
+  in-place on the same canonical repo path; the card names that thread. P4's lock file stays
+  as the backstop for any other writer (base3 thread, scheduler).
+- P9 Bot phase (G-I8). `on_owner_turn_in` and `ensure_integration` (`phase.rs:119,168`) skip
+  `integration_worktree` in place; `drop_unused_integration`, `remove_empty_integration`
+  already no-op on an empty `work_dir` (test it). Handover notice in place: "changes are in
+  `<checkout>` on branch `<b>`, committed: yes/no".
+- P10 Workspace store and card. Migration adds `thread_settings.workspace TEXT NOT NULL DEFAULT
+  'worktree'`; card gets the Workspace select, enabled in both modes (base3 honours P0/P4
+  too); config `[thread_settings] workspace =
+  "worktree"` default. Switch refused while the task phase is not `idle` (D5).
+- Logging: INFO `op=workspace.editor_lock take|release|refused agent holder`,
+  `op=workspace.excuse paths=<n>`, `op=orchestrator.workspace in_place base_tree branch`;
+  ERROR for a lock-file IO failure (path, error, next = refuse the spawn).
+- Open risk: an owner editing the same files during a task; the drift base hides only edits
+  made before intake. Card text says so.
+
+Phase 2 implementation plan:
+1. W4 harness (P0 reader, P1, P2, P3 harness side, P4, P5 policy const, P6). Files:
+   `crates/harness/src/{shell_guard.rs,brief.rs,notebook.rs,tools/agents.rs,tools/merge.rs,
+   tools/worktree.rs,tools/editor_lock.rs,tools/mod.rs}`, `crates/common/src/policy.rs`, tests
+   in `crates/harness/tests/{tools_agents.rs,merge.rs,shell_guard.rs,brief_wiring.rs,
+   notebook.rs}` + `harness/src/roles.rs` pairing tests. Tests: in-place bare editing child
+   allowed and `cwd: "new"` refused; second editor refused fg and bg, read-only allowed; lock
+   released after kill; stale lock file taken over; child commit refused in place; parent
+   turn end (full_shell off) does not blame excused child paths; parent file write refused
+   while an editor runs; review brief carries the tree base; drift uses `base_tree`;
+   `merge_branch` marks merged, `merge_main` refused; worktree mode unchanged.
+2. W5 bot (P0 env, P3 base_tree, P5 prompt line and multi-item text, P7 warning, P8, P9, P10).
+   Files: `crates/bot/src/{thread_settings.rs,harness.rs,orchestrator/phase.rs,jobs.rs,
+   multi_item.rs,router/clicks.rs,lib.rs}`, `config.example.toml`, `crates/bot/tests/{
+   thread_settings.rs,orchestrator_phase.rs,components.rs,multi_item.rs}` + fixture. Parallel
+   with W4 (disjoint files; contract = env `SAENGHARNESS_WORKSPACE` and notebook `base_tree`
+   field name).
+3. W6 rules and docs (P5 text): `assets/roles/*.md`, `assets/skills/{role-orchestrator,
+   self-repair}/SKILL.md`, `assets/prompts/{backend_rules,sub_agent_rules}.md`,
+   `docs/orchestrator.md` (`## Workspace`), `docs/dispatch.md`, README row. After W4 (pairing
+   tests read the guard const).
+
+Phase 2 verification:
+- `cargo test -p harness --test all in_place`
+- `cargo test -p harness --test all editor_lock`
+- `cargo test -p harness --lib roles`
+- `cargo test -p bot --test all thread_settings`
+- `cargo test -p bot --test all orchestrator_phase`
+- Manual: Anvil thread, In-place, two-file change: no `-wt` dir, edits on the checked-out
+  branch, second editor refused while the first runs.
 
 ## Candidates for item 3 (undecided, owner 2026-12-07)
 Each would be one more select on the same card, stored in `thread_settings`, read by its
