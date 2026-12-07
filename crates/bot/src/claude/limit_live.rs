@@ -20,7 +20,7 @@ use crate::dispatch::Job;
 use crate::dispatch::commands::JobControl;
 use crate::model_resolve::Models;
 use crate::out::edit_queue::EditQueue;
-use crate::out::{ChannelState, DeleteButton, Edit, Message, MessageRef};
+use crate::out::{DeleteButton, Edit, Message, MessageRef};
 use crate::session::SessionStore;
 use crate::session::rules::Rules;
 use crate::{dashboard, model_pick, thread_naming};
@@ -120,9 +120,9 @@ impl LimitDeps for LiveLimit {
         let out = self.queue.out().clone();
         let state = self.rt.block_on(tokio::time::timeout(
             Duration::from_secs_f64(THREAD_CHECK_TIMEOUT_S),
-            async move { out.channel_state(Id::new(channel_id)).await },
+            async move { crate::thread_presence::presence(&out, Id::new(channel_id)).await },
         ));
-        matches!(state, Ok(Ok(ChannelState::Closed | ChannelState::Gone)))
+        state.is_ok_and(|found| found.is_ok_and(crate::thread_presence::ended))
     }
 
     fn job_running(&self, channel_id: u64) -> bool {

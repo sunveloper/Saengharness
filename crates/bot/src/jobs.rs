@@ -44,7 +44,7 @@ use crate::multi_item;
 use crate::next_turn::{self, ChainPlan, Decision, Driver, Facts, Wants};
 use crate::out::edit_queue::EditQueue;
 use crate::out::outbox::Outbox;
-use crate::out::{ChannelState, DeleteButton, Edit, Message, MessageRef, send_job_result};
+use crate::out::{DeleteButton, Edit, Message, MessageRef, send_job_result};
 use crate::output_schema;
 use crate::post_turn::{self, PostTurn};
 use crate::preference::{self, Preferences};
@@ -1105,9 +1105,8 @@ impl Jobs {
 
     /// Archived, locked or deleted counts as unavailable; a failed lookup does not.
     async fn available(&self, channel: Id<ChannelMarker>) -> bool {
-        match self.p.queue.out().channel_state(channel).await {
-            Ok(ChannelState::Closed | ChannelState::Gone) => false,
-            Ok(_) => true,
+        match crate::thread_presence::presence(self.p.queue.out(), channel).await {
+            Ok(state) => !crate::thread_presence::ended(state),
             Err(error) => {
                 tracing::warn!(
                     channel = channel.get(),
@@ -3627,10 +3626,10 @@ impl Jobs {
             let Some(ch) = Id::<ChannelMarker>::new_checked(cid) else {
                 continue;
             };
-            if matches!(
-                self.p.queue.out().channel_state(ch).await,
-                Ok(ChannelState::Gone)
-            ) {
+            if crate::thread_presence::presence(self.p.queue.out(), ch)
+                .await
+                .is_ok_and(crate::thread_presence::deleted)
+            {
                 tracing::info!(channel = cid, repo = %key, reason = "channel gone", "goal: boot resume skipped");
                 continue;
             }
@@ -4268,9 +4267,8 @@ impl Jobs {
         let out = self.p.queue.out();
         gate::sweep_gone(&store, |thread| async move {
             let id = Id::<ChannelMarker>::new_checked(thread)?;
-            match out.channel_state(id).await {
-                Ok(ChannelState::Closed | ChannelState::Gone) => Some(true),
-                Ok(_) => Some(false),
+            match crate::thread_presence::presence(out, id).await {
+                Ok(state) => Some(crate::thread_presence::ended(state)),
                 Err(error) => {
                     tracing::warn!(channel = thread, %error, "gate: thread lookup failed");
                     None
@@ -4409,7 +4407,10 @@ impl Jobs {
         let error = is_error_result(&result);
         let ch = Id::new(marker.channel_id);
         let out = self.p.queue.out();
-        if matches!(out.channel_state(ch).await, Ok(ChannelState::Gone)) {
+        if crate::thread_presence::presence(out, ch)
+            .await
+            .is_ok_and(crate::thread_presence::deleted)
+        {
             tracing::info!(
                 job = %marker.job_id,
                 channel = marker.channel_id,
