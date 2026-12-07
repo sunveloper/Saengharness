@@ -15,8 +15,9 @@ the live copy.
   `Summary.mode`, [orchestrator mode](orchestrator.md#mode); returns the prompt unchanged when
   `sequential_order` finds an owner phrase, [Sequential opt-out](#sequential-opt-out)),
   `HEADER` = `[Multi-item request`, `KEY` = `keys::SAENGHARNESS_MULTI_ITEM_PLAN`, `MIN_ITEMS` 2.
-- Wiring: `jobs.rs` `run_job`, right after the goal / gates / preferences blocks and before the
-  tree-watch block, every backend, repo or not; `RunBackend::multi_item_plan()` (default `true`;
+- Wiring: `jobs.rs` `run_job` runs `maybe_inject_at` on the owner's text alone and adds the
+  block to the `[Harness context ...]` section, after the goal / gates / preferences blocks
+  ([prompt-injections](prompt-injections.md#turn-start-blocks)), every backend, repo or not; `RunBackend::multi_item_plan()` (default `true`;
   `Backends` reads the key). INFO `multi-item: planning block injected` `items=N orchestrator=`.
 - Transcript: `session::transcript::INJECTED_BLOCK_HEADERS` holds `HEADER`, so the stored prompt
   and a compacted replay keep the owner's words only.

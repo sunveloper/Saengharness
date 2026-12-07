@@ -1131,10 +1131,11 @@ effect. Write the exact form next time:` + one `- got: <block>` / `expected: <fo
   not unreadable: no feedback; the same checks the stores apply), as
   `(line, expected form)`; `Jobs` keeps them per channel (only for a wired store, since an
   unwired store leaves its marker in the reply) with INFO `marker-feedback: unreadable marker
-  line` (`count`, `lines`), and the channel's next prompt starts with `block(..)`:
+  line` (`count`, `lines`), and the channel's next prompt carries `block(..)` in its
+  `[Harness context ...]` section ([prompt-injections](prompt-injections.md#turn-start-blocks)):
   `[Marker feedback — a marker line in your last reply was unreadable]`, one `- got:` /
-  `expected:` pair each, then `Write the exact form next time; ...` (once; before the memory failure prefix). `transcript::INJECTED_PREFIXES` strips it from
-  the stored owner message. `SAENGHARNESS_MEMORY` already has its own loop
+  `expected:` pair each, then `Write the exact form next time; ...` (once). The transcript
+  stores the owner's text alone (`run_job` passes it, not the rendered prompt). `SAENGHARNESS_MEMORY` already has its own loop
   (`memory::curated::FAILURE_HEADER`). Tests: `bot::marker_feedback::tests`,
   `jobs::an_unreadable_gate_or_preference_marker_is_fed_back_on_the_next_turn`,
   `jobs::an_unreadable_goal_marker_is_fed_back_and_a_backend_goal_is_not`; live smokes S11.163
@@ -1523,9 +1524,9 @@ steps", `FOLLOWUP_STYLE_GUIDANCE`) under the ask_user bullet: end the final answ
   2026-11-19): R6 off whatever the prompt says ([goal](goal.md#stall-progress-and-r6-owner-2026-11-19)).
   `command_hits(.., allow_suite)` is shared with `rule_check`. The prompt says it too (feedback
   theme 22, [llm-feedback-triage](llm-feedback-triage.md), 2026-11-24): on a repo-bound thread
-  (`load_pending_repo` is `Some`; a bare chat thread has no suite to gate) `jobs::run_job` appends
-  `rule_check::suite_gate_line(rule_hook::suite_allowed(owner_prompt, allow_suite))` after the
-  multi-item block — `[This turn: full suite and builds allowed (the owner asked, or this is a
+  (`load_pending_repo` is `Some`; a bare chat thread has no suite to gate) `jobs::run_job` adds
+  `rule_check::suite_gate_line(rule_hook::suite_allowed(owner_prompt, allow_suite))` to the
+  `[Harness context ...]` section after the workspace line — `[This turn: full suite and builds allowed (the owner asked, or this is a
   goal loop turn); run them without asking]` or `[This turn: full suite and builds blocked (run
   only the test files you touch); …]` — the same predicate R6 uses (`suite_allowed` =
   `allow_suite || ASKED_SUITE`) on the same owner text the hook judges (`gate::owner_text`: a

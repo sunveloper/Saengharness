@@ -611,44 +611,126 @@ fn without_file_line(prompt: &str) -> String {
     prompt.replace(&format!("\n\n{}", common::send_file::PROMPT_LINE), "")
 }
 
-/// Turn-start injection recorder (docs/prompt-injections.md#turn-start-blocks): each `step`
-/// records how many chars the named block added since the last step; empty blocks are skipped.
-/// Measured as a length delta so blocks added inside a callee need no plumbing.
-/// Only names and sizes, never content, reach the `op=turn.inject` log line.
+/// Labels the owner's text in a turn prompt that carries injected blocks (design
+/// prompt-injections step 1).
+pub const TASK_HEADER: &str = "[Task]";
+/// Heads the one section holding every injected block, after the owner's text.
+pub const HARNESS_CONTEXT_HEADER: &str = "[Harness context: standing rules, not tasks]";
+
+/// Fixed block order under [`HARNESS_CONTEXT_HEADER`] (docs/prompt-injections.md rows); the
+/// language anchor (`rules_fold`) stays the last line of the prompt.
+const BLOCK_ORDER: [&str; 14] = [
+    "memory",
+    "goals",
+    "multi_item",
+    "workspace",
+    "suite_gate",
+    "owner_emails",
+    "keeper",
+    "send_file",
+    "output_schema",
+    "tree_watch",
+    "skill_hint",
+    "marker_feedback",
+    "memory_nudge",
+    "rules_fold",
+];
+
+/// Turn-start injection recorder (docs/prompt-injections.md#turn-start-blocks): collects each
+/// named block's text (blank ones skipped), then [`Injected::render`] builds the prompt once:
+/// a new thread's folded rules, `[Task]` + the owner's text, one [`HARNESS_CONTEXT_HEADER`]
+/// section with the blocks in [`BLOCK_ORDER`]. Only names and sizes, never content, reach the
+/// `op=turn.inject` log line.
 pub struct Injected {
-    owner: usize,
-    last: usize,
-    blocks: Vec<(&'static str, usize)>,
+    owner: String,
+    fold: String,
+    blocks: Vec<(&'static str, String)>,
 }
 
 impl Injected {
-    pub fn new(prompt: &str) -> Self {
-        let n = prompt.chars().count();
+    pub fn new(owner: &str) -> Self {
         Self {
-            owner: n,
-            last: n,
+            owner: owner.to_owned(),
+            fold: String::new(),
             blocks: Vec::new(),
         }
     }
 
-    pub fn step(&mut self, name: &'static str, prompt: &str) {
-        let n = prompt.chars().count();
-        if n > self.last {
-            self.blocks.push((name, n - self.last));
+    /// Adds `name`'s block; kept in [`BLOCK_ORDER`] whatever order the job adds them in.
+    pub fn add(&mut self, name: &'static str, text: &str) {
+        // Stored verbatim: the backend finds the goal block by `contains` (`dedupe_inject`).
+        if text.trim().is_empty() {
+            return;
         }
-        self.last = n;
+        let rank = |n: &str| {
+            BLOCK_ORDER
+                .iter()
+                .position(|o| *o == n)
+                .unwrap_or(usize::MAX)
+        };
+        let at = self
+            .blocks
+            .iter()
+            .position(|(n, _)| rank(n) > rank(name))
+            .unwrap_or(self.blocks.len());
+        self.blocks.insert(at, (name, text.to_owned()));
+    }
+
+    /// A new thread's folded rules (ending in `clear::OWNER_MESSAGE_LABEL`): the one block that
+    /// goes before `[Task]`; counted as `rules_fold`.
+    pub fn fold(&mut self, rules: &str) {
+        self.fold = rules.to_owned();
+    }
+
+    /// The turn prompt. `label` false keeps a prompt whose start a backend reads (`!browser`)
+    /// first, without `[Task]`. No block: the owner's text as it is.
+    pub fn render(&self, label: bool) -> String {
+        if self.blocks.is_empty() {
+            return format!("{}{}", self.fold, self.owner);
+        }
+        let blocks: Vec<&str> = self.blocks.iter().map(|(_, t)| t.as_str()).collect();
+        let task = if label {
+            format!("{TASK_HEADER}\n{}", self.owner)
+        } else {
+            self.owner.clone()
+        };
+        format!(
+            "{}{task}\n\n{HARNESS_CONTEXT_HEADER}\n\n{}",
+            self.fold,
+            blocks.join("\n\n")
+        )
+    }
+
+    /// `(name, chars)` per block in order, the fold merged into `rules_fold`.
+    fn entries(&self) -> Vec<(&'static str, usize)> {
+        let mut out: Vec<(&'static str, usize)> = Vec::new();
+        for (name, text) in &self.blocks {
+            let n = text.chars().count();
+            match out.last_mut() {
+                Some((last, total)) if last == name => *total += n,
+                _ => out.push((name, n)),
+            }
+        }
+        let fold = self.fold.chars().count();
+        if fold > 0 {
+            match out.iter_mut().find(|(n, _)| *n == "rules_fold") {
+                Some((_, total)) => *total += fold,
+                None => out.push(("rules_fold", fold)),
+            }
+        }
+        out
     }
 
     pub fn owner_chars(&self) -> usize {
-        self.owner
+        self.owner.chars().count()
     }
 
     pub fn total(&self) -> usize {
-        self.blocks.iter().map(|(_, n)| n).sum()
+        self.entries().iter().map(|(_, n)| n).sum()
     }
 
     pub fn names(&self) -> String {
-        self.blocks
+        self.entries()
             .iter()
             .map(|(name, _)| *name)
             .collect::<Vec<_>>()
@@ -657,7 +739,7 @@ impl Injected {
 
     pub fn sizes(&self) -> String {
         let sizes: Vec<String> = self
-            .blocks
+            .entries()
             .iter()
             .map(|(name, n)| format!("{name}:{n}"))
             .collect();
@@ -2166,11 +2248,13 @@ impl Jobs {
         // the channel lock: a queued job watching the same agents dir would close the running
         // job's sub agents a second time.
         let sub_cards;
+        // Design prompt-injections step 1 (D): every block below is collected, not appended;
+        // `injected.render` builds `[Task]` + owner text + one `[Harness context ...]` section.
         let mut injected = Injected::new(&prompt);
-        // Memory suffix (carry-over, context, recall, repo map; `memory_inject`) goes right
-        // after the prompt and before the language anchor.
+        let owner = prompt;
+        // Memory suffix (carry-over, context, recall, repo map; `memory_inject`).
         let suffix = {
-            let (runner, text, job_id) = (self.p.backend.clone(), prompt.clone(), id.clone());
+            let (runner, text, job_id) = (self.p.backend.clone(), owner.clone(), id.clone());
             let new_thread = job.new_thread;
             tokio::task::spawn_blocking(move || {
                 runner.memory_suffix(&text, cid, new_thread, &job_id)
@@ -2181,108 +2265,84 @@ impl Jobs {
                 String::new()
             })
         };
-        let prompt = if suffix.is_empty() {
-            prompt
-        } else {
-            format!(
-                "{prompt}
-
-{suffix}"
-            )
-        };
-        injected.step("memory", &prompt);
+        injected.add("memory", &suffix);
         // Repo goal + open gates + preferences blocks, then their marker contracts, joined by
-        // blank lines; only inside a repo (after the memory suffix).
+        // blank lines; only inside a repo.
         // The backend rebuilds the same block (`Goals::turn_blocks`) and stubs it on a resumed
         // session that already got it unchanged (`claude::run::dedupe_inject`, feedback theme 8).
-        let prompt = match self.p.backend.goals() {
-            Some(goals) => {
-                let (gates, prefs) = (self.p.backend.gates(), self.p.backend.preferences());
-                let (sessions, text) = (sessions.clone(), prompt.clone());
-                tokio::task::spawn_blocking(move || {
-                    let path = sessions.load_pending_repo(cid);
-                    let key = memory_ui::project_of(path.as_deref());
-                    let block =
-                        goals.turn_blocks(key.as_deref(), cid, gates.as_deref(), prefs.as_deref());
-                    [text.as_str(), block.as_str()]
-                        .into_iter()
-                        .filter(|p| !p.is_empty())
-                        .collect::<Vec<_>>()
-                        .join("\n\n")
-                })
-                .await
-                .unwrap_or_else(|error| {
-                    tracing::warn!(job = %id, %error, "goal: inject task failed");
-                    prompt
-                })
-            }
-            None => prompt,
-        };
-        injected.step("goals", &prompt);
+        if let Some(goals) = self.p.backend.goals() {
+            let (gates, prefs) = (self.p.backend.gates(), self.p.backend.preferences());
+            let sessions = sessions.clone();
+            let block = tokio::task::spawn_blocking(move || {
+                let path = sessions.load_pending_repo(cid);
+                let key = memory_ui::project_of(path.as_deref());
+                goals.turn_blocks(key.as_deref(), cid, gates.as_deref(), prefs.as_deref())
+            })
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(job = %id, %error, "goal: inject task failed");
+                String::new()
+            });
+            injected.add("goals", &block);
+        }
         // An enumerated multi-item order gets its planning block (owner 2026-11-16; every
         // backend, repo or not): triage, easy and important first, parallel sub-agents per
         // branch, this agent merges. Per turn, since a standing rule was forgotten on long jobs.
-        let prompt = multi_item::maybe_inject_at(
-            &prompt,
+        // Detected on the owner's text alone (a recalled list in the memory suffix is no order).
+        let with_plan = multi_item::maybe_inject_at(
+            &owner,
             self.p.backend.multi_item_plan(),
             orchestrated,
             in_place,
         );
-        injected.step("multi_item", &prompt);
+        // silent-ok: no plan block = the owner's text back unchanged, nothing to add
+        let plan = with_plan.strip_prefix(owner.as_str()).unwrap_or_default();
+        injected.add("multi_item", plan.trim_start());
         // Thread-settings P5/P8: an in-place thread's per-turn workspace line, naming the other
         // in-place threads Discord lists for the same repo.
-        let prompt = if in_place && sessions.load_pending_repo(cid).is_some() {
+        if in_place && sessions.load_pending_repo(cid).is_some() {
             let shared = crate::thread_settings::earlier(out, &sessions, cid)
                 .await
                 .in_place();
             let branch = self.repo_branch(cid).await;
-            match crate::thread_settings::prompt_line(workspace, branch.as_deref(), &shared) {
-                Some(line) => format!("{prompt}\n\n{line}"),
-                None => prompt,
+            if let Some(line) =
+                crate::thread_settings::prompt_line(workspace, branch.as_deref(), &shared)
+            {
+                injected.add("workspace", &line);
             }
-        } else {
-            prompt
-        };
-        injected.step("workspace", &prompt);
+        }
         // The suite gate up front (feedback theme 22): one line from the flag the rule hook reads
         // (`allow_suite` above + the owner's own words), so the model does not find the R6 block
         // minutes into its verification step. Repo-bound turns only, like the goal blocks: R6 is
         // about a project's suite. Stripped from the transcript like every block.
-        let prompt = match sessions.load_pending_repo(cid) {
-            Some(_) => {
-                // Same owner text the hook judges (`gate::owner_text`), not the raw resume block.
-                let allowed = common::rule_hook::suite_allowed(
-                    &crate::gate::owner_text(&job.prompt),
-                    job.kind.allows_suite(),
-                );
-                tracing::info!(job = %id, channel = cid, allowed, "rule hook: suite gate line");
-                let owner = sessions
-                    .load_pending_repo(cid)
-                    .map(|r| sessions.with_db(|c| crate::owner_emails::load(c, &r)));
-                let line = owner.as_deref().and_then(crate::owner_emails::prompt_line);
-                let prompt = format!("{prompt}\n\n{}", rule_check::suite_gate_line(allowed));
-                injected.step("suite_gate", &prompt);
-                match line {
-                    Some(line) => format!("{prompt}\n\n{line}"),
-                    None => prompt,
-                }
+        if sessions.load_pending_repo(cid).is_some() {
+            // Same owner text the hook judges (`gate::owner_text`), not the raw resume block.
+            let allowed = common::rule_hook::suite_allowed(
+                &crate::gate::owner_text(&job.prompt),
+                job.kind.allows_suite(),
+            );
+            tracing::info!(job = %id, channel = cid, allowed, "rule hook: suite gate line");
+            injected.add("suite_gate", rule_check::suite_gate_line(allowed));
+            let emails = sessions
+                .load_pending_repo(cid)
+                .map(|r| sessions.with_db(|c| crate::owner_emails::load(c, &r)));
+            if let Some(line) = emails.as_deref().and_then(crate::owner_emails::prompt_line) {
+                injected.add("owner_emails", &line);
             }
-            None => prompt,
-        };
-        injected.step("owner_emails", &prompt);
+        }
         // Keeper hint (design agy-usage K7): every backend, repo-bound or not.
-        let prompt = match crate::keeper::api::prompt_line(crate::keeper::api::service().is_some())
+        if let Some(line) = crate::keeper::api::prompt_line(crate::keeper::api::service().is_some())
         {
-            Some(line) => format!("{prompt}\n\n{line}"),
-            None => prompt,
-        };
-        injected.step("keeper", &prompt);
+            injected.add("keeper", line);
+        }
         // `<send_file>` hint for every non-harness backend (design send-file-all-backends F2).
-        let prompt = crate::send_file::prompt_with_line(prompt, backend);
-        injected.step("send_file", &prompt);
+        injected.add(
+            "send_file",
+            crate::send_file::prompt_with_line(String::new(), backend).trim_start(),
+        );
         // `SAENGHARNESS_OUTPUT` schema (t3-3): a thread with one gets the structured-output block
         // riding with the turn, like the other injected blocks.
-        let prompt = {
+        {
             let sessions = self.p.shared.sessions.clone();
             let schema =
                 tokio::task::spawn_blocking(move || output_schema::load_schema(&sessions.dir(cid)))
@@ -2291,32 +2351,30 @@ impl Jobs {
                         tracing::warn!(job = %id, %error, "output-schema: schema read task failed");
                         None
                     });
-            match schema {
-                Some(s) => format!("{}\n\n{}", prompt, output_schema::block(&s)),
-                None => prompt,
+            if let Some(s) = schema {
+                injected.add("output_schema", &output_schema::block(&s));
             }
-        };
-        injected.step("output_schema", &prompt);
+        }
         // Tree watch: repo files changed outside this thread since its last turn (`tree_watch`).
         // The same repo gets the sloppy-guard diff baseline (None: no repo dir).
-        let (prompt, guard) = {
-            let (store, text) = (sessions.clone(), prompt.clone());
+        let (tree, guard) = {
+            let store = sessions.clone();
             tokio::task::spawn_blocking(move || {
                 let repo = store.load_pending_repo(cid);
-                let prompt = store.inject_external_changes(cid, &text, repo.as_deref());
+                let tree = store.inject_external_changes(cid, "", repo.as_deref());
                 let guard = repo
                     .map(PathBuf::from)
                     .filter(|r| r.is_dir())
                     .map(|r| (sloppy_guard::capture_baseline(&r), r));
-                (prompt, guard)
+                (tree, guard)
             })
             .await
             .unwrap_or_else(|error| {
                 tracing::warn!(job = %id, %error, "tree-watch: turn-start task failed");
-                (prompt, None)
+                (String::new(), None)
             })
         };
-        injected.step("tree_watch", &prompt);
+        injected.add("tree_watch", tree.trim_start());
         // This turn edits the repo: other threads' post-turn checks there would verify a moving
         // target; this thread's run on.
         if let (Some(post), Some((_, repo))) = (self.p.backend.post_check(), &guard) {
@@ -2328,7 +2386,7 @@ impl Jobs {
         // Skill hint (docs/skill-hint.md): an owner turn asking to use/find a skill gets the
         // `[Skill hint]` block right before its text (after any folded new-thread rules).
         // The transcript strips it again (`transcript::INJECTED_PREFIXES`).
-        let prompt = if job.kind == TurnKind::Owner {
+        if job.kind == TurnKind::Owner {
             let (runner, text) = (self.p.backend.clone(), job.prompt.clone());
             let hint = tokio::task::spawn_blocking(move || {
                 let skills = runner.skill_hint_skills()?;
@@ -2339,27 +2397,22 @@ impl Jobs {
                 tracing::warn!(job = %id, %error, "skill-hint: task failed, no hint");
                 None
             });
-            match hint {
-                Some(hint) => {
-                    let query: String = common::redact::scrub(&hint.query)
-                        .0
-                        .chars()
-                        .take(80)
-                        .collect();
-                    tracing::info!(job = %id, channel = cid, op = "skill_hint", matched = hint.matched, exact = hint.exact, query = %query, "skill-hint: block added");
-                    format!("{}\n\n{prompt}", hint.text)
-                }
-                None => prompt,
+            if let Some(hint) = hint {
+                let query: String = common::redact::scrub(&hint.query)
+                    .0
+                    .chars()
+                    .take(80)
+                    .collect();
+                tracing::info!(job = %id, channel = cid, op = "skill_hint", matched = hint.matched, exact = hint.exact, query = %query, "skill-hint: block added");
+                injected.add("skill_hint", &hint.text);
             }
-        } else {
-            prompt
-        };
-        injected.step("skill_hint", &prompt);
-        // A new thread's first turn ends with the language anchor; the pending marker above
-        // holds the bare prompt; the transcript strips the anchor and the folded rules again
-        // (`transcript::strip_injected_blocks`, owner 2026-11-07).
-        // A new harness thread gets its rules here, not in a separate prime call (`prime_new_thread`).
-        let prompt = if job.new_thread {
+        }
+        // A new thread's first turn ends with the language anchor (the prompt's last line); the
+        // pending marker above holds the bare prompt; the transcript strips the anchor and the
+        // folded rules again (`transcript::strip_injected_blocks`, owner 2026-11-07).
+        // A new harness thread gets its rules here, not in a separate prime call (`prime_new_thread`);
+        // they are the one block before `[Task]`.
+        if job.new_thread {
             let language = self.p.backend.reply_language();
             let rules = if backend == ANVIL {
                 let runner = self.p.backend.clone();
@@ -2382,44 +2435,43 @@ impl Jobs {
             } else {
                 String::new()
             };
-            format!(
-                "{rules}{prompt}
-
-{}",
-                clear::reply_language_directive(&language)
-            )
-        } else {
-            prompt
-        };
-        injected.step("rules_fold", &prompt);
-        // Unreadable gate/preference marker lines of the last reply come back once, outermost
+            injected.fold(&rules);
+            injected.add("rules_fold", &clear::reply_language_directive(&language));
+        }
+        // Unreadable gate/preference marker lines of the last reply come back once
         // (owner 2026-11-13, docs/harness.md#marker-feedback).
-        let prompt = match self
+        if let Some(block) = self
             .state()
             .marker_feedback
             .remove(&cid)
             .and_then(|bad| marker_feedback::block(&bad))
         {
-            Some(block) => format!("{block}\n\n{prompt}"),
-            None => prompt,
-        };
-        injected.step("marker_feedback", &prompt);
+            injected.add("marker_feedback", &block);
+        }
         // Curated memory: failed marker writes come back once, the review nudge rides every Nth
         // owner message turn (`bot_core` memory hooks); the transcript stores the owner's part.
         let memory = self.p.backend.memory();
-        let (prompt, review_turn) = match &memory {
+        // `before_turn` wraps the text it gets: given "", it returns only its own blocks (failure
+        // feedback before, nudge after), joined here by one blank line.
+        let review_turn = match &memory {
             Some(ui) => {
-                let (ui, text, owner) = (ui.clone(), prompt.clone(), asked.is_some());
-                tokio::task::spawn_blocking(move || ui.before_turn(&text, cid, owner, backend))
-                    .await
-                    .unwrap_or_else(|error| {
-                        tracing::warn!(job = %id, %error, "memory: turn hook failed");
-                        (prompt, false)
-                    })
+                let (ui, owner_turn) = (ui.clone(), asked.is_some());
+                let (text, review) = tokio::task::spawn_blocking(move || {
+                    ui.before_turn("", cid, owner_turn, backend)
+                })
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::warn!(job = %id, %error, "memory: turn hook failed");
+                    (String::new(), false)
+                });
+                injected.add("memory_nudge", &text.trim().replace("\n\n\n\n", "\n\n"));
+                review
             }
-            None => (prompt, false),
+            None => false,
         };
-        injected.step("memory_nudge", &prompt);
+        // A `!browser` turn keeps its prefix first: the harness reads it (`harness_turn::browser_turn`).
+        let prompt =
+            injected.render(!owner.starts_with(crate::dispatch::commands::BROWSER_PROMPT_PREFIX));
         tracing::info!(
             op = "turn.inject",
             job = %id,
@@ -2827,7 +2879,8 @@ impl Jobs {
                 "transcript: append skipped"
             );
         } else {
-            sessions.append_transcript(cid, backend, &without_file_line(&prompt), &result);
+            // The owner's text before any block (`[Task]`/`[Harness context]` never stored).
+            sessions.append_transcript(cid, backend, &owner, &result);
             tracing::info!(
                 job = %id,
                 channel = cid,
@@ -3081,7 +3134,8 @@ impl Jobs {
             && is_session_limit_error(&result)
         {
             let reset_at = crate::quota::parse_reset_time(&result, now());
-            let ran = prompt.clone();
+            // The retry runs through `run_job` again, which adds the blocks anew.
+            let ran = owner.clone();
             if let Err(err) = tokio::task::spawn_blocking(move || {
                 limit.offer(cid, backend, &ran, reset_at, streamed.as_deref())
             })
