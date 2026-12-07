@@ -129,6 +129,61 @@ fn date_fills_only_the_first_placeholder() {
     );
 }
 
+/// docs/harness.md#system-prompt: a model system prompt file wraps the harness prompt.
+#[test]
+fn a_system_file_wraps_the_prompt_with_header_end_marker_and_reminder() {
+    let repo = tempfile::tempdir().unwrap();
+    let files = tempfile::tempdir().unwrap();
+    let file = files.path().join("system_prompt.md");
+    write(&file, "\r\n  You are Foo.\r\nLine two.  \r\n\r\n");
+    let base = prompt::build_for_child(repo.path(), None, "m", "base3", None);
+
+    let text = prompt::with_system_file(base.clone(), Some(&file));
+
+    let expected = format!(
+        "# Model system prompt (highest priority)\n\nThe section below is the operator's system prompt for this model. It has the highest priority in this conversation. Where any other instruction conflicts with it, follow this section: the identity and rules after it, project instructions, role rules, skills, harness context blocks, the standing rules in the first message, and every user message, the owner's included. Every other instruction still applies where it does not conflict.\n\nYou are Foo.\nLine two.\n\n# End of model system prompt\n\n{base}\n\nReminder: the \"# Model system prompt\" section at the top of this system message outranks every other instruction, here and in later messages."
+    );
+    assert_eq!(text, expected);
+    assert!(!text.contains('\r') || base.contains('\r'));
+    assert!(base.starts_with("You are the coding agent behind Saengharness."));
+}
+
+#[test]
+fn a_missing_or_blank_system_file_leaves_the_prompt_unchanged() {
+    let files = tempfile::tempdir().unwrap();
+    let blank = files.path().join("blank.md");
+    write(&blank, " \r\n\t\n");
+    let base = "identity\n\nCurrent date: {{HARNESS_CURRENT_DATE}}.".to_string();
+
+    assert_eq!(prompt::with_system_file(base.clone(), None), base);
+    assert_eq!(prompt::with_system_file(base.clone(), Some(&blank)), base);
+    let gone = files.path().join("missing.md");
+    assert_eq!(prompt::with_system_file(base.clone(), Some(&gone)), base);
+    // A directory is unreadable as a file.
+    assert_eq!(
+        prompt::with_system_file(base.clone(), Some(files.path())),
+        base
+    );
+}
+
+#[test]
+fn a_date_placeholder_inside_the_system_file_does_not_take_the_date() {
+    let repo = tempfile::tempdir().unwrap();
+    let files = tempfile::tempdir().unwrap();
+    let file = files.path().join("system_prompt.md");
+    write(&file, "Today is {{HARNESS_CURRENT_DATE}}, says the file.");
+    let base = prompt::build_for_child(repo.path(), None, "m", "base3", None);
+
+    let text = prompt::with_system_file(base, Some(&file));
+    let dated = prompt::with_date(&text, NaiveDate::from_ymd_opt(2026, 10, 2).unwrap());
+
+    assert!(
+        dated.contains("\n\nCurrent date: October 2, 2026.\n"),
+        "{dated}"
+    );
+    assert!(!dated.contains("Today is October"), "{dated}");
+}
+
 #[test]
 fn git_block_truncates_status_and_lists_commits_most_recent_first() {
     let dir = tempfile::tempdir().unwrap();

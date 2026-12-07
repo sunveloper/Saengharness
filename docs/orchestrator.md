@@ -905,7 +905,7 @@ Built 2026-11-28 (W2 harness side; [design](designs/sub-agent-model-selection.md
   parent= parent_effort= next=not_posted`; no request file.
 - Card round trip (`approval::Gate::ask_models`, same files and `wait` as tool approval, never
   cached): one request per proposed role, asked concurrently (`futures_util::future::join_all`, each
-  with its own `wait` and `approval_timeout_s`; the tool returns when the last is decided). Request
+  with its own `wait` and `models_card_timeout_s`; the tool returns when the last is decided). Request
   `kind = sub_agent_models`, `tool = set_sub_agent_models`, `key = models:<role>`, `reason` (shared),
   `args_preview` = `role: profile/effort` (`none`), `payload = {proposal: {role: {profile, effort}},
   active: {role: {profile, effort, by}} (that role only, if any), parent: {profile, provider, model,
@@ -929,7 +929,7 @@ Built 2026-11-28 (W2 harness side; [design](designs/sub-agent-model-selection.md
   + ERROR `outcome=store_write_failed`.
 - Unattended (`SAENGHARNESS_APPROVAL_MODE` not `attended`, incl. `bypass_approval_wait`; owner
   2026-12-03): model cards ignore it and post as on an attended turn; an unanswered card times
-  out (`[anvil] approval_timeout_s`) into the proposal, noted `<roles> auto-approved after
+  out (`[anvil] models_card_timeout_s`, default 180) into the proposal, noted `<roles> auto-approved after
   timeout`. The first card of one call (`payload.round`) pings the owner once
   (`bot::models_card::first_of_round`). No gate for the turn
   (P3): the proposal is merged + ERROR `outcome=unavailable`, causes `unavailable`.

@@ -3,7 +3,8 @@
 
 use common::approval::{
     Decided, Decision, DecisionKind, Request, decide, expire_pending, is_valid_id, is_valid_key,
-    new_id, parse_grants, parse_timeout_s, pending, read_decision, read_request, write_request,
+    new_id, parse_grants, parse_models_timeout_s, parse_timeout_s, pending, read_decision,
+    read_request, write_request,
 };
 use std::path::Path;
 
@@ -264,12 +265,17 @@ fn approval_grants_drop_invalid_keys() {
 
 #[test]
 fn approval_env_parse_helpers() {
-    assert_eq!(parse_timeout_s(None), 300);
-    assert_eq!(parse_timeout_s(Some("")), 300);
-    assert_eq!(parse_timeout_s(Some("junk")), 300);
+    assert_eq!(parse_timeout_s(None), 3540);
+    assert_eq!(parse_timeout_s(Some("3600")), 3540);
+    assert_eq!(parse_models_timeout_s(None), 180);
+    assert_eq!(parse_models_timeout_s(Some("junk")), 180);
+    assert_eq!(parse_models_timeout_s(Some("5")), 30);
+    assert_eq!(parse_models_timeout_s(Some("9999")), 3540);
+    assert_eq!(parse_timeout_s(Some("")), 3540);
+    assert_eq!(parse_timeout_s(Some("junk")), 3540);
     assert_eq!(parse_timeout_s(Some("5")), 30);
     assert_eq!(parse_timeout_s(Some("120")), 120);
-    assert_eq!(parse_timeout_s(Some("99999")), 3600);
+    assert_eq!(parse_timeout_s(Some("99999")), 3540);
 
     assert_eq!(
         parse_grants(Some(r#"["bundle:web","tool:merge_main"]"#)),

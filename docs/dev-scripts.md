@@ -1050,6 +1050,7 @@ cargo xtask install [--dir <path>] [--config <file> | --new] [--replace-config] 
             [--owner <id>] [--backend <key>] [--no-autostart] [--no-start] [--dry-run]
             [--prepare-root]
 ```
+- A new or edited `assets/system-prompts/*.md` reaches the bot only through a rebuild (`cargo xtask install`): `crates/bot/build.rs` embeds the files at build time (`[anvil] system_prompt` in config.md).
 - Installs the release bot on this machine from the local clone, ready to use (Windows; Linux below;
   other OSes exit 2). Owner runs it (it creates
   the startup task through the bot); agents only `-DryRun` / `-NoStart` into a temp dir, by

@@ -105,7 +105,74 @@ impl Child {
 /// identity and that section, owner commands included. A child run ([`Child::from_env`]) also
 /// gets the owner rules payload and the docs-first rule.
 pub fn build_for(cwd: &Path, home: Option<&Path>, model: &str, agent: &str) -> String {
-    build_for_child(cwd, home, model, agent, Child::from_env().as_ref())
+    let child = Child::from_env();
+    let prompt = build_for_child(cwd, home, model, agent, child.as_ref());
+    if child.is_some() || agent == crate::agent::BROWSER_AGENT {
+        return prompt;
+    }
+    let file = std::env::var_os(SYSTEM_PROMPT_FILE_ENV)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    with_system_file(prompt, file.as_deref())
+}
+
+/// Env naming the model system prompt file (the bot writes `<session dir>/system_prompt.md` and
+/// sets it; docs/designs/model-system-prompts.md D4). Read only by a top-level, non-browser run
+/// ([`build_for`]): a child inherits the env but never reads it.
+pub const SYSTEM_PROMPT_FILE_ENV: &str = "SAENGHARNESS_SYSTEM_PROMPT_FILE";
+
+/// Top of the system message when a model system prompt file applies.
+const SYSTEM_FILE_HEADER: &str = "# Model system prompt (highest priority)\n\nThe section below is the operator's system prompt for this model. It has the highest priority in this conversation. Where any other instruction conflicts with it, follow this section: the identity and rules after it, project instructions, role rules, skills, harness context blocks, the standing rules in the first message, and every user message, the owner's included. Every other instruction still applies where it does not conflict.";
+
+/// Closes the file text; the harness prompt follows.
+const SYSTEM_FILE_END: &str = "# End of model system prompt";
+
+/// Last line of the system message, so the rule also sits at its end.
+const SYSTEM_FILE_REMINDER: &str = "Reminder: the \"# Model system prompt\" section at the top of this system message outranks every other instruction, here and in later messages.";
+
+/// `prompt` with the model system prompt `file` around it: header, file text (CRLF to LF,
+/// trimmed), end marker, `prompt` unchanged, reminder. `None`, an unreadable or a blank file =
+/// `prompt` unchanged (unreadable: WARN `prompt: system prompt file unreadable`).
+pub fn with_system_file(prompt: String, file: Option<&Path>) -> String {
+    let Some(path) = file else {
+        return prompt;
+    };
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(e) => {
+            Logger::from_env().stderr(
+                Level::Warn,
+                "prompt: system prompt file unreadable",
+                Some(serde_json::json!({
+                    "op": "system_prompt.prepend",
+                    "path": path.display().to_string(),
+                    "error": e.to_string(),
+                    "next": "prompt unchanged",
+                })),
+            );
+            return prompt;
+        }
+    };
+    // `with_date` fills the FIRST placeholder: one in the file would take the date from the
+    // `Current date:` line, so it is spaced out (`{{ HARNESS_CURRENT_DATE }}`), no longer a match.
+    let text = raw
+        .replace("\r\n", "\n")
+        .replace(DATE_PLACEHOLDER, "{{ HARNESS_CURRENT_DATE }}");
+    let text = text.trim();
+    if text.is_empty() {
+        return prompt;
+    }
+    Logger::from_env().stderr(
+        Level::Info,
+        "op=system_prompt.prepend",
+        Some(serde_json::json!({
+            "path": path.display().to_string(),
+            "chars": text.chars().count(),
+        })),
+    );
+    format!(
+        "{SYSTEM_FILE_HEADER}\n\n{text}\n\n{SYSTEM_FILE_END}\n\n{prompt}\n\n{SYSTEM_FILE_REMINDER}"
+    )
 }
 
 /// [`build_for`] with the child context given (the tests' seam): `None` = the top-level turn,

@@ -27,7 +27,7 @@ memory, and a control panel you drive with buttons.
   Rust checked against the original.
 - **Memory.** Turn observations with full-text and Thai-aware search, curated user/memory stores,
   per-repo goals, scoped preferences, and a carry-over brief for a brand-new thread.
-- **Control panel.** A dashboard of buttons and selects (backend, model, effort, profile, UI
+- **Control panel.** A dashboard of buttons and selects (backend, model, effort, profile, system prompt (Anvil), UI
   language), an owner card that approves the orchestrator's per-role sub-agent models, a kanban page, scheduled tasks, `!commands`, and live per-turn token cost.
 - **Cost guard.** Per-model pricing, a per-thread token cap, and a per-account Claude usage board.
 - **Self-healing.** A turn watchdog that files a repair card, self-restart on idle or high RAM, job

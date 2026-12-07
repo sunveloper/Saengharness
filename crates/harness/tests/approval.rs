@@ -67,6 +67,7 @@ pub(crate) fn settings(keys: &[&str]) -> (Settings, Events) {
         grants: Vec::new(),
         ordered: Vec::new(),
         timeout: Duration::from_secs(2),
+        models_timeout: Duration::from_secs(2),
         poll: Duration::from_millis(10),
         heartbeat: Duration::from_secs(30),
         sink: Arc::new(move |e: &ApprovalEvent| seen.lock().unwrap().push(e.clone())),
@@ -648,6 +649,41 @@ fn the_push_card_key_has_no_command_hash_and_says_thread_scope() {
     assert_eq!(scope("shell:deploy-0123456789ab"), "this task");
 }
 
+/// A tool card carries `timeout`, a model card `models_timeout` (different values).
+#[tokio::test]
+async fn ask_and_ask_models_requests_carry_their_own_timeout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut s, _events) = settings(&["tool:deploy"]);
+    s.timeout = Duration::from_secs(7);
+    s.models_timeout = Duration::from_secs(3);
+    let reg = approval::open(tmp.path(), s, "base3", "base3");
+    let gate = reg.gate().clone();
+    let session = tmp.path().to_path_buf();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let got = seen.clone();
+    tokio::spawn(async move {
+        while got.lock().unwrap().len() < 2 {
+            if let Some(r) = proto::pending(&session).first() {
+                got.lock().unwrap().push((r.kind.clone(), r.timeout_s));
+                let d = Decision {
+                    decision: DecisionKind::Reject,
+                    by: "owner".into(),
+                    at: proto::now_ms(),
+                    payload: None,
+                };
+                proto::decide(&session, &r.id, d).unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    });
+    gate.ask("tool:deploy", "deploy", "{}", "r", "x").await;
+    gate.ask_models("models:coder", "sub_agent_models", "{}", "r", json!({}))
+        .await;
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen[0], ("tool".to_string(), 7));
+    assert_eq!(seen[1].1, 3, "{seen:?}");
+}
+
 static ENV: Mutex<()> = Mutex::new(());
 
 /// Only the mode, grants and timeout envs are set here: `SAENGHARNESS_APPROVAL_TOOLS` is read by
@@ -662,20 +698,25 @@ fn settings_from_env_read_mode_grants_and_timeout() {
     set(proto::APPROVAL_MODE_ENV, None);
     set(proto::TOOL_GRANTS_ENV, None);
     set(proto::APPROVAL_TIMEOUT_ENV, None);
+    set(proto::MODELS_TIMEOUT_ENV, None);
     let off = Settings::from_env();
     assert!(!off.attended, "unset = unattended");
     assert!(off.grants.is_empty());
-    assert_eq!(off.timeout, Duration::from_secs(300));
+    assert_eq!(off.timeout, Duration::from_secs(3540));
+    assert_eq!(off.models_timeout, Duration::from_secs(180));
     set(proto::APPROVAL_MODE_ENV, Some("attended"));
     set(proto::TOOL_GRANTS_ENV, Some(r#"["bundle:browser","nope"]"#));
     set(proto::APPROVAL_TIMEOUT_ENV, Some("45"));
+    set(proto::MODELS_TIMEOUT_ENV, Some("60"));
     let on = Settings::from_env();
+    set(proto::MODELS_TIMEOUT_ENV, None);
     set(proto::APPROVAL_MODE_ENV, None);
     set(proto::TOOL_GRANTS_ENV, None);
     set(proto::APPROVAL_TIMEOUT_ENV, None);
     assert!(on.attended);
     assert_eq!(on.grants, vec!["bundle:browser".to_string()]);
     assert_eq!(on.timeout, Duration::from_secs(45));
+    assert_eq!(on.models_timeout, Duration::from_secs(60));
     assert_eq!(
         approval::parse_keys(" bundle:browser, tool:deploy,bad key,"),
         vec!["bundle:browser".to_string(), "tool:deploy".into()]

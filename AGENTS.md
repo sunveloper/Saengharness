@@ -62,6 +62,9 @@ line endings, hook output, coverage seams); add a lesson there when one bites yo
   app, no scraping of undocumented endpoints, no bypassing rate limits or quotas, no sharing one
   subscription across users). Unsure whether a change is allowed: cite the provider's term and
   ask the owner (gate) before building it.
+- Never read, open, grep or quote the content of `assets/system-prompts/*.md` (owner, 2026-12-07):
+  the owner's per-model system prompts. File names may be listed. Code and tests use a temp dir
+  with made-up files; only the running bot reads the real ones.
 - `spikes/` is throwaway (gitignored). Results go to [docs/spikes.md](docs/spikes.md); recorded
   CLI output goes to `tests/fixtures/` after redaction (emails, account ids, tokens).
 - Blocked or unsure: ask the owner (a gate question), do not guess.

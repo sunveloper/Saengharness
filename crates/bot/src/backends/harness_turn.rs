@@ -22,6 +22,7 @@ use crate::profiles::{EFFORT_PIN, PROFILE_PIN, Resolved};
 use crate::runner::{RunError, RunLimits, RunSpec, cli_env};
 use crate::session::LocalCtxProfile;
 use crate::session::transcript::render_compacted;
+use crate::system_prompts::SYSTEM_PROMPT_PIN;
 use crate::t;
 
 use super::{Backends, is_ping, lock, ping_dir};
@@ -395,6 +396,26 @@ impl Backends {
                 "harness: profile pinned to the thread"
             );
         }
+        // A thread keeps the system prompt file its first turn resolved (design
+        // model-system-prompts D4): a later dashboard pick reaches new threads only. `-` = none.
+        if !ping
+            && profile.is_none()
+            && d.sessions.read_pin(channel_id, SYSTEM_PROMPT_PIN).is_none()
+        {
+            let pick = crate::system_prompts::new_thread_pick(&d.settings);
+            let value = crate::system_prompts::pin_value(pick.as_deref());
+            let saved = d
+                .sessions
+                .set_pin(channel_id, SYSTEM_PROMPT_PIN, Some(value));
+            tracing::info!(
+                op = "system_prompt.pin",
+                channel = channel_id,
+                job = job_id,
+                file = value,
+                saved,
+                "system prompts: pinned to the thread"
+            );
+        }
         // A thread keeps the effort its first turn ran (owner 2026-11-04): a dashboard effort
         // pick reaches new threads only. No usable pin (none, another profile's after `!model`,
         // a level off the ladder) is (re)written with what this turn runs.
@@ -729,6 +750,19 @@ impl Backends {
                 %error,
                 "rules: sub-agent rules file not written"
             ),
+        }
+        // The pinned model system prompt file, written beside the session (the env cannot carry
+        // 32k+ chars on Windows); the harness reads it when it builds a new session template.
+        if !ping && let Some(pinned) = d.sessions.read_pin(channel_id, SYSTEM_PROMPT_PIN) {
+            let path = dir.join(crate::system_prompts::TURN_FILE);
+            if let Some(path) =
+                crate::system_prompts::turn_file(crate::system_prompts::embedded(), &pinned, &path)
+            {
+                extra.push((
+                    harness::SYSTEM_PROMPT_FILE_ENV.to_string(),
+                    path.to_string_lossy().into_owned(),
+                ));
+            }
         }
         if !ping {
             extra.extend(self.keep_env(channel_id, &dir));

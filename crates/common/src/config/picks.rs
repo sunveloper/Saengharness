@@ -61,15 +61,16 @@ const fn pick(section: &'static str, key: &'static str, mode: Mode, names_profil
 }
 
 /// Every key a runtime writer sets: `Profiles::set_default` / `set_provider` / `set_effort`
-/// (dashboard 🏢 🧮 ⚡), the key
+/// (dashboard 🏢 🧮 ⚡), `system_prompts::set_pick` (dashboard 📝), the key
 /// card (`api_key`) and `vendored::install` (`[craft]` / `[rea]` / `[computer]` / `[rust_anything] command` = the
 /// extracted copies;
 /// 2026-11-04: a reinstall seeded the PATH form back and the craft tools died with `program not
 /// found on PATH`). Boot migrations (`profiles::seed`, `migrate_flat`, `seed_peak`) rerun each
 /// boot; the ⚙️ profile panel's section edits are owner edits of the file itself, not picks.
 /// `bot` test `every_profiles_writer_key_is_a_runtime_pick` pins the writers to this list.
-pub const RUNTIME_PICKS: [Pick; 8] = [
+pub const RUNTIME_PICKS: [Pick; 9] = [
     pick(ANVIL_SECTION, DEFAULT_PROFILE, Mode::Always, true),
+    pick(ANVIL_SECTION, "system_prompt", Mode::Always, false),
     pick("provider_*", LAST_PROFILE_KEY, Mode::Always, true),
     pick("provider_*", "api_key", Mode::FillBlank, false),
     pick("profile_*", "effort", Mode::Always, false),

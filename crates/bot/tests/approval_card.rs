@@ -645,7 +645,8 @@ fn approval_env_is_attended_only_for_owner_and_browser_turns() {
     }
     let e = env(Mode::Orchestrator, None, Some(TurnKind::Owner));
     assert_eq!(get(&e, approval::TOOL_GRANTS_ENV), r#"["bundle:browser"]"#);
-    assert_eq!(get(&e, approval::APPROVAL_TIMEOUT_ENV), "300");
+    assert_eq!(get(&e, approval::APPROVAL_TIMEOUT_ENV), "3540");
+    assert_eq!(get(&e, approval::MODELS_TIMEOUT_ENV), "180");
     assert_eq!(
         get(&e, bot::harness::APPROVAL_TOOLS_ENV),
         "bundle:browser,bundle:roblox"

@@ -118,6 +118,10 @@ pub const AGENT_PARENT_PROFILE_ENV: &str = "SAENGHARNESS_AGENT_PARENT_PROFILE";
 /// inherits this file and fences it into its own system prompt (`crates/harness`
 /// `prompt::RULES_FILE_ENV`).
 pub const BACKEND_RULES_FILE_ENV: &str = "SAENGHARNESS_BACKEND_RULES_FILE";
+/// Env with the path of the thread's model system prompt file, written per turn beside the
+/// session (`system_prompts::TURN_FILE`); a new top-level harness session puts its text first in
+/// the system message (`crates/harness` `prompt::SYSTEM_PROMPT_FILE_ENV`). Unset = no file.
+pub const SYSTEM_PROMPT_FILE_ENV: &str = "SAENGHARNESS_SYSTEM_PROMPT_FILE";
 /// Env with the browser sub-agent's allowlist (`[browser] allowed_domains` csv;
 /// `tools::browser::ALLOWED_DOMAINS_ENV`). Empty = deny all.
 pub const BROWSER_ALLOWED_DOMAINS_ENV: &str = "SAENGHARNESS_BROWSER_ALLOWED_DOMAINS";
@@ -419,6 +423,12 @@ pub fn approval_env(
             approval::APPROVAL_TIMEOUT_ENV.to_string(),
             settings
                 .int(keys::ANVIL_APPROVAL_TIMEOUT_S, min, max)
+                .to_string(),
+        ),
+        (
+            approval::MODELS_TIMEOUT_ENV.to_string(),
+            settings
+                .int(keys::ANVIL_MODELS_CARD_TIMEOUT_S, min, max)
                 .to_string(),
         ),
         (

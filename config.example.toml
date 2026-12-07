@@ -301,9 +301,14 @@ model = ""
 peak_confirm = true
 # 0 = 80% of the thread profile's context_tokens (owner 2026-11-03); < 0 = never.
 rollover_tokens = 0
+# File name in assets/system-prompts (embedded at build) a NEW Anvil thread gets as the first part of
+# its system message; "" = none. Written by the dashboard select.
+system_prompt = ""
 vision = true
-# Seconds the owner approval card waits for a click before the harness answers timeout (30..=3600).
-approval_timeout_s = 300
+# Seconds the push card (shell:push_in_place) and tool cards (bundle:*, tool:*) wait for a click before the harness answers timeout (30..=3540).
+approval_timeout_s = 3540
+# Seconds a sub-agent model card waits before the proposal auto-applies (30..=3540).
+models_card_timeout_s = 180
 # Ask-tier keys (csv): each call needs an owner card click; a key left out keeps today's behavior.
 # merge_main = "ask" (see [orchestrator]) uses the durable gate card with no timeout, never an
 # in-turn card: do not list tool:merge_main here.

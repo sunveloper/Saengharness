@@ -6,6 +6,8 @@
 mod build_version;
 #[path = "src/skill_pack.rs"]
 mod skill_pack;
+#[path = "src/system_prompt_pack.rs"]
+mod system_prompt_pack;
 #[path = "src/vendored_build.rs"]
 mod vendored_build;
 
@@ -19,6 +21,7 @@ const USER_AGENT: &str = "saengharness-installer";
 
 fn main() {
     skill_pack::build_main();
+    system_prompt_pack::build_main();
     vendored_build::build_main(&mut fetch_url, &mut run_npm, NPM);
     version();
 }

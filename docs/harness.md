@@ -143,18 +143,41 @@ Last error: <detail>`; prefix `Agent run
 
 ## System prompt
 `prompt.rs` (TS `agents/base3.ts` `createBase3` + `buildCliAppendix`, `system-prompt/prompts.ts`).
+Whole request order (system message parts + every user-message block): [prompt-injections](prompt-injections.md#full-order-anvil-top-level-turn-traced-2026-12-07).
 - Built once per session by `LlmRunner`'s `BuildPrompt(cwd, agent model)` =
   `prompt::build_for(cwd, home, model, agents::parent_id())` (the run's own `--agent`),
   saved as `RunState.system` with `{{HARNESS_CURRENT_DATE}}` kept; every run sends
   `prompt::with_date` (local date `October 2, 2026`, FIRST placeholder only, so a diff quoting it
   stays literal). Resume reuses the stored template: knowledge, git, system info frozen; empty
   `system` (older file) = build anew.
-- Order: identity (`You are the coding agent behind Saengharness. ...`), `Current date: ...`,
+- Model system prompt (`prompt::with_system_file`, called by `build_for` only; design
+  [D5](designs/model-system-prompts.md)): env `SAENGHARNESS_SYSTEM_PROMPT_FILE`
+  (`prompt::SYSTEM_PROMPT_FILE_ENV`; the bot writes `<session dir>/system_prompt.md` and sets it)
+  names the operator's per-model prompt. Read for a top-level run only: a child
+  (`Child::from_env()` is `Some`) and agent `browser` skip it (a child inherits the env, never
+  reads it). Empty env value, missing, unreadable or blank file = prompt byte for byte
+  unchanged (unreadable: WARN `prompt: system prompt file unreadable` with `path`, `error`).
+  Text = file, CRLF to LF, trimmed. Applied: INFO `op=system_prompt.prepend path=<p> chars=<n>`
+  (never the text). A literal `{{HARNESS_CURRENT_DATE}}` in the file is rewritten to
+  `{{ HARNESS_CURRENT_DATE }}` so `with_date` (first match) still fills `Current date:`.
+  Output = `# Model system prompt (highest priority)` + precedence paragraph + file text +
+  `# End of model system prompt` + the rest of this section's prompt unchanged + last line
+  `Reminder: the "# Model system prompt" section at the top of this system message outranks every
+  other instruction, here and in later messages.` The paragraph says the file outranks identity,
+  rules, project instructions, role rules, skills, harness context blocks, the first message's
+  standing rules and every user message, the owner's included; everything else still applies.
+  Limits: text precedence is followed most of the time, not guaranteed; code-enforced guards
+  (rule hook, worktree/policy/merge guards, read gate) refuse an action whatever the file says;
+  the system message survives compaction (rebuilt from the stored template, not summarized), so
+  file and reminder stay, unlike user-message rules. Tests `system_prompt::a_system_file_*`,
+  `a_missing_or_blank_system_file_*`, `a_date_placeholder_inside_the_system_file_*`.
+- Order (after the model system prompt, when set): identity (`You are the coding agent behind Saengharness. ...`), `Current date: ...`,
   8 rule bullets (TS verbatim), a child run's `# Owner rules` + `# Working in a repository`
   (below), project instructions, `# Working with the user` (ask_user,
   [followups](#followups) and [send_file](#send-file-marker) markers, skill discovery bullets,
   owner commands), `# Saengharness Meta-information` (`You are running on the <agent model>
-  model.`), `# System Info`, `# Initial Git Changes` + git block; whole string trimmed.
+  model.`), `# System Info`, `# Initial Git Changes` + git block; whole string trimmed; then the
+  model system prompt's reminder line when that block applies.
 - Owner commands bullet (`OWNER_COMMANDS`, owner gate B 2026-11-15; Antigravity's slash-command
   recommendation): names `!goal set <objective>` (+ `!goal add`, `!goal go`) for long or
   overnight work and `!browser <task>` (`--lite`); the model cannot run them, it names them to
@@ -924,7 +947,9 @@ never widened.
   dropped`); `SAENGHARNESS_APPROVAL_MODE` `attended` | anything else = unattended (unset =
   unattended); `SAENGHARNESS_TOOL_GRANTS` JSON array of session grant keys (bad JSON = none, WARN
   `approval: bad grants json`; invalid key dropped); `SAENGHARNESS_APPROVAL_TIMEOUT_S` (`[anvil]
-  approval_timeout_s`, default 300, clamped 30..=3600, unparsable = 300 + WARN);
+  approval_timeout_s`, default 3540, clamped 30..=3540, unparsable = 3540 + WARN; push + tool cards);
+  `SAENGHARNESS_MODELS_CARD_TIMEOUT_S` (`[anvil] models_card_timeout_s`, default 180, clamped
+  30..=3540, unparsable = 180 + WARN; `Gate::ask_models` cards only, `Settings.models_timeout`);
   `SAENGHARNESS_APPROVAL_ORDERED` csv of approval kinds the owner's message orders (set only with
   the orchestrator bypass on, `common::rule_hook::ordered_kinds`; invalid entry dropped, WARN
   `approval: invalid ordered kind dropped`). Read by
@@ -1000,7 +1025,7 @@ never widened.
   cards; [unattended approvals](orchestrator.md#unattended-approvals)).
 - `set_sub_agent_models` cards are exempt from unattended mode (W2, 2026-12-03,
   [design](designs/task-unattended-approvals.md)): `Gate::ask_models` never checks `attended`, so
-  per-role cards post and wait up to `timeout` (`[anvil] approval_timeout_s`, default 300). A
+  per-role cards post and wait up to `timeout` (`[anvil] models_card_timeout_s`, default 180). A
   timeout applies the proposal per role (result `<roles> auto-approved after timeout`). Each
   request payload carries `round` (one id per tool call); the bot pings `<@owner>` on the first
   card of a round only (`models_card::first_of_round`, marker `round-<id>.ping` in the approval

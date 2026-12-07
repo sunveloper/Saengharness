@@ -122,6 +122,8 @@ pub mod startup_task;
 pub mod state;
 pub mod state_sync;
 pub mod storage_cleanup;
+pub mod system_prompt_pack;
+pub mod system_prompts;
 pub mod tag_block;
 pub mod terminal;
 pub mod thread_naming;
