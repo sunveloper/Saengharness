@@ -4,6 +4,35 @@ Owner 2026-12-07: many instructions reach the LLM in one turn, and it often fini
 
 The automatic sync-docs refusal was removed on 2026-12-07 and replaced by a post-turn button ([sync-docs](sync-docs.md)).
 
+## Full order, Anvil top-level turn (traced 2026-12-07)
+What the model receives, top to bottom, so the next agent need not trace the code. Other backends: not traced here (claude gets its system prompt from the CLI and its rules through the global file sync, [session](session.md#rules)). Update this list in the same change that moves a part.
+
+Request = `[system, ...history, user]` plus the tool definitions (sent apart, `ToolDef` list).
+
+System message: built once per session (`crates/harness/src/prompt.rs` `build_with`), stored as `RunState.system`, reused on every resume; only the date is filled per run (`with_date`). Detail per part: [harness](harness.md#system-prompt).
+1. Identity: `IDENTITY` (`You are the coding agent behind Saengharness. ...`); orchestrator role = `## Identity` of `assets/roles/orchestrator.md`; browser agent = `BROWSER_IDENTITY`.
+2. `Current date: <date>.`
+3. `RULES` (8 bullets); browser agent = `BROWSER_RULES`.
+4. Role block (orchestrator): `# Role rules` (fenced `roles/<role>.md`) + `# Active skills` (+ brief overlays). Sub-agent only: `# Owner rules for a sub-agent` (`sub_agent_rules.md`) + `# Working in a repository`.
+5. `Project instructions:` cwd `AGENTS.md` else `CLAUDE.md`, then home `.AGENTS.md` else `.CLAUDE.md` (`knowledge_block`).
+6. `# Working with the user`: `ASK_USER`, `FOLLOWUPS`, `SEND_FILE`, `SKILL_DISCOVERY`, `OWNER_COMMANDS` (not browser, not a child role).
+7. `# Saengharness Meta-information` (`You are running on the <model> model.`) + `# System Info`.
+8. `# Initial Git Changes` + git block (not a child role).
+- `provider_cc` (Anvil over Claude OAuth) puts 2 blocks before it: the billing line and `cc_api::identity::SENTINEL` (`cc_api/request.rs`).
+
+User message, first turn of a new thread (outermost part first):
+1. `<system>## Sub-agent models ...</system>`: orchestrator with `set_sub_agent_models` offered, every turn (`tools/sub_agent_models.rs` `turn_prompt`, prepended last in `run.rs`).
+2. Owner-approved merge result: orchestrator, only after a merge card (`tools::merge::approved_merge`).
+3. `<system>Notebook digest ...</system>`: orchestrator, every turn (`notebook::turn_prompt`).
+4. Fresh session only (new thread, `!clear`, rollover; `harness_turn.rs` `session_prefix` = `memory::inject::with_session_memory`): worker context (skipped when the memory block below already carries `FRESH_SENTINEL`), then `[Curated memory — ...]` (`memory::curated::SESSION_HEADER`), each followed by `\n\n---\n\n`.
+5. Rules fold, new thread only: `clear::FOLDED_INTRO` + `### Project rules` + `assets/prompts/backend_rules.md` (or its data-dir override) + `---` + `The owner's message:` (`clear::folded_rules_text`).
+6. `[Task]` + the owner's text.
+7. `[Harness context: standing rules, not tasks]` + the blocks of the table below in `BLOCK_ORDER`; a resumed warm session gets a one-line stub for an unchanged static block ([once per session](#once-per-session-claude-and-anvil-design-step-2)).
+8. Language anchor (`clear::reply_language_directive`), new thread only: always the last line of the bot's prompt.
+9. Memory review gate (`memory_tool::NUDGE_GATE`), only on a turn the owner's review button started (`LlmRunner::prompt_hook`, appended after `\n\n`).
+
+Later turns: parts 1-3, 6, 7 (stubs where unchanged) and 9 when pressed; no 4, 5 or 8. After a compaction: the summary message + evidence block (`compact::append_evidence_block`) + the Notebook digest note replace the old history.
+
 ## Turn-start blocks (stack in one turn)
 All are built in `crates/bot/src/jobs.rs` `run_job` and collected by the `Injected` recorder (`add(name, text)`; blank text skipped), never appended inline. `Injected::render` then builds the prompt once (design step 1, built 2026-12-07):
 
