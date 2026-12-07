@@ -7,7 +7,7 @@ result with measured numbers; a fully ticked section moves verbatim to `docs/don
 
 ## Open work — per-model system prompt files, Anvil (owner 2026-12-07, design approved rev 2: docs/designs/model-system-prompts.md, branch 2026-12-07-224558)
 - [x] W1 harness prepends `SAENGHARNESS_SYSTEM_PROMPT_FILE` with a highest-priority header + closing reminder (D5) — verify: `cargo test -p harness --test all system_prompt`. Done 2026-12-07: reviewer pass, `a51ceaf`.
-- [ ] W2 embed `assets/system-prompts/*.md` at build, `[anvil] system_prompt` resolver, thread pin, turn env (D1, D2, D4) — verify: `cargo test -p bot --test all system_prompts backends`.
+- [x] W2 embed `assets/system-prompts/*.md` at build, `[anvil] system_prompt` resolver, thread pin, turn env (D1, D2, D4) — verify: `cargo test -p bot --test all system_prompts backends`. Done 2026-12-07: system_prompts 9, config_picks 7, backends 165 passed; reviewer pass; `3cdf25a`. Test seam: `system_prompts::set_embedded_for_thread`.
 - [ ] W3 dashboard select + embed line (D3) — verify: `cargo test -p bot --test all dashboard`.
 
 ## Open work — agy ACP backend (owner 2026-12-04, design docs/designs/agy-acp-backend.md)
