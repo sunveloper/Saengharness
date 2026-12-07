@@ -77,6 +77,12 @@ Why not A first: a resumed session has edge cases (a stale system prompt, a `/cl
       - The claude SessionStart "compact" hook re-prints the repo rules (`repo_rules_context`), not the inject blocks.
       - agy, grok and codex give no compaction signal.
     - Revision 3 scope: skip static blocks on claude and Anvil only, through the existing `dedupe_inject` path. agy, grok and codex always get the full prompt. No `inject_refresh_turns` key: the compaction reset replaces the refresher. Files: `jobs.rs`, `claude/run.rs`, `backends/harness_turn.rs`, `goal.rs`, docs.
+    - Who is affected (checked 2026-12-07):
+      - Only the thread's top-level turn, built by `jobs.rs` `run_job`. That is the main claude CLI session, or the Anvil main session (the orchestrator included).
+      - Anvil sub-agents never receive the `run_job` blocks. Their prompt is the brief, plus the system prompt from `crates/harness/src/prompt.rs`, plus `sub_agent_rules.md`. `harness/src` has no `[Harness context` or `[Multi-item request` text.
+      - `prompt.rs` already folds send_file into a sub-agent's system prompt once (`SEND_FILE`).
+      - A sub-agent's prompt is unchanged by step 2.
+      - Sub-agents that the claude CLI starts itself (its Task tool) get their prompt from the CLI, not from the bot.
     - Alternative: run step 0 first (install the build, collect `op=turn.inject` for a week), then build A only if the static blocks are a large share of `chars`.
   - Test: a block is sent on turn 1, skipped on turn 2, resent on a hash change and on turn N.
   - Config: `config.example.toml` gets `inject_refresh_turns = 20`, read as `keys::`.
