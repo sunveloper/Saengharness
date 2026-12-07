@@ -57,10 +57,10 @@ literal Host). Provider rows exist only while their `[saengharness]` switch is o
 | POST | `/v1/web_search` | api | no | Loopback | cc-api Anthropic web search for the harness `web_search` tool (same switch); [cc-api](cc-api.md#routes). |
 | POST | `/api/memory/mem-search` | api | no | Bearer | Memory search (memory MCP). |
 | GET | `/api/memory/observations/by-file` | api | no | Bearer | Observations by file (read gate). |
-| POST | `/api/keep/start` | api | yes | Keep | Start a kept process (only while `[keep] enabled`). |
-| GET | `/api/keep/list` | api | yes | Keep | The thread's kept processes. |
-| POST | `/api/keep/stop` | api | yes | Keep | Stop a kept process. |
-| GET | `/api/keep/log` | api | yes | Keep | Log tail `?name=&lines=` (default 50, max 1000). |
+| POST | `/api/keep/start` | api | no | Keep | Start a kept process (only while `[keep] enabled`). |
+| GET | `/api/keep/list` | api | no | Keep | The thread's kept processes. |
+| POST | `/api/keep/stop` | api | no | Keep | Stop a kept process. |
+| GET | `/api/keep/log` | api | no | Keep | Log tail `?name=&lines=` (default 50, max 1000). |
 | GET | `/files/{token}` | file | yes | Link | Download of a file over Discord's cap (`send_file`; TTL `SEND_FILE_LINK_TTL_MIN`). |
 | POST | `/grok/v1/chat/completions` | api | yes | Proxy | Grok chat on the Grok CLI login ([grok](grok.md#routes)). |
 | GET | `/grok/v1/models` | api | yes | Proxy | Grok chat models. |
@@ -82,7 +82,7 @@ literal Host). Provider rows exist only while their `[saengharness]` switch is o
 - Loopback peer (127.0.0.0/8, ::1): passes untouched; route guards still demand Host
   `127.0.0.1:<port>` / `localhost:<port>`.
 - Other peer (no ConnectInfo counts as other: fail closed):
-  1. Path `/v1`, `/v1/*`, `/api/memory`, `/api/memory/*` (`lan::LOOPBACK_ONLY`): 403, WARN `lan: rejected` reason `loopback only`.
+  1. Path `/v1`, `/v1/*`, `/api/memory`, `/api/memory/*`, `/api/keep`, `/api/keep/*` (`lan::LOOPBACK_ONLY`): 403, WARN `lan: rejected` reason `loopback only`.
   2. A credential is required when `[saengharness] lan_password` (`SAENGHARNESS_LAN_PASSWORD`) or
      `[saengharness] api_secret` (`SAENGHARNESS_API_SECRET`) is non-empty; either one passes, constant-time
      compared: `Authorization: Basic base64(<any user>:<password>)`, or — for an OpenAI-compatible
