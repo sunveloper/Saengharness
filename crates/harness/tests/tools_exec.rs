@@ -578,11 +578,13 @@ mod bash {
         assert_eq!(v["command"], "python -");
         // Theme 6: the child sees no bot namespace even when the host (this test process, under
         // a harness turn) has it; the command's own export is the one `SAENGHARNESS_` var left, and
-        // `SAENGHARNESS_CTX_EXE` is the kept exception, `SAENGHARNESS_SCRATCH` the one the tool sets.
+        // the kept exceptions (mirror of the private `KEPT_ENV_VARS` in src/tools/terminal.rs:
+        // `SAENGHARNESS_CTX_EXE`, `SAENGHARNESS_KEEP_URL|TOKEN|EXE`; keep in sync) and
+        // `SAENGHARNESS_SCRATCH` (the one the tool sets) are excluded from the count.
         let v = parse(
             &run(
                 dir.path(),
-                json!({"command": "export SAENGHARNESS_PROBE=1; env | grep '^SAENGHARNESS_' | grep -vc '^SAENGHARNESS_CTX_EXE=\\|^SAENGHARNESS_SCRATCH='; env | grep -c '^ANVIL_\\|^HARNESS_\\|^DISCORD_BOT_TOKEN='"}),
+                json!({"command": "export SAENGHARNESS_PROBE=1; env | grep '^SAENGHARNESS_' | grep -vc '^SAENGHARNESS_CTX_EXE=\\|^SAENGHARNESS_KEEP_URL=\\|^SAENGHARNESS_KEEP_TOKEN=\\|^SAENGHARNESS_KEEP_EXE=\\|^SAENGHARNESS_SCRATCH='; env | grep -c '^ANVIL_\\|^HARNESS_\\|^DISCORD_BOT_TOKEN='"}),
             )
             .await,
         );
