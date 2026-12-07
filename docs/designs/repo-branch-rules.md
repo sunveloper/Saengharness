@@ -86,6 +86,11 @@ guard. The LLM gets the freedom to follow the repo's rules. Item 1 = in-place, i
   `assets/roles/coder.md`, `docs/orchestrator.md`.
 - W1 and W2 share SKILL.md and `docs/orchestrator.md`: run W1 first, W2 after its merge.
 
+## As built (2026-12-07)
+- W1 (D1 + D3 text) and W2 (D2) merged. Deviation: `live_work_branch` follows the live branch
+  only when the recorded branch no longer exists, so an unrelated switch keeps today's refusals.
+  `merge_main`'s approved-merge path also uses it. Docs: [orchestrator](../orchestrator.md#workspace).
+
 ## Verification
 - `cargo test -p bot --test all thread_settings`
 - `cargo test -p common live_work_branch`

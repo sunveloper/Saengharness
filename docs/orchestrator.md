@@ -1178,11 +1178,21 @@ Phase 2 of [thread-settings](designs/thread-settings.md) (P0-P10, built 2026-12-
   rejects for its branch name: the coder reports `Blocked:` (`assets/roles/coder.md`), the
   orchestrator runs `git branch -m <old> <new>` and sends a revision (SKILL `## Merge and
   handover` step 7).
+- Renamed integration branch ([repo-branch-rules](designs/repo-branch-rules.md) D2, built):
+  `common::orchestrator_turn::live_work_branch(task)` = the live branch of `work_dir` when the
+  recorded `work_branch` no longer exists and the tree is on a named non-main branch, else the
+  recorded name (a plain switch to another existing branch keeps the recorded name and its
+  refusals); INFO `op=orchestrator.branch_renamed old new dir`; never written back to `turn.json`.
+  Callers: `merge_branch` own-tree check, `merge_main` prepare/approved merge, notebook handover
+  text, bot `phase` integration cleanup. Tests: common
+  `orchestrator_turn::live_work_branch_follows_a_rename_and_falls_back_to_the_recorded_name`,
+  harness `merge::{merge_branch_follows_a_renamed_integration_branch,
+  merge_main_lands_and_pushes_a_renamed_integration_branch}`, bot
+  `orchestrator_phase::a_renamed_empty_integration_branch_is_removed_at_close`.
 - Known limits: the env is a convention (a hand-set env passes the hooks; the push card is the
   hard gate); a worktree branch name `YYYY-MM-DD-HHMMSS` is hardcoded
-  (`phase::integration_worktree`, `worktree::next_free_name`); a renamed integration branch
-  breaks `merge_branch`/`merge_main`/cleanup (they compare `task.work_branch`). Planned:
-  [repo-branch-rules](designs/repo-branch-rules.md) D2 (one live-branch resolver); owner edits
+  (`phase::integration_worktree`, `worktree::next_free_name`): a repo hook that rejects it is
+  handled by the orchestrator's `git branch -m` (SKILL `## Merge and handover` step 7); owner edits
   during a task mix with the agent's (the card says so; the drift base hides only edits before
   intake).
 - Tests: harness `tools_agents::{in_place_bare_editing_child_is_allowed_and_cwd_new_is_refused,
