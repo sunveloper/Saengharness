@@ -426,6 +426,12 @@ pub fn approval_env(
                 .to_string(),
         ),
         (
+            approval::MODELS_TIMEOUT_ENV.to_string(),
+            settings
+                .int(keys::ANVIL_MODELS_CARD_TIMEOUT_S, min, max)
+                .to_string(),
+        ),
+        (
             APPROVAL_TOOLS_ENV.to_string(),
             settings.str(keys::ANVIL_APPROVAL_TOOLS),
         ),

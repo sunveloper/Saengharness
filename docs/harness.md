@@ -947,7 +947,9 @@ never widened.
   dropped`); `SAENGHARNESS_APPROVAL_MODE` `attended` | anything else = unattended (unset =
   unattended); `SAENGHARNESS_TOOL_GRANTS` JSON array of session grant keys (bad JSON = none, WARN
   `approval: bad grants json`; invalid key dropped); `SAENGHARNESS_APPROVAL_TIMEOUT_S` (`[anvil]
-  approval_timeout_s`, default 300, clamped 30..=3600, unparsable = 300 + WARN);
+  approval_timeout_s`, default 3540, clamped 30..=3540, unparsable = 3540 + WARN; push + tool cards);
+  `SAENGHARNESS_MODELS_CARD_TIMEOUT_S` (`[anvil] models_card_timeout_s`, default 180, clamped
+  30..=3540, unparsable = 180 + WARN; `Gate::ask_models` cards only, `Settings.models_timeout`);
   `SAENGHARNESS_APPROVAL_ORDERED` csv of approval kinds the owner's message orders (set only with
   the orchestrator bypass on, `common::rule_hook::ordered_kinds`; invalid entry dropped, WARN
   `approval: invalid ordered kind dropped`). Read by
@@ -1023,7 +1025,7 @@ never widened.
   cards; [unattended approvals](orchestrator.md#unattended-approvals)).
 - `set_sub_agent_models` cards are exempt from unattended mode (W2, 2026-12-03,
   [design](designs/task-unattended-approvals.md)): `Gate::ask_models` never checks `attended`, so
-  per-role cards post and wait up to `timeout` (`[anvil] approval_timeout_s`, default 300). A
+  per-role cards post and wait up to `timeout` (`[anvil] models_card_timeout_s`, default 180). A
   timeout applies the proposal per role (result `<roles> auto-approved after timeout`). Each
   request payload carries `round` (one id per tool call); the bot pings `<@owner>` on the first
   card of a round only (`models_card::first_of_round`, marker `round-<id>.ping` in the approval

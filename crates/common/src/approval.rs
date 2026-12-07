@@ -47,9 +47,13 @@ pub fn thread_wide(key: &str) -> bool {
     ALWAYS_CARD_KINDS.contains(&key)
 }
 
-pub const TIMEOUT_DEFAULT_S: u64 = 300;
+pub const TIMEOUT_DEFAULT_S: u64 = 3540;
+/// Default wait of a sub-agent model card (`[anvil] models_card_timeout_s`).
+pub const MODELS_TIMEOUT_DEFAULT_S: u64 = 180;
+/// Seconds a `sub_agent_models` card waits; parsed by [`models_timeout_s_from_env`].
+pub const MODELS_TIMEOUT_ENV: &str = "SAENGHARNESS_MODELS_CARD_TIMEOUT_S";
 pub const TIMEOUT_MIN_S: u64 = 30;
-pub const TIMEOUT_MAX_S: u64 = 3600;
+pub const TIMEOUT_MAX_S: u64 = 3540;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
@@ -326,18 +330,28 @@ pub fn expire_pending(session: &Path, by: &str) -> Vec<String> {
     ids
 }
 
-/// Timeout seconds: unset/invalid = 300, clamped to 30..=3600.
-pub fn parse_timeout_s(raw: Option<&str>) -> u64 {
+/// Timeout seconds: unset/invalid = `default` (+ WARN naming `env`), clamped to 30..=3540.
+fn parse_clamped_s(raw: Option<&str>, env: &str, default: u64) -> u64 {
     match raw.map(str::trim).filter(|s| !s.is_empty()) {
-        None => TIMEOUT_DEFAULT_S,
+        None => default,
         Some(s) => match s.parse::<u64>() {
             Ok(n) => n.clamp(TIMEOUT_MIN_S, TIMEOUT_MAX_S),
             Err(e) => {
-                tracing::warn!(env = APPROVAL_TIMEOUT_ENV, value = s, error = %e, default = TIMEOUT_DEFAULT_S, "approval: bad timeout, using default");
-                TIMEOUT_DEFAULT_S
+                tracing::warn!(env, value = s, error = %e, default, "approval: bad timeout, using default");
+                default
             }
         },
     }
+}
+
+/// Card timeout seconds: unset/invalid = 3540, clamped to 30..=3540.
+pub fn parse_timeout_s(raw: Option<&str>) -> u64 {
+    parse_clamped_s(raw, APPROVAL_TIMEOUT_ENV, TIMEOUT_DEFAULT_S)
+}
+
+/// Sub-agent model card seconds: unset/invalid = 180, clamped to 30..=3540.
+pub fn parse_models_timeout_s(raw: Option<&str>) -> u64 {
+    parse_clamped_s(raw, MODELS_TIMEOUT_ENV, MODELS_TIMEOUT_DEFAULT_S)
 }
 
 /// Grant keys from a JSON array; bad JSON = empty + WARN.
@@ -365,6 +379,10 @@ pub fn parse_grants(raw: Option<&str>) -> Vec<String> {
 
 pub fn timeout_s_from_env() -> u64 {
     parse_timeout_s(std::env::var(APPROVAL_TIMEOUT_ENV).as_deref().ok()) // silent-ok: unset = default
+}
+
+pub fn models_timeout_s_from_env() -> u64 {
+    parse_models_timeout_s(std::env::var(MODELS_TIMEOUT_ENV).as_deref().ok()) // silent-ok: unset = default
 }
 
 pub fn grants_from_env() -> Vec<String> {

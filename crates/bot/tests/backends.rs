@@ -582,7 +582,7 @@ fn approval_env_reaches_the_harness_per_turn_kind() {
     assert_eq!(
         env_of(s, common::approval::APPROVAL_TIMEOUT_ENV).as_deref(),
         Some("30"),
-        "clamped to 30..=3600"
+        "clamped to 30..=3540"
     );
     assert_eq!(
         env_of(s, bot::harness::APPROVAL_TOOLS_ENV).as_deref(),

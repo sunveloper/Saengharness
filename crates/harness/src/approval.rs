@@ -83,6 +83,8 @@ pub struct Settings {
     /// turn still raises a card for a key of such a kind (design owner-ordered-approval).
     pub ordered: Vec<String>,
     pub timeout: Duration,
+    /// Wait of a `sub_agent_models` card (`SAENGHARNESS_MODELS_CARD_TIMEOUT_S`).
+    pub models_timeout: Duration,
     pub poll: Duration,
     pub heartbeat: Duration,
     pub sink: Sink,
@@ -97,6 +99,7 @@ impl Default for Settings {
             grants: Vec::new(),
             ordered: Vec::new(),
             timeout: Duration::from_secs(proto::TIMEOUT_DEFAULT_S),
+            models_timeout: Duration::from_secs(proto::MODELS_TIMEOUT_DEFAULT_S),
             poll: Duration::from_secs(1),
             heartbeat: Duration::from_secs(30),
             sink: stdout_sink(),
@@ -180,6 +183,7 @@ impl Settings {
                 &std::env::var(proto::ORDERED_KINDS_ENV).unwrap_or_default(), // silent-ok: unset = nothing ordered
             ),
             timeout: Duration::from_secs(proto::timeout_s_from_env()),
+            models_timeout: Duration::from_secs(proto::models_timeout_s_from_env()),
             ..Settings::default()
         }
     }
@@ -542,7 +546,7 @@ impl Gate {
             json!({"id": id, "key": key, "tool": tool, "role": self.role, "timeout_s": timeout_s}),
         );
         let start = Instant::now();
-        let decided = self.wait(&id, start).await;
+        let decided = self.wait(&id, start, self.settings.timeout).await;
         let waited = start.elapsed();
         let waited_s = waited.as_secs();
         let d = match decided {
@@ -613,7 +617,7 @@ impl Gate {
         reason: &str,
         payload: Value,
     ) -> Option<Decision> {
-        let timeout_s = self.settings.timeout.as_secs();
+        let timeout_s = self.settings.models_timeout.as_secs();
         let req = Request {
             id: proto::new_id(),
             key: key.to_owned(),
@@ -649,7 +653,7 @@ impl Gate {
             json!({"id": id, "key": key, "tool": tool, "kind": req.kind, "role": self.role, "timeout_s": timeout_s}),
         );
         let start = Instant::now();
-        let d = match self.wait(&id, start).await {
+        let d = match self.wait(&id, start, self.settings.models_timeout).await {
             Ok(d) => d,
             Err(e) => {
                 log(
@@ -675,7 +679,7 @@ impl Gate {
 
     /// Polls every `poll`, heartbeats every `heartbeat`; at the deadline `create_new`s the
     /// timeout, and a decision already there (the owner won the race) is the answer.
-    async fn wait(&self, id: &str, start: Instant) -> Result<Decision, String> {
+    async fn wait(&self, id: &str, start: Instant, timeout: Duration) -> Result<Decision, String> {
         let s = &self.settings;
         let mut next_beat = s.heartbeat;
         loop {
@@ -688,7 +692,7 @@ impl Gate {
                 });
                 next_beat += s.heartbeat;
             }
-            if waited >= s.timeout {
+            if waited >= timeout {
                 let mine = Decision {
                     decision: DecisionKind::Timeout,
                     by: "harness".into(),

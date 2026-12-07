@@ -270,6 +270,7 @@ fn settings(attended: bool, timeout: Duration) -> approval::Settings {
         grants: Vec::new(),
         ordered: Vec::new(),
         timeout,
+        models_timeout: timeout,
         poll: Duration::from_millis(10),
         heartbeat: Duration::from_secs(30),
         sink: Arc::new(|_| {}),
