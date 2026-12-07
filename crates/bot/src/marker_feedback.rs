@@ -1,13 +1,29 @@
 //! Owner 2026-11-13, the bot half of docs/harness.md#marker-feedback: a `SAENGHARNESS_GATE`,
 //! `SAENGHARNESS_PREFERENCE` or `SAENGHARNESS_GOAL` line the parser cannot read (no JSON object, or
 //! its required key missing) is stripped like any marker, so nothing told the model. [`unreadable`] finds those
-//! lines in a reply; [`block`] renders the note `Jobs` puts at the top of the channel's next
-//! prompt (once; `session::transcript::INJECTED_PREFIXES` strips it from the stored prompt).
+//! lines in a reply; [`block`] renders the note. Design prompt-injections step 3 (B, 2026-12-07):
+//! the note is no longer prepended to the next prompt. `Jobs` posts a turn-end notice naming the
+//! markers with a "fix markers" button ([`CUSTOM_ID`]); the note is stored in `cards` under
+//! [`KIND`] by the notice's message id, and the router's click starts a turn with it ([`stored`]).
 
 use memory::curated::json_object_after;
+use rusqlite::OptionalExtension;
+use twilight_model::channel::message::Component;
+use twilight_model::channel::message::component::{Button, ButtonStyle};
+use twilight_model::id::Id;
+use twilight_model::id::marker::{ChannelMarker, MessageMarker};
 
+use crate::cards::{Cards, sql_id};
 use crate::goal::{self, GOAL_MARKER};
+use crate::t;
 use crate::{gate, preference};
+
+/// Router kind and `cards.kind` of the fix-markers notice.
+pub const KIND: &str = "markerfix";
+/// The notice's button; the click reads the stored prompt by the clicked message id.
+pub const CUSTOM_ID: &str = "saengharness:markerfix:run";
+/// A stored prompt is kept as long as a held notice.
+const KEEP_S: f64 = crate::held_notice::KEEP_DAYS as f64 * 86_400.0;
 
 /// First line of the block; the transcript cuts from here to [`FOOTER`].
 pub const HEADER: &str = "[Marker feedback — a marker line in your last reply was unreadable]";
@@ -82,6 +98,89 @@ pub fn block(bad: &[(String, String)]) -> Option<String> {
     }
     lines.push(FOOTER.to_owned());
     Some(lines.join("\n"))
+}
+
+/// The short marker names (`GATE`, `OUTPUT`, ..) of `bad` pairs, in order, once: each expected
+/// form starts with its `SAENGHARNESS_<NAME>` marker. Short, so no marker text reaches Discord.
+pub fn names(bad: &[(String, String)]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (_, form) in bad {
+        let marker = form.split_whitespace().next().unwrap_or(""); // silent-ok: a blank form has no name
+        let name = marker
+            .strip_prefix("SAENGHARNESS_")
+            .unwrap_or(marker)
+            .to_owned();
+        if !name.is_empty() && !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// The notice line naming the unreadable `names`.
+pub fn notice_line(names: &[String]) -> String {
+    let names = names
+        .iter()
+        .map(|n| format!("`{n}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    t!(
+        th: format!("⚠️ **marker อ่านไม่ได้** ในคำตอบนี้: {names} — บรรทัดนั้นถูกตัดทิ้งและไม่มีผล กดปุ่มให้โมเดลเขียนใหม่ (ไม่กด = ไม่มีอะไรเกิดขึ้น)"),
+        en: format!("⚠️ **Unreadable marker lines** in this reply: {names} — they were stripped and had no effect. Press the button to have the model write them again (nothing happens unless you press it)")
+    )
+}
+
+/// The "fix markers" button.
+pub fn button() -> Component {
+    Component::Button(Button {
+        id: None,
+        custom_id: Some(CUSTOM_ID.to_owned()),
+        disabled: false,
+        emoji: None,
+        label: Some(t!(th: "🔧 แก้ marker", en: "🔧 Fix markers").to_owned()),
+        style: ButtonStyle::Secondary,
+        url: None,
+        sku_id: None,
+    })
+}
+
+/// Stores `prompt` as the turn the notice `message`'s button starts (`cards`, kind [`KIND`]).
+pub fn store(
+    cards: &Cards,
+    channel: Id<ChannelMarker>,
+    message: Id<MessageMarker>,
+    prompt: &str,
+) -> rusqlite::Result<()> {
+    let channel = sql_id(channel.get())?;
+    let message = sql_id(message.get())?;
+    let state = serde_json::json!({ "prompt": prompt }).to_string();
+    let now = common::clock::secs_f64();
+    common::store::write(&mut cards.conn(), |tx| {
+        tx.execute("DELETE FROM cards WHERE expires_at <= ?1", [now])?;
+        tx.execute(
+            "INSERT INTO cards (kind, channel_id, message_id, state, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            (KIND, channel, message, &state, now, now + KEEP_S),
+        )?;
+        Ok(())
+    })
+}
+
+/// The prompt stored for notice `message`; `None` = no live row (expired, unknown, unreadable).
+pub fn stored(cards: &Cards, message: Id<MessageMarker>) -> rusqlite::Result<Option<String>> {
+    let message = sql_id(message.get())?;
+    let state: Option<String> = cards
+        .conn()
+        .query_row(
+            "SELECT state FROM cards WHERE message_id = ?1 AND kind = ?2
+             AND (expires_at IS NULL OR expires_at > ?3)",
+            (message, KIND, common::clock::secs_f64()),
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(state
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v["prompt"].as_str().map(str::to_owned)))
 }
 
 #[cfg(test)]

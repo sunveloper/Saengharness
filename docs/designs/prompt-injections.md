@@ -1,6 +1,6 @@
 # Design: fewer stacked per-turn instructions
 
-Status: step 1 (D) built 2026-12-07 (layout: [prompt-injections](../prompt-injections.md#turn-start-blocks)); step 2 (A) built 2026-12-07 as revision 3, claude and Anvil only ([once per session](../prompt-injections.md#once-per-session-claude-and-anvil-design-step-2)); steps 3-4 not built. Inventory: [prompt-injections](../prompt-injections.md). Measurement: the `op=turn.inject` log line in `crates/bot/src/jobs.rs` `run_job`.
+Status: step 1 (D) built 2026-12-07 (layout: [prompt-injections](../prompt-injections.md#turn-start-blocks)); step 2 (A) built 2026-12-07 as revision 3, claude and Anvil only ([once per session](../prompt-injections.md#once-per-session-claude-and-anvil-design-step-2)); step 3 (B) built 2026-12-07 ([owner-pressed](../prompt-injections.md#owner-pressed-never-automatic)); step 4 not built. Inventory: [prompt-injections](../prompt-injections.md). Measurement: the `op=turn.inject` log line in `crates/bot/src/jobs.rs` `run_job`.
 
 ## Problem
 - Up to 14 automatic blocks are added to the owner's message in one turn (memory, goals and markers, multi-item, workspace, suite gate, owner emails, keeper, send_file, output schema, tree watch, skill hint, rules fold, marker feedback, memory nudge).
@@ -94,6 +94,14 @@ Why not A first: a resumed session has edge cases (a stale system prompt, a `/cl
 - Step 3 (B):
   - Code: `marker_feedback.rs` and `memory_tool.rs` post cards and route buttons, following the `post_turn.rs` and `router.rs` sync-docs pattern.
   - Tests: a click starts the job. Remove the old inline block tests.
+  - Built 2026-12-07:
+    - One turn-end card from `jobs.rs` `Jobs::post_turn_end_card` holds both buttons, not the `post_turn.rs` feedback card. Deviation: `post_turn::check` runs only for a repo-bound, non-error turn, but marker feedback and the memory count apply to every turn.
+    - Fix markers: the turn text (feedback block, then the failed `SAENGHARNESS_MEMORY` note) is stored in `cards` (kind `markerfix`) by the notice's message id and read at click time.
+    - Review memory: two ids. `saengharness:memreview:tool` (harness, `NUDGE_BODY`) and `saengharness:memreview:marker` (CLI backends, `memory::curated::NUDGE`), since a CLI backend has no `memory` tool.
+    - The harness `review_nudge` hook no longer adds the nudge; on a pressed review turn it appends only `NUDGE_GATE` (delete rule, review-turn staging).
+    - Router: `marker_fix`, `memory_review` and `sync_docs` share `start_bot_turn`.
+    - `BLOCK_ORDER` lost `marker_feedback` and `memory_nudge` (12 names).
+    - Tests: `jobs::an_unreadable_gate_or_preference_marker_posts_the_fix_card_and_injects_nothing`, `jobs::a_goal_loop_turn_skips_the_marker_fix_card`, `jobs::a_due_memory_review_offers_the_button_and_injects_nothing`, `router::marker_feedback_fix_click_sends_the_stored_block_and_disables_itself`, `router::memory_review_click_sends_the_nudge_body_and_disables_itself`, `memory_ui::memory_review_*`, `memory_tool::memory_hook_appends_only_the_delete_rule_on_a_pressed_review_turn`.
 - Step 4 (C), optional: add the budget and priority, with tests for the dropped-block order.
 
 ## Verification

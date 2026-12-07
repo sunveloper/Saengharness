@@ -318,6 +318,8 @@ impl Router {
             Some("ask" | "followup") => self.answer(click).await,
             Some(llm_feedback::KIND) => self.feedback(click).await,
             Some(llm_feedback::SYNC_DOCS_KIND) => self.sync_docs(click).await,
+            Some(crate::marker_feedback::KIND) => self.marker_fix(click).await,
+            Some(crate::memory_tool::REVIEW_KIND) => self.memory_review(click).await,
             Some(preference::KIND) => self.preference(click).await,
             Some(goal_ui::KIND) => self.goal(click).await,
             Some(crate::owner_emails::KIND) => self.owner_emails(click).await,
@@ -504,39 +506,90 @@ impl Router {
             return;
         }
         cmds.mark_synced(channel.get());
+        let text = common::rule_hook::sync_docs::PROMPT.to_owned();
+        self.start_bot_turn(&mut click, channel, text, "sync_docs.button")
+            .await;
+    }
+
+    /// A turn-end button that starts a Bot turn (sync-docs, fix markers, review memory): queue
+    /// `text` in `channel`, then mark only the clicked button pressed. A dropped turn acks the
+    /// click and leaves the button pressable for a retry.
+    async fn start_bot_turn(
+        &self,
+        click: &mut Click,
+        channel: Id<ChannelMarker>,
+        text: String,
+        op: &'static str,
+    ) {
         let turn = Turn {
             channel,
-            text: common::rule_hook::sync_docs::PROMPT.to_owned(),
+            text,
             kind: crate::dispatch::TurnKind::Bot,
         };
         if self.turns.send(turn).is_err() {
             tracing::warn!(
-                op = "sync_docs.button",
+                op,
                 outcome = "dropped",
                 channel = channel.get(),
                 error = "no dispatcher",
                 next = "click acked, button left enabled",
-                "router: sync-docs click"
+                "router: button turn"
             );
             self.ack(&click.interaction).await;
             return;
         }
         tracing::info!(
-            op = "sync_docs.button",
+            op,
             outcome = "started",
             channel = channel.get(),
-            "router: sync-docs click"
+            "router: button turn"
         );
         let edit = Edit {
-            components: Some(disable_one(
-                &click.components,
-                llm_feedback::SYNC_DOCS_CUSTOM_ID,
-            )),
+            components: Some(disable_one(&click.components, &click.custom_id)),
             v2: click.v2,
             delete_button: DeleteButton::Never,
             ..Edit::default()
         };
         self.queue.respond_edit(&mut click.interaction, edit).await;
+    }
+
+    /// The turn-end "fix markers" button (`saengharness:markerfix:run`, design prompt-injections
+    /// step 3 B): starts a turn with the marker-feedback note stored for the clicked notice.
+    async fn marker_fix(&self, mut click: Click) {
+        const OP: &str = "marker_feedback.button";
+        let stored = match (click.channel, click.interaction.message) {
+            (Some(_), Some(target)) if click.custom_id == crate::marker_feedback::CUSTOM_ID => {
+                crate::marker_feedback::stored(&self.cards, target.message)
+                    .map_err(|e| e.to_string())
+            }
+            _ => Err("no channel, no message or unknown action".to_owned()),
+        };
+        let (channel, text) = match (click.channel, stored) {
+            (Some(channel), Ok(Some(text))) => (channel, text),
+            (_, stored) => {
+                let error = stored
+                    .err()
+                    .unwrap_or_else(|| "no stored feedback (expired)".to_owned()); // silent-ok: Ok(None) is the expired case named here
+                tracing::warn!(op = OP, outcome = "skipped", custom_id = %click.custom_id, %error, next = "click acked", "router: fix-markers click");
+                self.ack(&click.interaction).await;
+                return;
+            }
+        };
+        self.start_bot_turn(&mut click, channel, text, OP).await;
+    }
+
+    /// The turn-end "review memory" button (`saengharness:memreview:<tool|marker>`, design
+    /// prompt-injections step 3 B): starts the review turn (`memory_tool::review_prompt`).
+    async fn memory_review(&self, mut click: Click) {
+        const OP: &str = "memory_nudge.button";
+        let prompt = crate::memory_tool::review_prompt(&click.custom_id);
+        let (Some(channel), Some(text)) = (click.channel, prompt) else {
+            tracing::warn!(op = OP, outcome = "skipped", custom_id = %click.custom_id, error = "no channel or unknown action", next = "click acked", "router: review-memory click");
+            self.ack(&click.interaction).await;
+            return;
+        };
+        self.start_bot_turn(&mut click, channel, text.to_owned(), OP)
+            .await;
     }
 
     /// Several machines share one Discord app: a click is this bot's when it lands on one of

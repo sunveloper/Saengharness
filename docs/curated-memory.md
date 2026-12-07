@@ -55,26 +55,36 @@ by the `memory` tool or a `SAENGHARNESS_MEMORY` reply line, optional owner appro
   `matched_entry`; approve refuses a delete without a pin and refuses a stale pin (record kept).
 - Approve runs in the record's `repo_key`, not the caller's project; success deletes the record.
 - Batch that would empty a non-empty store is refused.
-- Marker: lines starting (after indent) with `SAENGHARNESS_MEMORY` are stripped; failures are
-  prepended once to the channel's next prompt under `FAILURE_HEADER`. Any marker write resets
-  the nudge counter.
+- Marker: lines starting (after indent) with `SAENGHARNESS_MEMORY` are stripped; failures wait
+  under `FAILURE_HEADER` and go in the turn-end "fix markers" button's turn (never the next
+  prompt; [owner-pressed](prompt-injections.md#owner-pressed-never-automatic)). Any marker write
+  resets the review counter.
 
 ## Owner side (`!memory`, card, turn hooks)
 - `crates/bot/src/memory_ui.rs`: `MemoryUi` (`open(db, CuratedSettings)`, `approval()`,
-  `session_block(project)` for the system-prompt injection, `before_turn`, `after_turn`,
+  `session_block(project)` for the system-prompt injection, `take_failures`, `review_due`,
+  `review_turn`, `after_turn`,
   `command(project, args) -> Reply`, `list_text`, `card()`, `click(custom_id) -> CardClick`),
   `project_of(repo_path)`, `pending_embed`, `pending_buttons`, `KIND`, `USAGE`, `NONE_PENDING`.
   Blocking (one `Mutex<Connection>` on `saengharness.db`): async callers use `spawn_blocking`.
-- Tests: `crates/bot/tests/memory_ui.rs` (14), `crates/bot/tests/jobs.rs`
-  `memory_hooks_nudge_the_prompt_and_apply_the_reply_markers` (pipeline).
+- Tests: `crates/bot/tests/memory_ui.rs`, `crates/bot/tests/jobs.rs`
+  `memory_hooks_apply_the_reply_markers` (pipeline),
+  `a_due_memory_review_offers_the_button_and_injects_nothing`.
 - Wiring: `lifecycle/wiring.rs` opens ONE `MemoryUi`, shared by `backends::Deps.memory`
   (`RunBackend::memory()`, default `None`) and `Commands.memory` (`None` = `!memory` falls through).
 - Repo store rows: `ObservationRows` = observations of session `manual-content-<project>-saengharness`,
   type `discovery`, subtitle `Manual memory` (searchable; auto-captured rows never listed).
   Project = `repo_identity` key of the thread's `pending_repo.txt` (`project_of`).
-- Turn hooks (`jobs.rs` `run_job`): after the language anchor, `before_turn` (failed marker writes
-  once, then the nudge on every `SAENGHARNESS_MEMORY_NUDGE_INTERVAL`-th owner message turn;
-  `job.message == None` card/bot turns and `harness*` backends never nudge). After the run,
+- Turn hooks (`jobs.rs` `run_job`; design prompt-injections step 3 B, 2026-12-07): nothing is
+  added to the prompt. At turn start `review_due` decides whether this turn's end card gets the
+  "review memory" button: every `SAENGHARNESS_MEMORY_NUDGE_INTERVAL`-th owner message turn
+  (`job.message == None` card/bot turns never). CLI backends count with
+  `MemoryTurns::review_nudge` (reset when due and by a marker write); `harness*` backends count
+  `memory_tool::turns_since_memory` over `<session dir>/main.json` (reset by a `memory` call or a
+  pressed review). The button starts a Bot turn with `NUDGE` (CLI) or `memory_tool::NUDGE_BODY`
+  (harness); a prompt holding `[Memory review]` is a review turn (`MemoryUi::review_turn`).
+  Failed marker writes (`take_failures`) go in the same card's "fix markers" button. Goal-loop
+  turns get no card ([owner-pressed](prompt-injections.md#owner-pressed-never-automatic)). After the run,
   before the transcript, `after_turn` (non-error result only): apply + strip markers, append
   notices `"
 
@@ -110,9 +120,9 @@ by the `memory` tool or a `SAENGHARNESS_MEMORY` reply line, optional owner appro
 - DB errors: WARN, then a failure `Outcome` (`Memory store error: ...`).
 - Line split uses `str::lines`.
 - Harness: in-process `memory` tool ([harness](harness.md#memory-tool)), origin `harness`,
-  env from `MemoryUi::harness_env` (incl. `SAENGHARNESS_MEMORY_NUDGE_INTERVAL`). Review nudge for
-  harness turns runs in the harness (`reviewNudge`, [harness](harness.md#memory-tool)):
-  counted from the session history, not `MemoryTurns`; `before_turn` skips `harness*`.
+  env from `MemoryUi::harness_env` (incl. `SAENGHARNESS_MEMORY_NUDGE_INTERVAL`). The harness
+  hook (`memory_tool::review_nudge`) no longer adds the nudge: on a pressed review turn (prompt
+  holds `NUDGE_TAG`) it appends only `NUDGE_GATE` and marks the turn a review turn.
 - Recovered (post-restart) replies skip marker apply.
 - Manual memory session id ends `-saengharness`.
 
@@ -127,8 +137,10 @@ by the `memory` tool or a `SAENGHARNESS_MEMORY` reply line, optional owner appro
 - INFO `memory: write approval switched` outcome (bool).
 - WARN `memory: marker write dropped` channel, reason; WARN `memory: marker write failed`
   channel, error; INFO `memory: marker writes applied` channel, count.
-- INFO `memory: review nudge added` channel; harness turns: INFO `memory tool: review nudge
-  added` on the harness stderr.
+- INFO `memory: review nudge added` channel (CLI count due); INFO `op=memory_nudge.button
+  outcome=offered|started|dropped|skipped`; WARN `memory: session history unreadable`
+  (`op=memory_nudge.button`, harness count); harness turns: INFO `memory tool: review nudge
+  added` on the harness stderr (pressed review turn).
 - INFO `memory: pending resolved` count, outcome (approve|reject); WARN `memory: turn hook failed`
   job, error.
 - INFO `cmd: memory` channel, arg; ERROR `cmd: memory failed`; WARN `router: memory click

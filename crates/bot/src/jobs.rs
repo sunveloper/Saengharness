@@ -567,9 +567,9 @@ struct State {
     started: HashMap<u64, u64>,
     /// Job id to the caller waiting on its `(is_error, result)` (`start_watching`, kanban).
     watchers: HashMap<String, tokio::sync::oneshot::Sender<(bool, String)>>,
-    /// Channel to the unreadable gate/preference marker lines of its last reply, fed back once
-    /// at the top of the next prompt (`marker_feedback`); `SAENGHARNESS_OUTPUT` pairs carry the
-    /// thread schema's expected form.
+    /// Channel to the unreadable gate/preference/goal marker lines of its last reply, posted at
+    /// turn end on the fix-markers card (`marker_feedback`, design prompt-injections step 3 B);
+    /// `SAENGHARNESS_OUTPUT` pairs carry the thread schema's expected form.
     marker_feedback: HashMap<u64, Vec<(String, String)>>,
 }
 
@@ -619,7 +619,7 @@ pub const HARNESS_CONTEXT_HEADER: &str = "[Harness context: standing rules, not 
 
 /// Fixed block order under [`HARNESS_CONTEXT_HEADER`] (docs/prompt-injections.md rows); the
 /// language anchor (`rules_fold`) stays the last line of the prompt.
-const BLOCK_ORDER: [&str; 14] = [
+const BLOCK_ORDER: [&str; 12] = [
     "memory",
     "goals",
     "multi_item",
@@ -631,8 +631,6 @@ const BLOCK_ORDER: [&str; 14] = [
     "output_schema",
     "tree_watch",
     "skill_hint",
-    "marker_feedback",
-    "memory_nudge",
     "rules_fold",
 ];
 
@@ -2438,34 +2436,30 @@ impl Jobs {
             injected.fold(&rules);
             injected.add("rules_fold", &clear::reply_language_directive(&language));
         }
-        // Unreadable gate/preference marker lines of the last reply come back once
-        // (owner 2026-11-13, docs/harness.md#marker-feedback).
-        if let Some(block) = self
-            .state()
-            .marker_feedback
-            .remove(&cid)
-            .and_then(|bad| marker_feedback::block(&bad))
-        {
-            injected.add("marker_feedback", &block);
-        }
-        // Curated memory: failed marker writes come back once, the review nudge rides every Nth
-        // owner message turn (`bot_core` memory hooks); the transcript stores the owner's part.
+        // Design prompt-injections step 3 (B): marker feedback (row 13) and the memory review
+        // nudge (row 14) are owner-pressed buttons on the turn-end card (`post_turn_end_card`),
+        // never prompt text. A turn the review button started stages replace/remove writes.
         let memory = self.p.backend.memory();
-        // `before_turn` wraps the text it gets: given "", it returns only its own blocks (failure
-        // feedback before, nudge after), joined here by one blank line.
-        let review_turn = match &memory {
+        let review_turn = memory.is_some() && MemoryUi::review_turn(&owner);
+        // Same count as the old nudge (every `memory_nudge_interval`-th owner message turn).
+        let review_due = match &memory {
             Some(ui) => {
-                let (ui, owner_turn) = (ui.clone(), asked.is_some());
-                let (text, review) = tokio::task::spawn_blocking(move || {
-                    ui.before_turn("", cid, owner_turn, backend)
+                let (ui, owner_turn, sessions) = (ui.clone(), asked.is_some(), sessions.clone());
+                tokio::task::spawn_blocking(move || {
+                    let project = memory_ui::project_of(sessions.load_pending_repo(cid).as_deref());
+                    ui.review_due(
+                        cid,
+                        owner_turn,
+                        backend,
+                        &sessions.dir(cid),
+                        project.as_deref(),
+                    )
                 })
                 .await
                 .unwrap_or_else(|error| {
-                    tracing::warn!(job = %id, %error, "memory: turn hook failed");
-                    (String::new(), false)
-                });
-                injected.add("memory_nudge", &text.trim().replace("\n\n\n\n", "\n\n"));
-                review
+                    tracing::warn!(op = "memory_nudge.button", job = %id, channel = cid, %error, next = "no review button this turn", "memory: review count task failed");
+                    false
+                })
             }
             None => false,
         };
@@ -3495,6 +3489,8 @@ impl Jobs {
             ch, &facts, &result, goal_moved, &decision, chain_plan, &chips,
         )
         .await;
+        self.post_turn_end_card(&id, ch, is_loop_turn(&job), backend, review_due)
+            .await;
         // The job's one owner ping: a lone `<@owner>` after every card and notice above
         // (owner 2026-11-03); none when the thread is gone.
         if !delivery.dropped
@@ -3539,6 +3535,86 @@ impl Jobs {
             outcome = if error { "error" } else { "ok" },
             "job: done"
         );
+    }
+
+    /// Design prompt-injections step 3 (B): the turn-end notice with the owner-pressed buttons
+    /// that replaced two prompt blocks. "Fix markers" (`marker_feedback`) when the reply had an
+    /// unreadable gate/preference/goal/output marker or a failed `SAENGHARNESS_MEMORY` write: its
+    /// turn text (the feedback block, then the failure note) is stored by the notice's message
+    /// id. "Review memory" (`memory_tool`) when the review was due. A goal-loop turn posts none.
+    async fn post_turn_end_card(
+        &self,
+        id: &str,
+        ch: Id<ChannelMarker>,
+        loop_turn: bool,
+        backend: &str,
+        review_due: bool,
+    ) {
+        let cid = ch.get();
+        // silent-ok: no entry = no unreadable marker this turn
+        let bad = self
+            .state()
+            .marker_feedback
+            .remove(&cid)
+            .unwrap_or_default();
+        if loop_turn {
+            if !bad.is_empty() || review_due {
+                tracing::info!(op = "marker_feedback.card", job = %id, channel = cid, outcome = "skipped", reason = "goal loop turn", markers = bad.len(), review_due, "job: turn-end card skipped");
+            }
+            return;
+        }
+        let failures = self.p.backend.memory().and_then(|ui| ui.take_failures(cid));
+        let mut names = marker_feedback::names(&bad);
+        if failures.is_some() {
+            names.push("MEMORY".to_owned());
+        }
+        let prompt = [marker_feedback::block(&bad), failures]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let mut lines = Vec::new();
+        let mut buttons = Vec::new();
+        if !prompt.is_empty() {
+            lines.push(marker_feedback::notice_line(&names));
+            buttons.push(marker_feedback::button());
+        }
+        if review_due {
+            lines.push(crate::memory_tool::review_line());
+            buttons.push(crate::memory_tool::review_button(
+                crate::harness::backend_profile(backend).is_some(),
+            ));
+        }
+        if buttons.is_empty() {
+            return;
+        }
+        let card = Message {
+            content: lines.join("\n"),
+            components: vec![Component::ActionRow(ActionRow {
+                id: None,
+                components: buttons,
+            })],
+            delete_button: DeleteButton::Reply,
+            ..Message::default()
+        };
+        let markers = names.join(",");
+        match self.p.queue.out().send(ch, &card).await {
+            Ok(message) => {
+                if !prompt.is_empty() {
+                    if let Err(error) = marker_feedback::store(&self.p.cards, ch, message, &prompt)
+                    {
+                        tracing::error!(op = "marker_feedback.card", job = %id, channel = cid, message_id = message.get(), %error, next = "the fix button answers nothing", "job: marker feedback not stored");
+                    }
+                    tracing::info!(op = "marker_feedback.card", job = %id, channel = cid, outcome = "posted", markers = %markers, "job: fix-markers button offered");
+                }
+                if review_due {
+                    tracing::info!(op = "memory_nudge.button", job = %id, channel = cid, backend, outcome = "offered", "job: review-memory button offered");
+                }
+            }
+            Err(error) => {
+                tracing::warn!(op = "marker_feedback.card", job = %id, channel = cid, markers = %markers, review_due, %error, next = "buttons not offered; the feedback is dropped", "job: turn-end card not sent");
+            }
+        }
     }
 
     /// Thread name after the turn: bound backend, model when it ran this job, session pin.

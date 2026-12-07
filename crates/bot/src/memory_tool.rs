@@ -12,7 +12,11 @@ use common::llm::Message;
 use memory::curated::{CuratedSettings, Mode, ObservationRows, Store, ToolTurn};
 use serde_json::{Value, json};
 
+use twilight_model::channel::message::Component;
+use twilight_model::channel::message::component::{Button, ButtonStyle};
+
 use crate::mcp_memory::HarnessTool;
+use crate::t;
 
 /// The bot DB (`saengharness.db`); unset = the tool is not offered.
 pub const DB_ENV: &str = "SAENGHARNESS_MEMORY_DB";
@@ -207,9 +211,9 @@ fn store_error(reason: &str) -> Value {
 
 /// Opens the review block; an owner turn holding it ends the count (`turns_since_memory`).
 pub const NUDGE_TAG: &str = "[Memory review]";
-const NUDGE_BODY: &str = "[Memory review] Before you finish, look back over this conversation for anything worth saving with the memory tool. There are two stores and each fact goes in exactly one: target \"user\" is who the owner is — persona, preferences, communication and work style, personal details they shared, how they expect you to behave; target \"memory\" is the environment you work in — tool quirks, project conventions, config gotchas, paths and endpoints that matter. Saving a fact to both bloats both until they hit their limits; the wrong store hides it from the next session. If only one target is available, use that one. If something stands out, save it once, in the right store. If nothing is worth saving, do not call the memory tool.";
+pub const NUDGE_BODY: &str = "[Memory review] Before you finish, look back over this conversation for anything worth saving with the memory tool. There are two stores and each fact goes in exactly one: target \"user\" is who the owner is — persona, preferences, communication and work style, personal details they shared, how they expect you to behave; target \"memory\" is the environment you work in — tool quirks, project conventions, config gotchas, paths and endpoints that matter. Saving a fact to both bloats both until they hit their limits; the wrong store hides it from the next session. If only one target is available, use that one. If something stands out, save it once, in the right store. If nothing is worth saving, do not call the memory tool.";
 /// The review gate's delete rule: the bot DB always has `memory_pending`, so a delete stages.
-const NUDGE_GATE: &str = " In this turn an add is saved at once; a replace or remove is staged for the owner's approval.";
+pub const NUDGE_GATE: &str = " In this turn an add is saved at once; a replace or remove is staged for the owner's approval.";
 
 /// An owner prompt, not a harness `<system>` note or compaction text (summary, or the
 /// `harness::compact::CONTINUATION_TEXT` stand-in; the bot does not link the harness).
@@ -242,28 +246,72 @@ pub fn turns_since_memory(history: &[Message]) -> u32 {
     count
 }
 
-/// The block to append to this turn's prompt, or `None` when no nudge is due: interval on, a
-/// non-blank prompt, the `memory` tool offered, a store on, and `interval` owner turns since the
-/// last memory call or nudge.
+/// Design prompt-injections step 3 (B, 2026-12-07): the nudge is no longer appended every Nth
+/// turn. The owner presses "review memory" ([`REVIEW_TOOL_ID`]), whose turn text is
+/// [`NUDGE_BODY`]; on that turn (the prompt holds [`NUDGE_TAG`]) this returns the delete rule
+/// [`NUDGE_GATE`] to append, which also marks the turn a review turn (the harness stages a
+/// replace/remove). `None` on any other turn, without the `memory` tool, or with no store on.
+/// `history` stays for the hook's signature; [`turns_since_memory`] still reads the tag.
 pub fn review_nudge(
     prompt: &str,
-    history: &[Message],
+    _history: &[Message],
     tool_names: &[String],
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Option<String> {
-    let settings = settings_from(env);
-    if settings.nudge_interval == 0
-        || prompt.trim().is_empty()
-        || !tool_names.iter().any(|n| n == TOOL_NAME)
-    {
+    if !prompt.contains(NUDGE_TAG) || !tool_names.iter().any(|n| n == TOOL_NAME) {
         return None;
     }
+    let settings = settings_from(env);
     let repo_on = env(PROJECT_ENV).is_some_and(|p| !p.trim().is_empty()) && settings.memory_enabled;
     if !repo_on && !settings.user_enabled {
         return None;
     }
-    if turns_since_memory(history) < settings.nudge_interval {
-        return None;
+    Some(NUDGE_GATE.trim_start().to_owned())
+}
+
+// ── Review button (design prompt-injections step 3 B) ──
+
+/// Router kind of the "review memory" button: `saengharness:memreview:<tool|marker>`.
+pub const REVIEW_KIND: &str = "memreview";
+/// The button on a harness thread: the turn text is [`NUDGE_BODY`] (the `memory` tool).
+pub const REVIEW_TOOL_ID: &str = "saengharness:memreview:tool";
+/// The button on a CLI thread: the turn text is `memory::curated::NUDGE` (`SAENGHARNESS_MEMORY`
+/// marker lines, its delete rule included).
+pub const REVIEW_MARKER_ID: &str = "saengharness:memreview:marker";
+
+/// The turn a review button starts; `None` = not one of them.
+pub fn review_prompt(custom_id: &str) -> Option<&'static str> {
+    match custom_id {
+        REVIEW_TOOL_ID => Some(NUDGE_BODY),
+        REVIEW_MARKER_ID => Some(memory::curated::NUDGE),
+        _ => None,
     }
-    Some(format!("{NUDGE_BODY}{NUDGE_GATE}"))
+}
+
+/// The card line that goes with [`review_button`].
+pub fn review_line() -> String {
+    t!(
+        th: "🧠 **ถึงรอบทบทวน memory** กดปุ่มให้โมเดลเก็บสิ่งที่ควรจำจากเธรดนี้ (ไม่กด = ไม่มีอะไรเกิดขึ้น)",
+        en: "🧠 **Memory review is due** Press the button to have the model save what is worth keeping from this thread (nothing happens unless you press it)"
+    )
+    .to_owned()
+}
+
+/// The "review memory" button: [`REVIEW_TOOL_ID`] on a harness backend, else [`REVIEW_MARKER_ID`].
+pub fn review_button(harness: bool) -> Component {
+    let id = if harness {
+        REVIEW_TOOL_ID
+    } else {
+        REVIEW_MARKER_ID
+    };
+    Component::Button(Button {
+        id: None,
+        custom_id: Some(id.to_owned()),
+        disabled: false,
+        emoji: None,
+        label: Some(t!(th: "🧠 ทบทวน memory", en: "🧠 Review memory").to_owned()),
+        style: ButtonStyle::Secondary,
+        url: None,
+        sku_id: None,
+    })
 }

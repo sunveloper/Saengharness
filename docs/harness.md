@@ -862,7 +862,9 @@ option A, a child harness inside the turn).
   else to parse. An unreadable marker now tells the model: [marker feedback](#marker-feedback).
 - Marker feedback (owner 2026-11-13; [section](#marker-feedback)): before `deliver`, `run.rs`
   checks the final answer for markers no parser reads and queues a `<system>` note for the
-  next turn.
+  next turn (harness half, unchanged). The bot half (GATE / PREFERENCE / GOAL / OUTPUT lines)
+  is an owner-pressed "fix markers" button since 2026-12-07
+  ([owner-pressed](prompt-injections.md#owner-pressed-never-automatic)).
 - `run.rs` final answer: `send_file::deliver(ctx, text)` strips every block, emits one
   `send_file {path: <absolute>, caption, bytes}` event per accepted file (`Event::SendFile`, text
   output `[file] <path>`). `check`: sensitive env (always) / gitignored file (unless
@@ -1131,16 +1133,21 @@ effect. Write the exact form next time:` + one `- got: <block>` / `expected: <fo
   not unreadable: no feedback; the same checks the stores apply), as
   `(line, expected form)`; `Jobs` keeps them per channel (only for a wired store, since an
   unwired store leaves its marker in the reply) with INFO `marker-feedback: unreadable marker
-  line` (`count`, `lines`), and the channel's next prompt carries `block(..)` in its
-  `[Harness context ...]` section ([prompt-injections](prompt-injections.md#turn-start-blocks)):
+  line` (`count`, `lines`). Since 2026-12-07 (design prompt-injections step 3 B) nothing goes
+  into the next prompt: at turn end `Jobs::post_turn_end_card` posts a notice naming the markers
+  with a "fix markers" button (`saengharness:markerfix:run`); its turn text is `block(..)`:
   `[Marker feedback — a marker line in your last reply was unreadable]`, one `- got:` /
-  `expected:` pair each, then `Write the exact form next time; ...` (once). The transcript
-  stores the owner's text alone (`run_job` passes it, not the rendered prompt). `SAENGHARNESS_MEMORY` already has its own loop
-  (`memory::curated::FAILURE_HEADER`). Tests: `bot::marker_feedback::tests`,
-  `jobs::an_unreadable_gate_or_preference_marker_is_fed_back_on_the_next_turn`,
-  `jobs::an_unreadable_goal_marker_is_fed_back_and_a_backend_goal_is_not`; live smokes S11.163
-  `smoke_gate::an_unreadable_gate_line_is_corrected_on_the_next_real_turn` and S11.164
-  `smoke_goal::an_unreadable_goal_line_is_corrected_on_the_next_real_turn`.
+  `expected:` pair each, then `Write the exact form next time; ...`, followed by any failed
+  `SAENGHARNESS_MEMORY` note (`memory::curated::FAILURE_HEADER`). The text is stored in `cards`
+  (kind `markerfix`) by the notice's message id. A goal-loop turn posts no notice. Details:
+  [owner-pressed](prompt-injections.md#owner-pressed-never-automatic). Tests:
+  `bot::marker_feedback::tests`,
+  `jobs::an_unreadable_gate_or_preference_marker_posts_the_fix_card_and_injects_nothing`,
+  `jobs::an_unreadable_goal_marker_is_fed_back_and_a_backend_goal_is_not`,
+  `router::marker_feedback_fix_click_sends_the_stored_block_and_disables_itself`; live smokes
+  S11.163 `smoke_gate::an_unreadable_gate_line_is_corrected_on_the_next_real_turn` and S11.164
+  `smoke_goal::an_unreadable_goal_line_is_corrected_on_the_next_real_turn` predate the button
+  (written for the injected block; not re-run).
 
 ## followups
 No tool (plan A1, 2026-10-27). Prompt bullet `prompt.rs` `FOLLOWUPS` (TS base3 "Suggest next
@@ -1437,23 +1444,29 @@ steps", `FOLLOWUP_STYLE_GUIDANCE`) under the ask_user bullet: end the final answ
   reviews with `!memory pending`.
 - Bot side: `harness_turn` sets `MemoryUi::harness_env(project_of(repo))` = DB, project (`""` =
   no repo), approval, enabled flags, char limits; none when `Deps.memory` is `None`.
-- Review nudge (TS `reviewNudge`, harness-side like TS; `MemoryUi::before_turn` still skips
-  `harness*`): `LlmRunner::prompt_hook` (`run::PromptHook`, called once per turn with prompt,
-  history, tool names) = `harness_builtins::prompt_hook` = `bot::memory_tool::review_nudge`.
-  Due when env `SAENGHARNESS_MEMORY_NUDGE_INTERVAL` > 0, prompt non-blank, `memory` offered, a
-  store on (project set + memory enabled, or user enabled) and `turns_since_memory(history)` >=
-  interval (owner `User` messages back to the last `memory` tool call or `[Memory review]`
-  prompt; `<system>` notes, summary and continuation text skipped; current turn counts). Then
-  `"{prompt}
-
-[Memory review] ..."` (ends `a replace or remove is staged for the owner's
-  approval.`: the DB always has `memory_pending`) and `REVIEW_TURN` = true, so a replace/remove
-  stages (`proposal_staged`). INFO `memory tool: review nudge added` (`history`).
+- Review (design prompt-injections step 3 B, 2026-12-07; was the TS `reviewNudge` auto-append):
+  the nudge is an owner-pressed "review memory" button on the turn-end card
+  ([owner-pressed](prompt-injections.md#owner-pressed-never-automatic)). The bot decides when
+  it is due (`MemoryUi::review_due`): env/setting `SAENGHARNESS_MEMORY_NUDGE_INTERVAL` > 0, a
+  store on (project set + memory enabled, or user enabled) and `turns_since_memory(history of
+  <session dir>/main.json)` >= interval (owner `User` messages back to the last `memory` tool
+  call or `[Memory review]` prompt; `<system>` notes, summary and continuation text skipped;
+  the coming turn counts). An unpressed button comes back next turn. Harness threads get
+  `saengharness:memreview:tool`; pressing it starts a Bot turn whose text is
+  `memory_tool::NUDGE_BODY` (starts `[Memory review]`), which also resets the count.
+- Hook: `LlmRunner::prompt_hook` (`run::PromptHook`, once per turn with prompt, history, tool
+  names) = `harness_builtins::prompt_hook` = `bot::memory_tool::review_nudge`. It appends only
+  on a pressed review turn (prompt holds `NUDGE_TAG`, `memory` offered, a store on):
+  `"{prompt}\n\n{NUDGE_GATE}"` (`In this turn an add is saved at once; a replace or remove is
+  staged for the owner's approval.`) and `REVIEW_TURN` = true, so a replace/remove stages
+  (`proposal_staged`). Any other turn: `None`. INFO `memory tool: review nudge added`
+  (`history`). Test: `harness_builtins::tests::prompt_hook_appends_the_gate_only_on_a_pressed_review_turn`.
 - Tests: `crates/bot/tests/memory_tool.rs` (11), `crates/harness/tests/agent_loop.rs::prompt_hook_appends_its_block_to_this_turns_prompt`, `crates/memory/tests/curated.rs::the_fourth_consecutive_consolidation_failure_is_terminal_and_a_success_resets`,
   `crates/bot/tests/harness_rollover.rs::the_memory_tool_env_reaches_the_harness_env`. Smoke
   S5.16 `cargo test --test all smoke_memory_tool:: -- --ignored --nocapture` (needs `DEEPSEEK_API_KEY`,
   `.dev` Discord token + test channel); S5.18 `cargo test --test all smoke_memory_nudge:: -- --ignored
-  --nocapture` (needs `DEEPSEEK_API_KEY`).
+  --nocapture` (needs `DEEPSEEK_API_KEY`; written for the auto-append nudge, not re-run since
+  step 3 B).
 
 ## Sub-agent tool
 - **Retired 2026-12-02: Gemini/agy is disabled.** `gemini-subagent__gemini_subagent` is not

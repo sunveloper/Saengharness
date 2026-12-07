@@ -377,9 +377,10 @@ every turn's prompt from the store, never from model memory.
   (chars); `cmd: goal set` (repo, items, now), `cmd: goal edited` (op, count), `cmd: goal loop
   turn queued` (job, draft); WARN `goal: draft ignored` (items, reason), `cmd: goal write
   failed` (op, error).
-- WARN `goal: marker ignored` (not JSON / store error; not JSON or no `met` list also comes back
-  to the model on the next prompt, [marker feedback](harness.md#marker-feedback), owner
-  2026-11-13), `goal: marker stripped, not applied`
+- WARN `goal: marker ignored` (not JSON / store error; not JSON or no `met` list is also offered
+  on the turn-end "fix markers" button, [marker feedback](harness.md#marker-feedback), owner
+  2026-11-13; never on a goal-loop turn, [owner-pressed](prompt-injections.md#owner-pressed-never-automatic)),
+  `goal: marker stripped, not applied`
   (no repo), `goal: item cap reached, append skipped`, `goal: stored row unreadable, no goal`,
   `goal: read failed, no goal`, `goal: history row skipped`, `goal: history unreadable`,
   `goal: repo keys unreadable`.
