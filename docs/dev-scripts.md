@@ -463,10 +463,9 @@ cargo xtask check-push     # .githooks/pre-push, git's push lines on stdin
   `refs/heads/main`. Deleting `main`, the name rule and the behind-`origin/main` check stay.
   Known limit: the env is a convention, not a secret; a shell that sets it by hand passes the
   hook. The harness push card (`shell:push_in_place`) is the hard gate.
-  Gap (observed 2026-12-07): an agent's `git commit` runs in the harness shell, whose
-  `terminal::scrub_env` drops every `SAENGHARNESS_` var not in `KEPT_ENV_VARS`, so its hooks never
-  see the env and `check-branch` refuses main; workaround: `git switch -c <YYYY-MM-DD-HHMMSS>`,
-  commit, `cargo xtask merge` ([lesson](agent-lessons.md#in-place-commit-on-main-refused-the-harness-shell-scrubs-saengharness_workspace-2026-12-07)).
+  Fixed 2026-12-08 (gap observed 2026-12-07): the harness shell's `terminal::scrub_env` drops every
+  `SAENGHARNESS_` var not in `KEPT_ENV_VARS`; `SAENGHARNESS_WORKSPACE` is now in that list, so an agent's
+  `git commit` hook sees the env (history: [lesson](agent-lessons.md#in-place-commit-on-main-refused-the-harness-shell-scrubs-saengharness_workspace-2026-12-07)).
 - `check-push`, per stdin line `<local ref> <local oid> <remote ref> <remote oid>`:
   `refs/heads/main` — deletion rejected; every commit of
   `git rev-list --first-parent --parents <local> --not <remote oid>` (new remote main:

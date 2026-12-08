@@ -1494,3 +1494,22 @@ async fn code_search_rejects_a_non_numeric_context_count() {
         assert!(out.contains("expected a number"), "{flags}: {out}");
     }
 }
+
+/// check-branch reads `SAENGHARNESS_WORKSPACE` from the shell env (in-place exception).
+#[test]
+fn scrub_env_keeps_workspace_marker_but_drops_other_bot_vars() {
+    let base = [
+        ("SAENGHARNESS_WORKSPACE", "in_place"),
+        ("saengharness_workspace", "in_place"),
+        ("SAENGHARNESS_FOO", "x"),
+    ];
+    let (kept, _) = terminal::scrub_env(base.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    let kept: Vec<&str> = kept.iter().map(|(k, _)| k.as_str()).collect();
+    // Lower case is the same var on Windows only.
+    let want: &[&str] = if cfg!(windows) {
+        &["SAENGHARNESS_WORKSPACE", "saengharness_workspace"]
+    } else {
+        &["SAENGHARNESS_WORKSPACE"]
+    };
+    assert_eq!(kept, want);
+}
