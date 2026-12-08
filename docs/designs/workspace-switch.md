@@ -97,7 +97,7 @@ Owner gate answer A (2026-12-08). Extends [thread-settings](thread-settings.md) 
 - `return_branch` deleted meanwhile: switch back stays on main, card line says so.
 
 ## As built (2026-12-08)
-- `!work` threads get no row: `work.rs` `bind_thread` goes through `card_job::bind` (no job, no Discord listing); their first job has `job.repo = None`, so `ensure_settings_row` skips them. Gap, not built.
+- `!work` threads get no row: `work.rs` `thread_of` binds via `card_job::bind` (no job, no Discord listing). The fix needs a `JobControl::ensure_thread_row` method (`dispatch/commands.rs`) and a `LiveHost` override (`work/host.rs`), both outside the W1 write scope: open gap, reported to the caller.
 - `ensure_settings_row` runs in `run_job` for any non-parked repo-binding job (owner turn with settings off included), not only bot kind; the card is posted only for `TurnKind::Bot` + `new_thread`.
 - Switch note flag stores the target workspace (`in_place`/`worktree`) in `switch_note`; the line text is built at injection time.
 - `switch_checkout` takes the session dir (for `phase::release_integration`, new, built on `remove_empty_integration`); a non-git repo path switches nothing.

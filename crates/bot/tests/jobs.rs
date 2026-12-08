@@ -5881,3 +5881,64 @@ async fn thread_settings_non_owner_kinds_never_park_and_kill_drops_the_parked_tu
     settle(&r.jobs).await;
     assert!(r.prompts().is_empty(), "{:?}", r.prompts());
 }
+
+/// Workspace switch G3/D4: the first turn after a stored switch carries the `workspace_switch`
+/// line once; the next turn does not.
+#[tokio::test]
+async fn thread_settings_switch_line_in_the_first_prompt_only() {
+    let _en = bot::i18n::scoped(bot::i18n::Lang::En);
+    let r = rig(&["done"]);
+    let repo = settings_rig(&r);
+    let sessions = r.jobs.shared().sessions.clone();
+    sessions.save_pending_repo(CID, &repo.to_string_lossy());
+    sessions
+        .with_db(|c| {
+            bot::thread_settings::save_switch(
+                c,
+                CID,
+                bot::thread_settings::Workspace::Worktree,
+                false,
+                Some("feature"),
+            )
+        })
+        .unwrap();
+    r.jobs.start(anvil_in("first", &repo), 0);
+    settle(&r.jobs).await;
+    r.jobs.start(anvil_in("second", &repo), 0);
+    settle(&r.jobs).await;
+    let prompts = r.prompts();
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    assert!(
+        prompts[0].contains("Workspace switched: in-place -> worktree"),
+        "{}",
+        prompts[0]
+    );
+    assert!(!prompts[1].contains("Workspace switched"), "{}", prompts[1]);
+}
+
+/// Workspace switch D1: an explorer-style first job (bot kind, new thread, repo) gets its row
+/// with the P8 default and the settings card, and runs at once (never parked).
+#[tokio::test]
+async fn thread_settings_explorer_first_job_posts_the_card_and_runs() {
+    let _en = bot::i18n::scoped(bot::i18n::Lang::En);
+    let r = rig(&["done"]);
+    let repo = settings_rig(&r);
+    let job = Job {
+        kind: bot::dispatch::TurnKind::Bot,
+        new_thread: true,
+        message: None,
+        ..anvil_in("open", &repo)
+    };
+    r.jobs.start(job, 0);
+    settle(&r.jobs).await;
+    assert_eq!(r.prompts().len(), 1, "{:?}", r.prompts());
+    assert_eq!(settings_cards(&r).len(), 1);
+    let s = r
+        .jobs
+        .shared()
+        .sessions
+        .with_db(|c| bot::thread_settings::load(c, CID))
+        .unwrap();
+    assert!(s.started && s.parked.is_none());
+    assert_eq!(s.workspace, bot::thread_settings::Workspace::InPlace);
+}

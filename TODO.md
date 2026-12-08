@@ -13,6 +13,8 @@ result with measured numbers; a fully ticked section moves verbatim to `docs/don
 - [x] WS1 row at bind time (`ensure_row`, `SWITCH_SCHEMA`, `Stored` fields, `run_job` call, explorer card) — verify: `cargo test -p bot --test all thread_settings` (29 passed)
 - [x] WS2 switch executor (`switch_checkout`, `Note` variants, `apply_workspace`) — verify: same, temp-git-repo tests
 - [x] WS3 one-shot `workspace_switch` prompt line — verify: same (`take_switch_note` once); `cargo test -p bot --test all -- thread_settings orchestrator_phase explorer components` (89 passed), `cargo xtask gate --only check-lang` ok
+- [ ] WS5 `!work` threads get the bind-time row (`work.rs` `thread_of` + `WorkHost::ensure_settings_row` + `JobControl::ensure_thread_row`, needs `dispatch/commands.rs` and `work/host.rs`) — verify: `cargo test -p bot --test all -- thread_settings work`
+- [x] WS3b jobs-rig tests: switch line in the first prompt only, explorer first job posts the card and runs — `cargo test -p bot --test all -- jobs::thread_settings` (8 passed)
 - [x] WS4 docs (thread-settings, orchestrator, prompt-injections, design As built)
 
 ## Open work — agy ACP backend (owner 2026-12-04, design docs/designs/agy-acp-backend.md)
