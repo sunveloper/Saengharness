@@ -8,6 +8,10 @@
 //! conversations (`~/.gemini/antigravity-cli/{brain,conversations,annotations}/<id>`).
 //! Kept: global `user_memory` (not attributable to one repo), global preferences, the
 //! `turn_usage` cost ledger, the repo's own files. docs/progress.md#clear.
+//! Scope (owner, 2026-12-08): that is `!clear all` (`forget`). Plain `!clear` (`forget_thread`)
+//! wipes only the asking thread: its rows (memory by session prefix, experience, registry
+//! turns/sessions, thread preferences, transcript, tree snapshot), ctx rows, session files,
+//! traces; no repo-keyed row, no other thread, no codegraph db.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -96,6 +100,14 @@ impl Keys {
         Self {
             identity,
             paths: paths.into_iter().collect(),
+        }
+    }
+
+    /// Matches no repo: with it `wipe_db` deletes only the rows of the given threads.
+    pub fn none() -> Self {
+        Self {
+            identity: None,
+            paths: vec!["\u{0}never".into()],
         }
     }
 
@@ -426,7 +438,7 @@ fn remove(path: &Path) -> usize {
 
 /// The files: each thread's session dir (agy conversation ids read first), its Claude CLI
 /// transcripts and agy conversations, the traces of `jobs`, the repo's codegraph db.
-pub fn wipe_files(places: &Places, repo: &Path, threads: &[u64], jobs: &[String]) -> usize {
+pub fn wipe_files(places: &Places, repo: Option<&Path>, threads: &[u64], jobs: &[String]) -> usize {
     let mut n = 0;
     let gemini = places.home.join(".gemini").join("antigravity-cli");
     for cid in threads {
@@ -477,7 +489,7 @@ pub fn wipe_files(places: &Places, repo: &Path, threads: &[u64], jobs: &[String]
             ));
         }
     }
-    if let Some(graph) = common::codegraph::db_path_for(repo) {
+    if let Some(graph) = repo.and_then(common::codegraph::db_path_for) {
         for suffix in ["", "-wal", "-shm"] {
             n += remove(Path::new(&format!("{}{suffix}", graph.display())));
         }
@@ -539,10 +551,47 @@ pub fn forget(
     asking: u64,
     busy: impl Fn(u64) -> bool,
 ) -> Result<Report, Refused> {
-    let keys = Keys::of(repo);
+    run(places, repo, asking, busy, false)
+}
+
+/// `!clear` without `all`: only thread `cid`'s rows and files; repo-keyed state, other threads
+/// and the codegraph db stay. Only `cid` is busy-checked.
+pub fn forget_thread(
+    places: &Places,
+    repo: &str,
+    cid: u64,
+    busy: impl Fn(u64) -> bool,
+) -> Result<Report, Refused> {
+    run(places, repo, cid, busy, true)
+}
+
+fn run(
+    places: &Places,
+    repo: &str,
+    asking: u64,
+    busy: impl Fn(u64) -> bool,
+    thread_only: bool,
+) -> Result<Report, Refused> {
+    let scope = if thread_only { "thread" } else { "repo" };
+    tracing::info!(
+        op = "forget",
+        scope,
+        repo,
+        channel = asking,
+        "forget: scope decided"
+    );
+    let keys = if thread_only {
+        Keys::none()
+    } else {
+        Keys::of(repo)
+    };
     let mut conn = common::store::open(&places.db, &[memory::MIGRATIONS, crate::MIGRATIONS])
         .map_err(|e| Refused::Store(e.to_string()))?;
-    let threads = threads(&conn, &keys, &places.sessions_dir, asking);
+    let threads = if thread_only {
+        vec![asking]
+    } else {
+        threads(&conn, &keys, &places.sessions_dir, asking)
+    };
     let running: Vec<u64> = threads.iter().copied().filter(|c| busy(*c)).collect();
     if !running.is_empty() {
         tracing::info!(repo, threads = ?running, outcome = "refused", "forget: threads busy");
@@ -555,15 +604,22 @@ pub fn forget(
     if ctx > 0 {
         rows.push(("ctx", ctx));
     }
-    let files = wipe_files(places, Path::new(repo), &threads, &jobs);
+    let files = wipe_files(
+        places,
+        (!thread_only).then(|| Path::new(repo)),
+        &threads,
+        &jobs,
+    );
     let report = Report {
         rows,
         threads: threads.len(),
         files,
     };
     tracing::info!(
+        op = "forget_done",
+        scope,
         repo,
-        identity = keys.identity.as_deref().unwrap_or_default(),
+        identity = keys.identity.as_deref().unwrap_or_default(), // silent-ok: log field only; thread scope has no identity
         threads = report.threads,
         rows = report.total_rows(),
         files = report.files,
@@ -589,7 +645,21 @@ pub fn refused_text(refused: &Refused) -> String {
     }
 }
 
-/// The reply line under the `!clear` confirmation.
+/// The reply line under a thread-only `!clear` confirmation.
+pub fn thread_report_text(report: &Report) -> String {
+    crate::t!(
+        th: format!(
+            "🧹 ล้าง thread นี้แล้ว — {} แถว · {} ไฟล์/โฟลเดอร์ (ข้อมูลของ repo และ thread อื่นยังอยู่; ใช้ `!clear all` เพื่อลืมทั้ง repo)",
+            report.total_rows(), report.files
+        ),
+        en: format!(
+            "🧹 Cleared this thread — {} rows · {} files/dirs (repo data and other threads kept; `!clear all` forgets the whole repo)",
+            report.total_rows(), report.files
+        ),
+    )
+}
+
+/// The reply line under the `!clear all` confirmation.
 pub fn report_text(repo: &str, report: &Report) -> String {
     crate::t!(
         th: format!(

@@ -19,6 +19,14 @@ pub const AGY_CONVERSATION_FILE: &str = "agy_conversation_id.txt";
 /// Discord's history page cap.
 const PAGE: u16 = 100;
 
+/// `!clear all` (any case): the second word only; wipes the whole repo, not just the thread.
+pub fn is_all(content: &str) -> bool {
+    content
+        .split_whitespace()
+        .nth(1)
+        .is_some_and(|word| word.eq_ignore_ascii_case("all"))
+}
+
 /// `!clear carryover` / `!clear carry-over` (any case): the second word only.
 pub fn is_carryover(content: &str) -> bool {
     content

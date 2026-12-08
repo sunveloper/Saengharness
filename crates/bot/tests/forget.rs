@@ -345,6 +345,106 @@ fn forget_wipes_every_trace_of_the_repo_and_keeps_the_rest() {
 }
 
 #[test]
+fn thread_only_forget_keeps_other_threads_and_repo_rows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (home, data) = (tmp.path().join("home"), tmp.path().join("data"));
+    let repo = tmp.path().join("repo-a");
+    let db = data.join("bot.db");
+    let places = Places::under(&data, &db, &data.join("ctx.db"), &home);
+    let conn = common::store::open(&db, &[memory::MIGRATIONS, bot::MIGRATIONS]).unwrap();
+    let a = repo.to_string_lossy().into_owned();
+    seed(&conn, &a, A1, "ja1");
+    seed(&conn, &a, A2, "ja2");
+    for (cid, job, conv) in [(A1, "ja1", "conv-a1"), (A2, "ja2", "conv-a2")] {
+        files(
+            &home,
+            &places.sessions_dir,
+            &places.traces_dir,
+            &repo,
+            cid,
+            job,
+            conv,
+        );
+    }
+    // A busy sibling does not refuse the thread-only wipe, but refuses the whole-repo one.
+    assert_eq!(
+        forget::forget(&places, &a, A1, |c| c == A2).unwrap_err(),
+        Refused::Busy(vec![A2])
+    );
+    assert_eq!(
+        forget::forget_thread(&places, &a, A1, |c| c == A1).unwrap_err(),
+        Refused::Busy(vec![A1])
+    );
+    let report = forget::forget_thread(&places, &a, A1, |c| c == A2).unwrap();
+    assert_eq!(report.threads, 1, "{report:?}");
+    let n = |sql: String| count(&conn, &sql);
+    for (table, col) in [
+        ("experience", "channel"),
+        ("registry_turns", "channel_id"),
+        ("transcript", "channel_id"),
+        ("tree_snapshot", "channel_id"),
+    ] {
+        assert_eq!(
+            n(format!("SELECT COUNT(*) FROM {table} WHERE {col} = {A1}")),
+            0,
+            "{table} A1"
+        );
+        assert_eq!(
+            n(format!("SELECT COUNT(*) FROM {table} WHERE {col} = {A2}")),
+            1,
+            "{table} A2"
+        );
+    }
+    assert_eq!(
+        n(format!(
+            "SELECT COUNT(*) FROM preferences WHERE scope_kind = 'thread' AND channel_id = {A1}"
+        )),
+        0
+    );
+    assert_eq!(
+        n(format!(
+            "SELECT COUNT(*) FROM preferences WHERE scope_kind = 'thread' AND channel_id = {A2}"
+        )),
+        1
+    );
+    // Memory rows of A1's session prefix go; A2's and the curated manual session stay.
+    assert_eq!(n("SELECT COUNT(*) FROM sessions".into()), 1);
+    assert_eq!(n("SELECT COUNT(*) FROM summaries".into()), 1);
+    assert_eq!(n("SELECT COUNT(*) FROM observations".into()), 3);
+    // Repo-keyed state stays.
+    for table in [
+        "goal",
+        "goal_items",
+        "gates",
+        "leases",
+        "registry_repos",
+        "memory_pending",
+        "verify_green",
+        "carryover_mute",
+        "kanban_boards",
+        "kanban_cards",
+    ] {
+        assert!(
+            n(format!("SELECT COUNT(*) FROM {table}")) > 0,
+            "{table} lost"
+        );
+    }
+    assert_eq!(
+        n("SELECT COUNT(*) FROM preferences WHERE scope_kind = 'repo'".into()),
+        2
+    );
+    // Files: A1 session state gone, A2 and the codegraph db stay.
+    let s = &places.sessions_dir;
+    assert!(!s.join(A1.to_string()).join("main.json").exists());
+    assert!(s.join(A2.to_string()).join("main.json").exists());
+    assert!(!places.traces_dir.join("job_ja1.jsonl").exists());
+    assert!(places.traces_dir.join("job_ja2.jsonl").exists());
+    assert!(repo.join(".git/saengharness-codegraph.db").exists());
+    let text = forget::thread_report_text(&report);
+    assert!(text.contains("thread") && !text.contains(&a), "{text}");
+}
+
+#[test]
 fn settings_files_stay_and_session_files_go() {
     for keep in [
         "pending_repo.txt",

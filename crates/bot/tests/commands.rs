@@ -1049,7 +1049,7 @@ async fn clear_in_a_bound_thread_forgets_the_repo() {
 
     let (dispatcher, mut jobs) = dispatcher(&rig);
     let before = rig.fake.lock().sent.len();
-    dispatcher.handle(incoming(2, THREAD, "!clear")).await;
+    dispatcher.handle(incoming(2, THREAD, "!clear all")).await;
     assert!(jobs.try_recv().is_err(), "no /clear job after a forget");
     assert_eq!(*rig.jobs.resets.lock().unwrap(), [THREAD]);
     let sent: Vec<String> = rig.fake.lock().sent[before..]

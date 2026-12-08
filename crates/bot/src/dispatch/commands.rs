@@ -2304,13 +2304,25 @@ impl Dispatcher {
         if let (Some(places), Some(repo)) = (cmds.forget.clone(), cmds.jobs.repo(cid)) {
             let jobs = cmds.jobs.clone();
             let shown = repo.clone();
+            let all = clear::is_all(&message.content);
             let wiped = tokio::task::spawn_blocking(move || {
-                crate::forget::forget(&places, &repo, cid, |c| !jobs.running(c).is_empty())
+                let busy = |c| !jobs.running(c).is_empty();
+                if all {
+                    crate::forget::forget(&places, &repo, cid, busy)
+                } else {
+                    crate::forget::forget_thread(&places, &repo, cid, busy)
+                }
             })
             .await
             .unwrap_or_else(|error| Err(crate::forget::Refused::Store(error.to_string())));
             match wiped {
-                Ok(report) => forgot = Some(crate::forget::report_text(&shown, &report)),
+                Ok(report) => {
+                    forgot = Some(if all {
+                        crate::forget::report_text(&shown, &report)
+                    } else {
+                        crate::forget::thread_report_text(&report)
+                    })
+                }
                 Err(refused) => {
                     tracing::warn!(channel = cid, repo = %shown, ?refused, "clear: repo not forgotten");
                     self.say_or_edit(channel, working, &crate::forget::refused_text(&refused))

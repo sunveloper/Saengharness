@@ -63,6 +63,16 @@ async fn purge_falls_back_to_single_deletes_and_counts_only_successes() {
 }
 
 #[test]
+fn all_argument_is_the_second_word_any_case() {
+    for content in ["!clear all", "!clear  ALL ", "!clear All"] {
+        assert!(clear::is_all(content), "{content}");
+    }
+    for content in ["!clear", "!clear carryover", "!clear allx", "!clearall"] {
+        assert!(!clear::is_all(content), "{content}");
+    }
+}
+
+#[test]
 fn carryover_argument_is_case_insensitive_and_needs_the_word() {
     for content in [
         "!clear carryover",
