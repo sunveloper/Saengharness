@@ -1,4 +1,7 @@
+AGY_CLEAR_ON_GOAL_DONE = true
 AGY_COMMAND = ""
+# Timeout of the /compact call (ms).
+AGY_COMPACT_TIMEOUT_MS = 300000
 # agy tools the bot drops (docs/agy.md#tool-trimming): sent as ACP `session/new`
 # `_meta.antigravity.disabledTools`. [] = trim nothing.
 AGY_DISABLED_TOOLS = ["schedule", "run_workflow"]
@@ -11,6 +14,10 @@ AGY_FAST_TOOLS = []
 # Owner accepted unreviewed upstream code 2026-12-06 (docs/agy.md#agy-fast).
 AGY_FAST_UPDATE_HOURS = 24
 AGY_MODEL = ""
+# agy session rollover (docs/designs/agy-rollover.md): /compact when the session hits either limit
+# (turns since open/compact, prompt tokens = last usage_update.used). <= 0 disables that trigger.
+AGY_ROLLOVER_TOKENS = 256000
+AGY_ROLLOVER_TURNS = 100
 AGY_SUBAGENT_TIMEOUT_S = 180
 AGY_TIMEOUT_MS = 3600000
 AUTO_FOLLOWUP = false
@@ -76,7 +83,7 @@ auto_warmup_end = "18:00"
 auto_warmup_interval_min = 5
 auto_warmup_start = "06:00"
 auto_warmup_tz_offset = "7"
-autocompact = 160000
+autocompact = 300000
 cache_ttl_min = 0.0
 cold_verbatim_turns = 10
 command = ""
@@ -94,7 +101,7 @@ main_weekly_max_pct = 90
 model = "opus"
 prune_stale_days = 7
 rollover_push_tokens = 120000
-rollover_tokens = 150000
+rollover_tokens = 256000
 rollover_turns = 100
 seed_max_chars = 32000
 # claude built-in tools the model gets (docs/claude.md#tool-trimming): passed as `--tools <comma

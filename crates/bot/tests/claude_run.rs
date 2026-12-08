@@ -413,7 +413,7 @@ fn argv_has_the_stream_flags_autocompact_and_strict_mcp() {
         bot::claude::sdk::SDK_ARGS,
         "default transport: sdk"
     );
-    assert_eq!(flag(args, "--autocompact"), Some("160000"));
+    assert_eq!(flag(args, "--autocompact"), Some("300000"));
     assert!(has(args, "--strict-mcp-config"));
     let mut f = Fake::accepted(e.tmp.path());
     let print = ClaudeSettings {
@@ -427,7 +427,7 @@ fn argv_has_the_stream_flags_autocompact_and_strict_mcp() {
         ["-p", "--output-format", "stream-json", "--verbose"]
     );
     assert!(!has(args, "--input-format"));
-    assert_eq!(flag(args, "--autocompact"), Some("160000"));
+    assert_eq!(flag(args, "--autocompact"), Some("300000"));
     assert!(has(args, "--strict-mcp-config"));
     let mut f = Fake::accepted(e.tmp.path());
     let s = ClaudeSettings {
@@ -458,7 +458,7 @@ fn settings_clamp_autocompact_and_use_defaults() {
     assert_eq!(d, ClaudeSettings::default());
     assert_eq!(
         (d.autocompact, d.cache_ttl_min, d.cold_verbatim_turns),
-        (160_000, 0.0, 10)
+        (300_000, 0.0, 10)
     );
     assert_eq!((d.handoff_max_chars, d.seed_max_chars), (16_000, 32_000));
     assert!(d.sdk, "CLAUDE_TRANSPORT default: sdk");
@@ -484,7 +484,7 @@ fn settings_clamp_autocompact_and_use_defaults() {
             d.limits.max_tokens,
             d.limits.push_min_tokens
         ),
-        (100, 150_000, 120_000)
+        (100, 256_000, 120_000)
     );
     assert_eq!(load(&[("CLAUDE_AUTOCOMPACT", "5")]).autocompact, 100_000);
     assert_eq!(

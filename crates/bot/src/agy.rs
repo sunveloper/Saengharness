@@ -53,6 +53,12 @@ pub struct AgySettings {
     pub timeout_ms: i64,
     /// `SAENGHARNESS_GLOBAL_RULES_SYNC`, default on.
     pub global_rules_sync: bool,
+    /// `AGY_ROLLOVER_TURNS`; <= 0 = that trigger off.
+    pub rollover_turns: i64,
+    /// `AGY_ROLLOVER_TOKENS`; <= 0 = that trigger off.
+    pub rollover_tokens: i64,
+    /// `AGY_COMPACT_TIMEOUT_MS`, floor 1000.
+    pub compact_timeout_ms: i64,
 }
 
 impl AgySettings {
@@ -62,6 +68,9 @@ impl AgySettings {
             command: (!command.is_empty()).then_some(command),
             timeout_ms: s.int(keys::AGY_TIMEOUT_MS, 1_000, i64::MAX),
             global_rules_sync: s.bool(keys::SAENGHARNESS_GLOBAL_RULES_SYNC),
+            rollover_turns: s.int(keys::AGY_ROLLOVER_TURNS, i64::MIN, i64::MAX),
+            rollover_tokens: s.int(keys::AGY_ROLLOVER_TOKENS, i64::MIN, i64::MAX),
+            compact_timeout_ms: s.int(keys::AGY_COMPACT_TIMEOUT_MS, 1_000, i64::MAX),
         }
     }
 }

@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 use crate::t;
 
 pub const ROLLOVER_TURNS_DEFAULT: i64 = 100;
-pub const ROLLOVER_TOKENS_DEFAULT: i64 = 120_000;
+pub const ROLLOVER_TOKENS_DEFAULT: i64 = 256_000;
 
 /// State file of a claude session, inside the session dir.
 pub const CLAUDE_STATE_FILE: &str = "claude_rollover.json";
@@ -331,7 +331,8 @@ pub fn seed_digest(sections: &[(&'static str, String)], transcript_turns: usize)
 /// Per-session rollover state (`claude_rollover.json`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RolloverState {
-    /// Transcript length when the current CLI session started.
+    /// Transcript length when the current CLI session started. agy: turns since the session
+    /// opened or was last compacted (a counter).
     pub turn_base: i64,
     /// Last-call prompt prefix of the previous turn.
     pub prefix_tokens: Option<i64>,

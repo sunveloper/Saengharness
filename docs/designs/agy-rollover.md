@@ -1,6 +1,6 @@
 # agy session rollover (compact / clear)
 
-Status: proposed 2026-12-08. Evidence: [spikes: agy ACP `/compact`](../spikes.md#agy-acp-compact-2026-12-08-agy-1526).
+Status: implemented 2026-12-08. Evidence: [spikes: agy ACP `/compact`](../spikes.md#agy-acp-compact-2026-12-08-agy-1526).
 Backend `agy` only ([agy](../agy.md)); Grok shares `acp.rs` but is out of scope.
 
 ## Goals
@@ -72,6 +72,17 @@ Defaults = the `[claude] rollover_turns` / `rollover_tokens` values after the ch
 - INFO `compacted` (`ms`, `used_before`, `used_after`, `output_tokens`).
 - WARN `compact_failed` (`error`, `attempt`, `next`=continue|clear). ERROR `state_write_failed` (`path`, `error`, `next`=counters reset next turn).
 - INFO `cleared` (`trigger`=fallback|goal_done, `channel`).
+
+## Deviations in the implementation (2026-12-08)
+- `agy_rollover.json` carries two extra fields next to `RolloverState`: the advertised command names and a `compact_failures` counter (`RolloverState` has no slot for them).
+- The `/compact` call's usage is added into the owner turn's usage row (one ledger row per turn, not two).
+- Goal-done clearing finds a repo's agy threads by scanning the sessions dir (`backend.txt` + pending repo), not a thread registry. Extra ERROR `op=agy.rollover clear_failed`.
+- A 2nd compact failure clears the session files mid-turn; the owner prompt of that turn still runs on the old session, the next turn opens `session/new`.
+- A failed owner prompt after a successful `/compact` does not save the reset state: the next turn compacts again (one extra call, harmless).
+- The rollover state is saved only after a turn with `failure: None`; a failed owner prompt also drops a pending `compact_failures` increment, so the 2nd-failure clear can come a turn later.
+- The decision runs in `run_agy_turn` (before `acp_turn`), not inside `acp_turn`; same effect.
+- Fallback `cleared` log carries no `channel` field (job id only). Open follow-up.
+- The `jobs.rs` wiring that calls `goal_done` on `Status::Done` has no test of its own; `Backends::clear_agy_for_repo` is tested directly.
 
 ## Implementation plan
 0. Claude defaults (section above): `config.example.toml` `[claude] rollover_tokens = 256000`, `autocompact = 300000`; `ROLLOVER_TOKENS_DEFAULT = 256_000`; test tuple in `claude_run.rs`; `docs/config.md`. Verify `cargo test -p bot --test claude_run settings_`.

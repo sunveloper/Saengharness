@@ -202,7 +202,7 @@
 
 ## Claude turn settings (`bot::claude::run::ClaudeSettings::from_settings`)
 - Section `[claude]`; behaviour in [claude](claude.md). Empty = default (not 0).
-- `CLAUDE_AUTOCOMPACT` 160 000: `--autocompact N`; `<= 0` = flag omitted; else clamped 100 000..=1 000 000.
+- `CLAUDE_AUTOCOMPACT` 300 000 (needs a >300k-window model; on a 200k model the CLI compacts at its own window): `--autocompact N`; `<= 0` = flag omitted; else clamped 100 000..=1 000 000.
 - `CLAUDE_CACHE_TTL_MIN` 0.0 (owner 2026-10-26; was 45.0) floor 0: idle minutes after which a stored session restarts cold (condensed transcript seed); 0 = always resume.
 - `CLAUDE_COLD_VERBATIM_TURNS` 10 min 1: newest transcript turns kept verbatim in a cold / rollover seed.
 - `CLAUDE_COMMAND` "": claude exe path, trimmed; unset or blank = PATH search (`backends::claude_command` into `program_inputs`).
@@ -211,7 +211,7 @@
 - `CLAUDE_TOOLS` (`[claude] tools`, list; `ClaudeSettings::tools`): `--tools <comma list>` built-in allow-list on both transports (MCP tools unaffected); default = 14 entries (`Bash, Read, Edit, Write, Glob, Grep, WebSearch, Skill, Task, AskUserQuestion, TaskStop, Monitor, ToolSearch, SendMessage`); `[]` = no flag, CLI default set ([claude](claude.md#tool-trimming)).
 - `CLAUDE_FLAGS` "": extra CLI args, whitespace-split, after `--autocompact`, `--tools` and `--disallowedTools`.
 - `CLAUDE_HANDOFF_MAX_CHARS` 16 000, `CLAUDE_SEED_MAX_CHARS` 32 000 (floor 1 000; both backends): char cap the handoff prompt asks for (`rollover::handoff_prompt`), rollover/cold seed cap (`seed_from` max_chars, `fit_seed`). Raised from fixed 4 000 / 8 000 (owner 2026-10-26: long jobs forgot context).
-- `CLAUDE_ROLLOVER_TURNS` 100, `CLAUDE_ROLLOVER_TOKENS` 150 000, `CLAUDE_ROLLOVER_PUSH_TOKENS` 120 000 (200k window) (all floor 0, 0 = that trigger off): size / push rollover limits (`rollover::should_rollover`).
+- `CLAUDE_ROLLOVER_TURNS` 100, `CLAUDE_ROLLOVER_TOKENS` 256 000, `CLAUDE_ROLLOVER_PUSH_TOKENS` 120 000 (all floor 0, 0 = that trigger off): size / push rollover limits (`rollover::should_rollover`).
 - `CLAUDE_TRANSPORT` "sdk" (`ClaudeSettings::sdk`): `sdk` (or blank, or an unknown value: WARN `claude: transport unknown`) = each claude run is one SDK-mode process (`backends/claude_sdk.rs`, [claude](claude.md#transport)); `print` = the old one-shot `-p` run through `runner::run_cli`.
 - Tests: `crates/bot/tests/claude_run.rs` `settings_clamp_autocompact_and_use_defaults`.
 
@@ -224,6 +224,7 @@
 - `AGY_FAST_ENABLED` (bool) `true`: agy-fast on; false = off. `AGY_FAST_DIR` (str) `""`: agy-fast checkout override; `""` = the copy embedded in the exe (needs node on PATH). Its MCP server goes in `mcpServers` and its rules in the agy prompt. `AGY_FAST_NODE` (str) `node`: node exe. `AGY_FAST_TOOLS` (list) `[]`: tool subset, `[]` = all 5 ([agy](agy.md#agy-fast)). `AGY_FAST_UPDATE_HOURS` (int) `24`: hours between agy-fast release checks (verified download, smoke test, embedded fallback); `0` = off; owner accepted unreviewed upstream code 2026-12-06.
 - `CLI_UPDATE_HOURS` (int) `24`: hours between backend CLI updates (`<cli> update`, [cli-update](cli-update.md)); `0` = off. `CLI_UPDATE_RETRY_MIN` (int) `30`: minutes between retries of a busy or failed CLI. `CLI_UPDATE_TIMEOUT_S` (int) `300`: per-command deadline (tree killed) and a job's max wait for a running update. `CLI_UPDATE_FIRST_DELAY_S` (int) `600`: delay after boot of the first pass. `CLI_UPDATE_CLIS` (list) `["agy","claude","codex","grok"]`: CLIs to keep current; drop a name to leave it alone.
 - `AGY_MODEL`, trimmed, blank = no `--model` (agy's own `settings.json` decides): kept as the agy env default for the retained `subagent_env` seam only (2026-12-02: no turn runs agy any more).
+- `AGY_ROLLOVER_TURNS` 100, `AGY_ROLLOVER_TOKENS` 256 000 (<= 0 = that trigger off): agy session `/compact` limits (turns since open/compact, last `usage_update.used`). `AGY_COMPACT_TIMEOUT_MS` 300 000 (floor 1000): limit of the `/compact` call. `AGY_CLEAR_ON_GOAL_DONE` (bool) `true`: clear the agy sessions of a repo when its goal reaches done ([agy](agy.md#session-rollover)).
 - `AGY_TIMEOUT_MS` 3 600 000, clamped 1000..: the limit on one ACP `session/prompt` (past it: `session/cancel`, then the process tree is killed) ([agy](agy.md)).
 - `SAENGHARNESS_GLOBAL_RULES_SYNC` (`[saengharness] global_rules_sync`), default on: on = a new agy conversation rewrites `~/.gemini/GEMINI.md` from the rules payload (`agy::sync_global_rules`); off = global files untouched.
 

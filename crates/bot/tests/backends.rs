@@ -250,6 +250,12 @@ struct Script {
     empty: bool,
     /// The prompt never answers until `session/cancel` (a timeout).
     hang: bool,
+    /// Each prompt first sends `available_commands_update` with these names.
+    commands: Option<Vec<&'static str>>,
+    /// Each prompt sends `usage_update` with this `used`.
+    used: Option<u64>,
+    /// A `/compact` prompt answers an error.
+    compact_fails: bool,
 }
 
 fn agy_ok(text: &str) -> Script {
@@ -331,7 +337,24 @@ fn fake_acp(script: Script, log: AcpLog) -> Arc<bot::agy::acp::Spawn> {
                     "session/load" | "session/set_model" | "session/set_config_option" => {
                         ok(json!({}))
                     }
+                    "session/prompt"
+                        if s.compact_fails && req["params"]["prompt"][0]["text"] == "/compact" =>
+                    {
+                        err(-32603, "compact boom")
+                    }
                     "session/prompt" => {
+                        let sid = req["params"]["sessionId"].clone();
+                        if let Some(c) = &s.commands {
+                            send(json!({"jsonrpc": "2.0", "method": "session/update",
+                                "params": {"sessionId": sid, "update": {
+                                "sessionUpdate": "available_commands_update",
+                                "availableCommands": c.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()}}}));
+                        }
+                        if let Some(u) = s.used {
+                            send(json!({"jsonrpc": "2.0", "method": "session/update",
+                                "params": {"sessionId": sid, "update": {
+                                "sessionUpdate": "usage_update", "used": u, "size": 1048576}}}));
+                        }
                         send(json!({"jsonrpc": "2.0", "method": "session/update",
                             "params": {"sessionId": req["params"]["sessionId"], "update": {
                             "sessionUpdate": "agent_message_chunk",
@@ -3303,6 +3326,121 @@ fn agy_ping_runs_in_a_throwaway_dir_without_touching_the_thread_conversation() {
         "saved-conv",
         "the ping's session never reaches the thread"
     );
+}
+
+fn rollover_state(turns: i64, tokens: i64, commands: Option<&[&str]>) -> String {
+    json!({"turn_base": turns, "prefix_tokens": tokens, "commands": commands}).to_string()
+}
+
+fn prompts_of(log: &AcpLog, i: usize) -> Vec<String> {
+    log.lock().unwrap()[i]
+        .requests
+        .iter()
+        .filter(|r| r["method"] == "session/prompt")
+        .map(|r| {
+            r["params"]["prompt"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+fn rollover_rig(script: Script, state: &str) -> (Rig, AcpLog, PathBuf) {
+    let (r, log) = agy_with(&[("AGY_ROLLOVER_TURNS", "5")], script);
+    r.sessions.prepare(CID).unwrap();
+    fs::write(agy_conversation_file(&r), "old-acp").unwrap();
+    let state_file = r.sessions.dir(CID).join(bot::agy::acp::AGY_STATE_FILE);
+    fs::write(&state_file, state).unwrap();
+    (r, log, state_file)
+}
+
+#[test]
+fn agy_rollover_at_limit_compacts_before_the_owner_prompt_and_resets_state() {
+    let (r, log, state) = rollover_rig(
+        Script {
+            commands: Some(vec!["compact"]),
+            used: Some(20_000),
+            ..agy_ok("ok")
+        },
+        &rollover_state(5, 1000, Some(&["compact"])),
+    );
+    assert_eq!(r.backends.run_agy_turn("go on", CID, JOB), "ok");
+    let prompts = prompts_of(&log, 0);
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[0], "/compact");
+    assert!(prompts[1].contains("go on"));
+    let s = bot::claude::rollover::load_state(&state);
+    assert_eq!((s.turn_base, s.prefix_tokens), (1, Some(20_000)));
+}
+
+#[test]
+fn agy_rollover_without_compact_advertised_opens_a_new_session() {
+    let (r, log, _) = rollover_rig(agy_ok("ok"), &rollover_state(5, 1000, Some(&["goal"])));
+    assert_eq!(r.backends.run_agy_turn("go on", CID, JOB), "ok");
+    assert!(methods_of(&log, 0).contains(&"session/new".to_owned()));
+    assert_eq!(prompts_of(&log, 0).len(), 1);
+    assert_eq!(
+        fs::read_to_string(agy_conversation_file(&r)).unwrap(),
+        "acp-new"
+    );
+}
+
+#[test]
+fn agy_rollover_second_compact_failure_clears_the_session() {
+    let (r, log, state) = rollover_rig(
+        Script {
+            compact_fails: true,
+            ..agy_ok("ok")
+        },
+        &rollover_state(5, 1000, None),
+    );
+    assert_eq!(r.backends.run_agy_turn("one", CID, JOB), "ok");
+    assert_eq!(
+        prompts_of(&log, 0).len(),
+        2,
+        "compact tried, owner prompt still sent"
+    );
+    assert!(state.exists() && agy_conversation_file(&r).exists());
+    assert_eq!(r.backends.run_agy_turn("two", CID, JOB), "ok");
+    assert!(!state.exists() && !agy_conversation_file(&r).exists());
+}
+
+/// A repo goal done clears the session files of that repo's agy threads only.
+#[test]
+fn agy_goal_done_clears_only_the_agy_threads_of_the_repo() {
+    let (r, _log, state) = rollover_rig(agy_ok("ok"), &rollover_state(1, 1, None));
+    let repo = r._tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let repo = repo.to_string_lossy().into_owned();
+    let key = bot::memory_ui::project_of(Some(&repo)).expect("repo key");
+    r.sessions.set_backend(CID, "agy");
+    r.sessions.save_pending_repo(CID, &repo);
+    // Another channel on the same repo but a claude thread keeps its files.
+    let other = CID + 1;
+    r.sessions.prepare(other).unwrap();
+    r.sessions.set_backend(other, "claude");
+    r.sessions.save_pending_repo(other, &repo);
+    let other_file = r.sessions.dir(other).join(bot::agy::acp::SESSION_FILE);
+    fs::write(&other_file, "keep").unwrap();
+    assert_eq!(r.backends.clear_agy_for_repo(&key), vec![CID]);
+    assert!(!state.exists() && !agy_conversation_file(&r).exists());
+    assert!(other_file.exists());
+}
+
+#[test]
+fn agy_below_limit_sends_no_extra_prompt_and_counts_the_turn() {
+    let (r, log, state) = rollover_rig(
+        Script {
+            used: Some(30_000),
+            ..agy_ok("ok")
+        },
+        &rollover_state(2, 1000, None),
+    );
+    assert_eq!(r.backends.run_agy_turn("go on", CID, JOB), "ok");
+    assert_eq!(prompts_of(&log, 0).len(), 1);
+    let s = bot::claude::rollover::load_state(&state);
+    assert_eq!((s.turn_base, s.prefix_tokens), (3, Some(30_000)));
 }
 
 #[test]

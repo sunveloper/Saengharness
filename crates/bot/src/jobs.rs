@@ -235,6 +235,10 @@ pub trait RunBackend: Send + Sync {
         None
     }
 
+    /// A repo goal reached `done`: drop the sessions that should not carry its context on
+    /// (agy: `AGY_CLEAR_ON_GOAL_DONE`). Default none.
+    fn goal_done(&self, _repo_key: &str) {}
+
     /// The post-turn rule check: `Some(R3 trailer)` when on; `None` = off.
     fn rule_check_trailer(&self) -> Option<String> {
         None
@@ -416,6 +420,9 @@ impl RunBackend for Backends {
     }
     fn goals(&self) -> Option<Arc<crate::goal::Goals>> {
         Backends::goals(self)
+    }
+    fn goal_done(&self, repo_key: &str) {
+        self.clear_agy_for_repo(repo_key);
     }
     fn memory_suffix(
         &self,
@@ -2764,6 +2771,17 @@ impl Jobs {
             }
             _ => (result, None),
         };
+        // A goal fully met: agy threads of the repo start the next task with a fresh session.
+        if let Some(event) = &goal_event
+            && event.kind == goal::EventKind::Met
+            && event.goal.status == goal::Status::Done
+        {
+            let (backend, repo) = (self.p.backend.clone(), event.goal.repo_key.clone());
+            if let Err(error) = tokio::task::spawn_blocking(move || backend.goal_done(&repo)).await
+            {
+                tracing::error!(job = %id, channel = cid, %error, reason = "blocking task failed", next = "agy sessions kept", "agy: goal-done clear failed");
+            }
+        }
         // `SAENGHARNESS_GATE` lines: stripped, the first valid one parks the thread. Before the
         // memory markers and on error results too (a stop
         // gate rides an error reply).

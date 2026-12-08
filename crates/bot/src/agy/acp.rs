@@ -32,6 +32,8 @@ pub const AUTH_REQUIRED: i64 = -32000;
 pub const METHOD_NOT_FOUND: i64 = -32601;
 /// Per-thread file (session dir) holding the ACP session id.
 pub const SESSION_FILE: &str = "agy_acp_session.txt";
+/// Per-thread rollover state of the agy session (docs/designs/agy-rollover.md), next to [`SESSION_FILE`].
+pub const AGY_STATE_FILE: &str = "agy_rollover.json";
 /// [`SESSION_FILE`] of the Grok flavor (`grok agent stdio`).
 pub const GROK_SESSION_FILE: &str = "grok_acp_session.txt";
 /// Wait for the prompt answer after `session/cancel` before giving up.
@@ -132,6 +134,24 @@ pub fn read_flavor_session(dir: &std::path::Path, flavor: Flavor) -> Option<Stri
             None
         }
     }
+}
+
+/// Forget the thread's agy session: delete [`SESSION_FILE`] and [`AGY_STATE_FILE`] so the next turn
+/// opens `session/new`. A missing file is fine; any other failure logs ERROR and returns false.
+pub fn clear_session(dir: &std::path::Path) -> bool {
+    let mut ok = true;
+    for name in [SESSION_FILE, AGY_STATE_FILE] {
+        let path = dir.join(name);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                ok = false;
+                tracing::error!(op = "agy.rollover", event = "clear_failed", path = %path.display(), error = %e, next = "stale session file stays", "agy: session clear failed");
+            }
+        }
+    }
+    ok
 }
 
 /// Save the thread's ACP session id (no BOM, no newline).
@@ -720,6 +740,9 @@ pub struct AcpClient<W: Write> {
     pub mcp_servers: Vec<Value>,
     /// Set by [`AcpClient::with_flavor`]; [`Flavor::Agy`] for [`AcpClient::new`].
     pub flavor: Flavor,
+    /// Slash-command names of the last `available_commands_update` (arrives during a prompt);
+    /// `None` = none seen yet.
+    pub commands: Option<Vec<String>>,
     /// Env lookup for the Grok `authenticate` choice (`XAI_API_KEY`); the process env by default.
     pub env: Box<dyn Fn(&str) -> Option<String> + Send>,
 }
@@ -731,6 +754,7 @@ struct Turn<'a> {
     usage: TurnUsage,
     /// A tool, plan or compaction update arrived: an empty reply is not an empty answer.
     worked: bool,
+    commands: Option<Vec<String>>,
     on_progress: &'a mut dyn FnMut(&Progress),
 }
 
@@ -773,6 +797,7 @@ impl<W: Write> AcpClient<W> {
             disabled_tools: Vec::new(),
             mcp_servers: Vec::new(),
             flavor,
+            commands: None,
             // silent-ok: unset or non-unicode env var = no API key
             env: Box::new(|k| std::env::var(k).ok()),
         }
@@ -850,6 +875,21 @@ impl<W: Write> AcpClient<W> {
                     title: s("title"),
                     status: s("status"),
                 })
+            }
+            Some("available_commands_update") => {
+                turn.commands = Some(
+                    update
+                        .get("availableCommands")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|c| c.get("name").and_then(Value::as_str))
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        // silent-ok: a list without `availableCommands` = no commands
+                        .unwrap_or_default(),
+                );
             }
             Some(kind) if kind == "plan" || kind.contains("compact") => turn.worked = true,
             Some("usage_update") => {
@@ -1187,6 +1227,7 @@ impl<W: Write> AcpClient<W> {
                 ..TurnUsage::default()
             },
             worked: false,
+            commands: None,
             on_progress,
         };
         let f = self.flavor;
@@ -1231,6 +1272,9 @@ impl<W: Write> AcpClient<W> {
                 });
             }
         };
+        if turn.commands.is_some() {
+            self.commands = turn.commands.take();
+        }
         let stop_reason = result
             .get("stopReason")
             .and_then(Value::as_str)

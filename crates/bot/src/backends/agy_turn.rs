@@ -10,11 +10,13 @@ use crate::agy::acp::{
 use crate::agy::login::{network_text, sign_in_text};
 use crate::agy::run::{DISPLAY_NAME, install_hint, tool_dirs_from_env};
 use crate::agy::{AgySettings, extra_env, full_prompt};
+use crate::claude::rollover::{Limits, RolloverState, load_state, should_rollover};
 use crate::claude::run::log_preview;
 use crate::kill_job::is_error_result;
 use crate::model_resolve::{AGY, Pick};
 use crate::runner::{RunError, cli_env};
 use crate::t;
+use crate::turn_usage::TurnUsage;
 
 use super::{Backends, is_ping, ping_dir};
 
@@ -53,7 +55,13 @@ impl Backends {
                 }
             }
         };
-        let saved = if ping { None } else { acp::read_session(&dir) };
+        let agy = AgySettings::from_settings(&d.settings);
+        let mut saved = if ping { None } else { acp::read_session(&dir) };
+        let compact = if saved.is_some() {
+            rollover_decision(&agy, &dir, channel_id, job_id, &mut saved)
+        } else {
+            None
+        };
         let fresh = saved.is_none() && !ping;
         if fresh {
             let synced = d.rules.sync_global_rules(AGY, None);
@@ -84,7 +92,6 @@ impl Backends {
             },
             "agy: turn start"
         );
-        let agy = AgySettings::from_settings(&d.settings);
         let show = self.show_tool_consoles();
         // The recent-lounge prefix; a ping is a liveness check, no context.
         let lounge = if ping {
@@ -119,6 +126,8 @@ impl Backends {
             Duration::from_millis(u64::try_from(agy.timeout_ms).unwrap_or(1000)),
             !ping,
             agy.command.as_deref().unwrap_or("agy"),
+            compact,
+            channel_id,
         );
         if ping && let Err(error) = fs::remove_dir_all(&dir) {
             tracing::warn!(channel = channel_id, path = %dir.display(), %error, "agy: ping dir not removed");
@@ -144,6 +153,59 @@ impl Backends {
         };
         let brain = crate::agy::watch::default_brain_dir(&d.home);
         self.strip_followups_in(channel_id, text, Some(brain))
+    }
+
+    /// A repo goal reached `done` (`AGY_CLEAR_ON_GOAL_DONE`): clear the agy session of every
+    /// agy thread bound to `repo_key`, so the next task starts with a fresh context. Returns the
+    /// channels cleared.
+    pub fn clear_agy_for_repo(&self, repo_key: &str) -> Vec<u64> {
+        use common::config::keys;
+        let d = &self.d;
+        if !d.settings.bool(keys::AGY_CLEAR_ON_GOAL_DONE) {
+            return Vec::new();
+        }
+        let Some(root) = d.sessions.dir(0).parent().map(std::path::Path::to_path_buf) else {
+            return Vec::new();
+        };
+        let entries = match fs::read_dir(&root) {
+            Ok(e) => e,
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    tracing::error!(op = "agy.rollover", event = "clear_failed", trigger = "goal_done", repo = repo_key, path = %root.display(), error = %error, next = "agy sessions kept", "agy: sessions dir unreadable");
+                }
+                return Vec::new();
+            }
+        };
+        let mut cleared = Vec::new();
+        for entry in entries.flatten() {
+            let Some(channel) = entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.parse::<u64>().ok())
+            else {
+                continue;
+            };
+            if d.sessions.get_backend(channel) != AGY {
+                continue;
+            }
+            let bound =
+                crate::memory_ui::project_of(d.sessions.load_pending_repo(channel).as_deref());
+            if bound.as_deref() != Some(repo_key) {
+                continue;
+            }
+            if acp::clear_session(&d.sessions.dir(channel)) {
+                tracing::info!(
+                    op = "agy.rollover",
+                    event = "cleared",
+                    trigger = "goal_done",
+                    channel,
+                    repo = repo_key,
+                    "agy: session cleared"
+                );
+                cleared.push(channel);
+            }
+        }
+        cleared
     }
 
     /// `AGY_FAST_ENABLED`: put the agy-fast MCP server on `client` and return its rules text.
@@ -212,6 +274,8 @@ impl Backends {
         timeout: Duration,
         keep: bool,
         cli_path: &str,
+        compact: Option<Duration>,
+        channel: u64,
     ) -> Result<TurnOutcome, String> {
         let job = launch.job_id.as_deref().unwrap_or("-");
         let mut conn = match (self.acp_spawn)(launch, &self.d.procs) {
@@ -277,7 +341,76 @@ impl Backends {
             }
             drop(guard);
             let mut feed = CardFeed::open(launch);
-            let out = client.prompt(&session.id, text, timeout, &mut |p| feed.push(p));
+            let state_path = launch.cwd.join(acp::AGY_STATE_FILE);
+            // A new session starts the counters over.
+            let (mut state, mut extra) = if keep && session.reopened {
+                load_agy_state(&state_path)
+            } else {
+                Default::default()
+            };
+            let mut compact_usage = None;
+            let mut cleared = false;
+            if let (true, Some(limit)) = (keep && session.reopened, compact) {
+                feed.push(&acp::Progress::Message(t!(
+                    th: "กำลังบีบอัด session (compact)\n".to_string(),
+                    en: "Compacting session\n".to_string()
+                )));
+                feed.last_used = None;
+                let began = std::time::Instant::now();
+                let used_before = state.prefix_tokens;
+                let res = client.prompt(&session.id, "/compact", limit, &mut |p| feed.push(p));
+                let error = match res {
+                    Err(e @ AcpError::AuthRequired { .. }) => return Err(e),
+                    Err(e) => Some(e.to_string()),
+                    Ok(o) if o.failure.is_some() => Some(format!("failure {:?}", o.failure)),
+                    Ok(o) => {
+                        tracing::info!(op = "agy.rollover", event = "compacted", job, session = %session.id, ms = began.elapsed().as_millis() as u64, used_before = ?used_before, used_after = ?feed.last_used, output_tokens = o.usage.tokens.output, "agy: session compacted");
+                        state = RolloverState {
+                            turn_base: 0,
+                            prefix_tokens: feed.last_used.map(|u| u as i64),
+                            ..Default::default()
+                        };
+                        extra.compact_failures = 0;
+                        compact_usage = Some(o.usage);
+                        None
+                    }
+                };
+                if let Some(error) = error {
+                    extra.compact_failures += 1;
+                    cleared = extra.compact_failures >= 2;
+                    tracing::warn!(op = "agy.rollover", event = "compact_failed", job, session = %session.id, error = %error, attempt = extra.compact_failures, next = if cleared { "clear" } else { "continue" }, "agy: compact failed");
+                    if cleared {
+                        acp::clear_session(&launch.cwd);
+                        tracing::info!(
+                            op = "agy.rollover",
+                            event = "cleared",
+                            channel,
+                            job,
+                            trigger = "fallback",
+                            "agy: session cleared"
+                        );
+                    }
+                }
+                feed.last_used = None;
+            }
+            let mut out = client.prompt(&session.id, text, timeout, &mut |p| feed.push(p));
+            // silent-ok: an Err is returned as `out` and handled by the caller
+            if let Ok(o) = &mut out {
+                if let Some(c) = compact_usage {
+                    add_usage(&mut o.usage, &c);
+                }
+                if keep && !cleared && o.failure.is_none() {
+                    state.turn_base += 1;
+                    state.prefix_tokens = match feed.last_used {
+                        Some(u) => Some(u as i64),
+                        None => Some((o.usage.tokens.input + o.usage.tokens.cache_read) as i64),
+                    };
+                    if client.commands.is_some() {
+                        extra.commands = client.commands.clone();
+                    }
+                    save_agy_state(&state_path, &state, &extra, job);
+                }
+            }
             tracing::info!(
                 job,
                 events = feed.events,
@@ -315,6 +448,8 @@ pub struct CardFeed {
     events: usize,
     thoughts: usize,
     failed: bool,
+    /// `used` of the last `usage_update` (the session's prompt tokens).
+    pub last_used: Option<u64>,
 }
 
 impl CardFeed {
@@ -339,11 +474,16 @@ impl CardFeed {
             events: 0,
             thoughts: 0,
             failed: false,
+            last_used: None,
         }
     }
 
     pub fn push(&mut self, p: &acp::Progress) {
         let step = match p {
+            acp::Progress::Context { used, .. } => {
+                self.last_used = Some(*used);
+                return;
+            }
             acp::Progress::Message(t) => {
                 serde_json::json!({"step_type": "agent_response", "text_delta": t})
             }
@@ -368,6 +508,120 @@ impl CardFeed {
             return;
         }
         self.events += 1;
+    }
+}
+
+/// Non-state fields of `agy_rollover.json`, next to the shared [`RolloverState`] ones.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AgyExtra {
+    /// Command names the session advertised; `None` = unknown (assume `compact` is there).
+    pub commands: Option<Vec<String>>,
+    /// Consecutive failed `/compact` calls.
+    pub compact_failures: u32,
+}
+
+pub fn load_agy_state(path: &std::path::Path) -> (RolloverState, AgyExtra) {
+    let state = load_state(path);
+    let mut extra = AgyExtra::default();
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(op = "agy.rollover", event = "state_read_failed", path = %path.display(), error = %error, next = "defaults used", "agy: rollover state unreadable");
+            }
+            return (state, extra);
+        }
+    };
+    // silent-ok: corrupt JSON = defaults, the state is rewritten after this turn
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+        extra.commands = v.get("commands").and_then(|c| c.as_array()).map(|a| {
+            a.iter()
+                .filter_map(|n| n.as_str().map(str::to_string))
+                .collect()
+        });
+        extra.compact_failures = v
+            .get("compact_failures")
+            .and_then(|n| n.as_u64())
+            .unwrap_or(0) as u32;
+    }
+    (state, extra)
+}
+
+/// Atomic write (`.tmp` + rename); a failure logs ERROR and the counters restart next turn.
+fn save_agy_state(path: &std::path::Path, s: &RolloverState, e: &AgyExtra, job: &str) {
+    let body = serde_json::json!({
+        "turn_base": s.turn_base,
+        "prefix_tokens": s.prefix_tokens,
+        "commands": e.commands,
+        "compact_failures": e.compact_failures,
+    })
+    .to_string();
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    if let Err(error) = fs::write(&tmp, body).and_then(|()| fs::rename(&tmp, path)) {
+        tracing::error!(op = "agy.rollover", event = "state_write_failed", job, path = %path.display(), error = %error, next = "counters reset next turn", "agy: rollover state write failed");
+    }
+}
+
+fn add_usage(a: &mut TurnUsage, b: &TurnUsage) {
+    a.tokens.input += b.tokens.input;
+    a.tokens.output += b.tokens.output;
+    a.tokens.cache_read += b.tokens.cache_read;
+    a.tokens.cache_write_5m += b.tokens.cache_write_5m;
+    a.tokens.cache_write_1h += b.tokens.cache_write_1h;
+    a.reasoning += b.reasoning;
+    a.calls += b.calls;
+    a.reported_cost = match (a.reported_cost, b.reported_cost) {
+        (Some(x), Some(y)) => Some(x + y),
+        (x, y) => x.or(y),
+    };
+}
+
+/// Before the owner's prompt of a reopened session: decide compact / clear / nothing from the
+/// state file. Clear (compact not advertised) drops `saved`, so the turn opens `session/new`.
+/// `Some(timeout)` = the turn sends `/compact` first.
+fn rollover_decision(
+    agy: &AgySettings,
+    dir: &std::path::Path,
+    channel: u64,
+    job: &str,
+    saved: &mut Option<String>,
+) -> Option<Duration> {
+    let (state, extra) = load_agy_state(&dir.join(acp::AGY_STATE_FILE));
+    let limits = Limits {
+        max_turns: agy.rollover_turns,
+        max_tokens: agy.rollover_tokens,
+        push_min_tokens: 0,
+    };
+    let reason = should_rollover(state.turn_base, state.prefix_tokens, false, &limits);
+    let advertised = extra
+        .commands
+        .as_ref()
+        .is_none_or(|c| c.iter().any(|n| n == "compact"));
+    let action = match (reason, advertised) {
+        (None, _) => "none",
+        (Some(_), true) => "compact",
+        (Some(_), false) => "clear",
+    };
+    tracing::info!(op = "agy.rollover", event = "decision", channel, job, session = saved.as_deref().unwrap_or(""), turns = state.turn_base, prefix_tokens = ?state.prefix_tokens, reason = reason.map_or("none", |r| r.as_str()), action, "agy: rollover decision");
+    match action {
+        "compact" => Some(Duration::from_millis(
+            u64::try_from(agy.compact_timeout_ms).unwrap_or(300_000),
+        )),
+        "clear" => {
+            acp::clear_session(dir);
+            *saved = None;
+            tracing::info!(
+                op = "agy.rollover",
+                event = "cleared",
+                channel,
+                job,
+                trigger = "fallback",
+                "agy: session cleared"
+            );
+            None
+        }
+        _ => None,
     }
 }
 

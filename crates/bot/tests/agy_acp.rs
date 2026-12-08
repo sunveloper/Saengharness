@@ -580,6 +580,52 @@ fn permission_without_allow_always_takes_allow_once() {
 }
 
 #[test]
+fn commands_captured_and_empty_compact_turn_is_not_a_failure() {
+    let (mut c, agent) = connect(|a| {
+        let req = a.recv();
+        a.update(
+            "s-1",
+            json!({"sessionUpdate": "available_commands_update",
+                "availableCommands": [{"name": "goal"}, {"name": "compact"}]}),
+        );
+        a.update(
+            "s-1",
+            json!({"sessionUpdate": "usage_update", "used": 20000, "size": 1048576}),
+        );
+        a.reply(&req, json!({"stopReason": "end_turn"}));
+        vec![req]
+    });
+    assert_eq!(c.commands, None);
+    let out = c
+        .prompt(
+            "s-1",
+            "/compact",
+            Duration::from_secs(5),
+            &mut no_progress(),
+        )
+        .unwrap();
+    assert_eq!((out.text.as_str(), out.failure), ("", None));
+    assert_eq!(
+        c.commands,
+        Some(vec!["goal".to_string(), "compact".to_string()])
+    );
+    agent.join().unwrap();
+}
+
+#[test]
+fn clear_session_deletes_both_files() {
+    let dir = std::env::temp_dir().join(format!("agy-clear-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(bot::agy::acp::SESSION_FILE), "s").unwrap();
+    std::fs::write(dir.join(bot::agy::acp::AGY_STATE_FILE), "{}").unwrap();
+    assert!(bot::agy::acp::clear_session(&dir));
+    assert!(!dir.join(bot::agy::acp::SESSION_FILE).exists());
+    assert!(!dir.join(bot::agy::acp::AGY_STATE_FILE).exists());
+    assert!(bot::agy::acp::clear_session(&dir), "missing files are fine");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn timeout_sends_session_cancel() {
     let (mut c, agent) = connect(|a| {
         let req = a.recv();
