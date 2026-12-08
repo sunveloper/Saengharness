@@ -148,6 +148,18 @@ fn count(conn: &rusqlite::Connection, sql: &str, key: &str) -> i64 {
 #[test]
 #[ignore = "live: real git + Discord test channel; run with --ignored"]
 fn clear_forgets_the_bound_repo_and_says_so_in_discord() {
+    run_clear("!clear all");
+}
+
+#[test]
+#[ignore = "live: real git + Discord test channel; run with --ignored"]
+fn plain_clear_wipes_only_the_thread_and_keeps_the_repo() {
+    run_clear("!clear");
+}
+
+/// `!clear all` forgets the repo; plain `!clear` forgets only the bound thread.
+fn run_clear(command: &str) {
+    let all = command == "!clear all";
     let dev = dev_settings();
     let (token, channel) = test_channel(&dev);
     let started = Instant::now();
@@ -353,7 +365,7 @@ fn clear_forgets_the_bound_repo_and_says_so_in_discord() {
                 parent: Some(channel),
                 author: Id::new(42),
                 own: false,
-                content: "!clear".into(),
+                content: command.into(),
                 material: false,
                 title: None,
             }))
@@ -383,9 +395,18 @@ fn clear_forgets_the_bound_repo_and_says_so_in_discord() {
         ("observations", "project"),
     ] {
         let sql = format!("SELECT COUNT(*) FROM {table} WHERE {col} = ?1");
-        assert_eq!(count(&conn, &sql, &key), 0, "{table} still holds the repo");
+        let rows = count(&conn, &sql, &key);
+        if all {
+            assert_eq!(rows, 0, "{table} still holds the repo");
+        } else if table != "observations" {
+            assert!(rows >= 1, "plain !clear dropped {table} repo rows");
+        }
     }
-    assert!(!graph_db.exists(), "codegraph db removed");
+    assert_eq!(
+        graph_db.exists(),
+        !all,
+        "codegraph db kept only by plain !clear"
+    );
     assert!(
         repo.join("src").join("lib.rs").exists(),
         "the repo's own files stay"
