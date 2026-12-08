@@ -378,6 +378,83 @@ pub fn to_comments(reply: &Value) -> Vec<Comment> {
         .unwrap_or_default() // silent-ok: Option, a body without a comment list means none
 }
 
+/// One build of the deploy pipeline (`_apis/build/builds`, docs/designs/work-deploy-gate.md).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Build {
+    pub id: i64,
+    /// `notStarted` / `inProgress` / `completed` ...
+    pub status: String,
+    /// `succeeded` / `failed` / `canceled` / `partiallySucceeded`; empty while running.
+    pub result: String,
+    /// The commit the build ran on (full sha).
+    pub source_version: String,
+    pub queue_time: String,
+}
+
+/// The configured stage's timeline record: `state` `pending|inProgress|completed`, `result`
+/// `succeeded|failed|canceled|skipped|..` (empty until completed).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StageState {
+    pub state: String,
+    pub result: String,
+}
+
+impl StageState {
+    pub fn completed(&self) -> bool {
+        self.state.eq_ignore_ascii_case("completed")
+    }
+
+    pub fn succeeded(&self) -> bool {
+        self.completed() && self.result.eq_ignore_ascii_case("succeeded")
+    }
+}
+
+/// The `value` list of a builds reply, in the API's order; a row without an id is skipped.
+pub fn to_builds(reply: &Value) -> Vec<Build> {
+    let text = |v: &Value| v.as_str().unwrap_or("").trim().to_owned();
+    values(reply, "value")
+        .iter()
+        .filter_map(|raw| {
+            Some(Build {
+                id: opt_int(&raw["id"])?,
+                status: text(&raw["status"]),
+                result: text(&raw["result"]),
+                source_version: text(&raw["sourceVersion"]),
+                queue_time: text(&raw["queueTime"]),
+            })
+        })
+        .collect()
+}
+
+/// The record named `stage` (its `name` or `identifier`, any case) in a build timeline: a
+/// `Stage` record first, else a `Job` one (classic and YAML pipelines name them differently).
+pub fn stage_from_timeline(reply: &Value, stage: &str) -> Option<StageState> {
+    let records = values(reply, "records");
+    let named = |raw: &&Value| {
+        ["name", "identifier"].iter().any(|k| {
+            raw[*k]
+                .as_str()
+                .is_some_and(|n| n.trim().eq_ignore_ascii_case(stage.trim()))
+        })
+    };
+    let of_type = |kind: &str| {
+        records
+            .iter()
+            .filter(|r| {
+                r["type"]
+                    .as_str()
+                    .is_some_and(|t| t.eq_ignore_ascii_case(kind))
+            })
+            .find(named)
+    };
+    let raw = of_type("Stage").or_else(|| of_type("Job"))?;
+    let text = |k: &str| raw[k].as_str().unwrap_or("").trim().to_owned();
+    Some(StageState {
+        state: text("state"),
+        result: text("result"),
+    })
+}
+
 /// The array under `key` (cloned); a reply without it reads as empty.
 fn values(reply: &Value, key: &str) -> Vec<Value> {
     reply[key].as_array().cloned().unwrap_or_default() // silent-ok: Option, a body without the list means none
@@ -493,7 +570,7 @@ impl Azdo {
             if status == 401 || status == 403 {
                 return Err(AzdoError::Auth(format!(
                     "Azure DevOps rejected the PAT (HTTP {status}) — check that AZDO_PAT is \
-                     current and has the 'Work Items (Read)' scope"
+                     current and has the 'Work Items (Read)' scope ('Build (Read)' too when the deploy gate is on)"
                 )));
             }
             if RETRY_STATUSES.contains(&status) {
@@ -854,16 +931,78 @@ impl Azdo {
 
     /// `fields/System.State` = `state`; the write the auto loop makes before and after a card.
     pub async fn set_state(&self, id: i64, state: &str) -> Result<(), AzdoError> {
+        self.set_review(id, state, &[]).await
+    }
+
+    /// `System.State` = `state` plus every `(field ref name, value)` of `fields`, in ONE PATCH
+    /// (the deploy gate's review write; empty `fields` = the plain state write).
+    pub async fn set_review(
+        &self,
+        id: i64,
+        state: &str,
+        fields: &[(String, String)],
+    ) -> Result<(), AzdoError> {
         self.require()?;
-        self.write(
-            id,
-            &json!([{
-                "op": "add",
-                "path": "/fields/System.State",
-                "value": state,
-            }]),
+        let mut ops = vec![json!({
+            "op": "add",
+            "path": "/fields/System.State",
+            "value": state,
+        })];
+        ops.extend(fields.iter().map(
+            |(name, value)| json!({"op": "add", "path": format!("/fields/{name}"), "value": value}),
+        ));
+        self.write(id, &Value::Array(ops)).await
+    }
+
+    /// Builds of pipeline `definition` on `refs/heads/<branch>` queued at or after `min_time`
+    /// (ISO 8601), newest first, at most 20. Read-only.
+    pub async fn builds_for(
+        &self,
+        definition: i64,
+        branch: &str,
+        min_time: &str,
+    ) -> Result<Vec<Build>, AzdoError> {
+        self.require()?;
+        let url = format!(
+            "{}?{}",
+            self.api_url(false, "build/builds"),
+            query(&[
+                ("definitions", &definition.to_string()),
+                ("branchName", &format!("refs/heads/{branch}")),
+                ("minTime", min_time),
+                ("queryOrder", "queueTimeDescending"),
+                ("$top", "20"),
+                ("api-version", &self.cfg.api_version),
+            ])
+        );
+        let reply = self.call(Method::GET, &url, None).await?;
+        Ok(to_builds(&reply))
+    }
+
+    /// The `stage` record of build `build_id`'s timeline ([`stage_from_timeline`]); None = the
+    /// timeline has no such record (yet).
+    pub async fn build_stage(
+        &self,
+        build_id: i64,
+        stage: &str,
+    ) -> Result<Option<StageState>, AzdoError> {
+        self.require()?;
+        let url = format!(
+            "{}?{}",
+            self.api_url(false, &format!("build/builds/{build_id}/timeline")),
+            query(&[("api-version", &self.cfg.api_version)])
+        );
+        let reply = self.call(Method::GET, &url, None).await?;
+        Ok(stage_from_timeline(&reply, stage))
+    }
+
+    /// The build's results page (the thread line of a failed deploy gate).
+    pub fn build_url(&self, build_id: i64) -> String {
+        format!(
+            "{}/{}/_build/results?buildId={build_id}",
+            self.cfg.org_url,
+            quote(&self.cfg.project)
         )
-        .await
     }
 
     /// Posts one discussion comment on the card (`text` is the comment body, HTML allowed).

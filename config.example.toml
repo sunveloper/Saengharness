@@ -467,6 +467,18 @@ branch_seq_width = 2
 branch_title_slug_max = 40
 branch_type_map = "Bug=fix;Issue=fix;Product Backlog Item=feature;User Story=feature;Feature=feature;Epic=feature;Task=feature"
 code_review_state = "Code Review"
+# Deploy gate (docs/designs/work-deploy-gate.md): after the merge the child cards wait (row status
+# `deploying`) until this AzDO pipeline definition has run `deploy_stage` with result `succeeded`
+# on a base-branch build that contains the commit; then one PATCH per child sets
+# `code_review_state` (+ `review_fields` on bug children). 0 = gate off: Code Review right after
+# the merge. The PAT then needs `Build (Read)` too.
+deploy_pipeline_id = 0
+# Stage (or job) name in the build timeline, any case.
+deploy_stage = "Deploy Dev to Gitops Repo information"
+# Seconds a row may stay `deploying` before it fails (`!work deploy <id>` re-arms it).
+deploy_timeout_s = 3600.0
+# `ref=value;..` written with the Code Review state on bug children only. Empty = state only.
+review_fields = "Custom.Fixedstatus=2-Ready to test;Custom.RootCauseValue=Coding Issue"
 # ROADMAP3 M1: when the target repo's git hook rejects the bot's commit or push, one fix turn per
 # round quotes the hook's output to the model and the bot commits again (0 = fail at once, max 3).
 commit_fix_rounds = 1

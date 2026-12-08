@@ -49,10 +49,16 @@ leaves it alone (owner 2026-11-20).
 ## Commands
 - `!work` / `!work status` / `!work help`: status card (`### 📊 Azure DevOps daily work (อัตโนมัติ)`,
   poll on/off, repo, the pick rule, one line per stored card `🔍 **#id** title [status]`). Never
-  calls AzDO. Icons (`icon`): `implementing` 🔧, `codes_review` 🔍, `waiting_details` ⏳,
+  calls AzDO. Icons (`icon`): `implementing` 🔧, `codes_review` 🔍, `deploying` 🚀, `waiting_details` ⏳,
   `waiting_answer` 🙋, `done` ✅, `failed` ❌, `stale` 💤, `''` (restarted by an approved `!work now`
   card, turn not done yet) 🆕, anything else •. Under the pick rule: `🗳️ รออนุมัติ N การ์ด`
   (`open` rows of `azdo_work_approvals`; test `daily_work::the_status_counts_the_cards_waiting_for_approval`).
+- `!work deploy <WI id>` (deploy gate, [design](designs/work-deploy-gate.md)): `Work::rearm_deploy`
+  sets the row (status `deploying`, or `failed` with note `deploy: ...`) and every such row with the
+  same `sha` back to `deploying` (note `re-armed by !work deploy`, fresh `updated_at` = new timeout
+  clock), replies `🚀 ตรวจ CI ใหม่: WI #a, WI #b`, then runs one `watch_deploys` under `poll_lock` in
+  the background. Refused (gate off, bad id, row not a deploy row): `❌ <reason>` + WARN
+  `work: deploy re-arm refused`. Test `daily_work::deploy_command_rearms_a_failed_row`.
 - Pick rule = one resolver (ROADMAP §1 P3, 2026-11-23): `work::pick(cfg, card, forced) ->
   Result<(), Skip>` is what `auto_groups` applies (auto loop: `AZDO_AUTO_STATES` +
   `AZDO_AUTO_CREATOR`; forced: any card not `AZDO_DONE_STATE`), and `work::pick_rule_text(cfg)`
@@ -261,7 +267,30 @@ leaves it alone (owner 2026-11-20).
    failed link write only WARNs), then the state to `code_review_state`. Status `codes_review` with
    `sha`/`attempts`/`last_comment_id` and the `rev` read back after the state write (the review
    watermark) stored; posts `### 🔍 ส่งรีวิวแล้ว — WI #id` + `--stat` + the
-   diff (inline up to 1500 chars, else a file attachment).
+   diff (inline up to 1500 chars, else a file attachment). `Work::link_and_review` = `add_links` +
+   `send_to_review` (state PATCH, rev re-read) + the row bookkeeping.
+8b. Deploy gate (`deploy_pipeline_id` > 0, [design](designs/work-deploy-gate.md)): after the merge
+   only `add_links` runs; `arm_deploy` sets every target row `deploying` (`sha` = commit, `note` =
+   merge sha, `attempts`/`last_comment_id` as step 8), INFO `work: deploy armed`, thread message
+   `### 🚀 merge เข้า <base> แล้ว — รอ CI stage "<stage>" ก่อนส่งรีวิว — WI #id` + stat + diff; the card
+   stays `In Progress`. `watch_deploys` (every `poll_at`, before `work_plan`/`watch_reviews`; also
+   outside work hours, then only when `poll_lock` is free): rows grouped by `sha`; ONE
+   `Azdo::builds_for(definition, base, minTime)` per poll (`GET _apis/build/builds?definitions=..
+   &branchName=refs/heads/<base>&minTime=<oldest arm time - 1 day>&queryOrder=queueTimeDescending
+   &$top=20`); the newest build whose `sourceVersion` has the sha as ancestor
+   (`git::is_ancestor`, one `git::fetch_origin` per poll when git cannot answer) is read with
+   `Azdo::build_stage` (`GET _apis/build/builds/<id>/timeline`, record `type` Stage, else Job,
+   `name`/`identifier` = `deploy_stage` any case). `completed`+`succeeded`: `deploy_review` =
+   `send_to_review` with `review_fields` on bug children (`prompt::is_bug` on the row's type), one
+   `Azdo::set_review` PATCH per child, rows `codes_review` (rev read back, note cleared), thread
+   `### 🔍 ส่งรีวิวแล้ว — WI #a, WI #b` + build link. `completed` + other result, or no decision after
+   `deploy_timeout_s` since `updated_at`: rows `failed` note `deploy: <result|timeout> build <id|none>`,
+   ERROR `work: deploy gate failed`, thread `❌ CI stage ... ไม่ผ่าน` + build URL
+   (`{org}/{project}/_build/results?buildId=<id>`) + `!work deploy <id>` hint; cards untouched.
+   Builds read error: WARN `work: builds read failed`, rows stay (401/403 also posts the one 🔑
+   notice). Gate turned off with rows still `deploying`: next poll sends them to review. Recover
+   leaves `deploying` rows alone. `SAENGHARNESS_ALREADY_DONE` keeps the direct Code Review write.
+   Tests `daily_work::deploy_*`.
 9. `watch_reviews` (every poll, `fetch_by_ids([id])` only, never WIQL): `done_state` (or Closed) =
    `done`, one notice; `impediment_states` with nothing written since the card went to
    `Code Review` (`rev` <= the stored review watermark and no comment `id` > `last_comment_id`) =
@@ -318,8 +347,8 @@ leaves it alone (owner 2026-11-20).
     `recover_posts_one_notice_per_thread`, T19).
 
 ## Statuses
-`implementing`, `codes_review`, `waiting_details`, `waiting_answer`, `done`, `failed`, `stale`
-(`work::IMPLEMENTING` ...). `note` holds the reason, or the gate JSON for `waiting_answer`.
+`implementing`, `deploying` (deploy gate, step 8b), `codes_review`, `waiting_details`,
+`waiting_answer`, `done`, `failed`, `stale` (`work::IMPLEMENTING` ...). `note` holds the reason, or the gate JSON for `waiting_answer`.
 `RETRYABLE` = `stale`/`failed` (a changed `rev` starts them again), `STALEABLE` = `failed` (a card
 missing from the assigned list); the two waiting statuses are picked up by `watch_waits`, not by
 the `rev` rule. A group run (W2) moves every target row through the same statuses together,
@@ -363,6 +392,10 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
 - `auto_states` default `["New"]`: states that start a card; `auto_creator` default
   `""` (= any creator; set it to one account's e-mail); `in_progress_state` `In Progress`;
   `code_review_state` `Code Review`; `done_state` `Done`;  `impediment_states` `["Impediment"]`; `max_attempts` 3 (1..10).
+- Deploy gate (step 8b): `deploy_pipeline_id` 0 (= off; AzDO build definition id), `deploy_stage`
+  `Deploy Dev to Gitops Repo information`, `deploy_timeout_s` 3600, `review_fields`
+  `Custom.Fixedstatus=2-Ready to test;Custom.RootCauseValue=Coding Issue` (`ref=value;..`, bug
+  children only, empty = state only). Gate on: the PAT needs `Build (Read)` too.
 - `backend` default `anvil:opencode_glm53flash` (owner 2026-11-20: Anvil, provider `OpenCode Go
   (Subscription)`, model `GLM-5.3-Flash`; that provider declares no `efforts`, so there is no effort
   pick). Any `anvil:<profile>` works via `prompt_eval::canonical_backend`; the old `harness` reads
@@ -518,6 +551,11 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   `work: workspace turn failed` (turn 0 errored or timed out; the card continues),
   `work: already-done claim rejected` (id, sha, base, error), `work: already-done cleanup failed`.
 - INFO: `work: thread opened` (id, thread, workspace).
+- Deploy gate: INFO `work: deploy armed` (id, ids, sha, merge, pipeline, stage), `work: deploy wait`
+  (ids, sha, build, stage_state, once per change), `work: deploy passed` (ids, sha, build),
+  `work: deploy re-armed`; WARN `work: builds read failed`, `work: deploy fetch failed`,
+  `work: deploy ancestor check failed`, `work: deploy re-arm refused`; ERROR `work: deploy gate
+  failed` (ids, sha, build, result, stage, pipeline).
 - ERROR: `work: AzDO auth failed`, `work: AzDO read failed`, `work: state write failed`,
   `work: link write failed`, `work: already-done comment failed` (id, sha, error),
   `work: branch moved before implementation`, `work: commit failed`,

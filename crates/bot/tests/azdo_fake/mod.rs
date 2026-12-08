@@ -306,6 +306,59 @@ impl Taskboard {
     }
 }
 
+/// The build endpoints the deploy gate reads (docs/designs/work-deploy-gate.md):
+/// `_apis/build/builds` answers `builds` as is, `_apis/build/builds/<id>/timeline` answers the
+/// `(id, records)` entry (none = empty records). Any other path: None.
+#[derive(Clone, Default)]
+pub struct Pipeline {
+    /// Raw build rows `{id, status, result, sourceVersion, queueTime}`, newest first.
+    pub builds: Vec<Value>,
+    pub timelines: Vec<(i64, Vec<Value>)>,
+}
+
+impl Pipeline {
+    pub fn reply(&self, req: &Request) -> Option<Reply> {
+        let path = req.path();
+        if path.ends_with("/_apis/build/builds") {
+            return Some(ok_json(
+                json!({"count": self.builds.len(), "value": self.builds}),
+            ));
+        }
+        if path.ends_with("/timeline") && path.contains("/_apis/build/builds/") {
+            let id = path
+                .trim_end_matches("/timeline")
+                .rsplit('/')
+                .next()
+                .and_then(|s| s.parse::<i64>().ok())
+                .unwrap_or(0);
+            let records = self
+                .timelines
+                .iter()
+                .find(|(b, _)| *b == id)
+                .map(|(_, r)| r.clone())
+                .unwrap_or_default();
+            return Some(ok_json(json!({"records": records})));
+        }
+        None
+    }
+}
+
+/// One build row as `_apis/build/builds` returns it.
+pub fn build_json(id: i64, status: &str, result: &str, source_version: &str) -> Value {
+    json!({
+        "id": id,
+        "status": status,
+        "result": result,
+        "sourceVersion": source_version,
+        "queueTime": "2026-12-08T03:00:00.000Z",
+    })
+}
+
+/// One timeline record (`type` `Stage` or `Job`).
+pub fn record_json(kind: &str, name: &str, state: &str, result: Option<&str>) -> Value {
+    json!({"type": kind, "name": name, "identifier": null, "state": state, "result": result})
+}
+
 /// A board: `assigned` ids come back from the assigned WIQL, `children` from the parent WIQL,
 /// and every `items` entry is served by `wit/workitems?ids=`.
 #[derive(Clone, Default)]

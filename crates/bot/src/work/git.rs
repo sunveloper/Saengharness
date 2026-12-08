@@ -148,6 +148,42 @@ pub fn verify_on_base(dir: &str, sha: &str, base: &str) -> Result<(String, Strin
     Ok((full.trim().to_owned(), subject.trim().to_owned()))
 }
 
+/// `git fetch origin` (the deploy gate runs it once when a build's commit is unknown locally).
+pub fn fetch_origin(dir: &str) -> Result<(), String> {
+    git(dir, &["fetch", "origin"], &[]).map(drop)
+}
+
+/// Deploy gate (docs/designs/work-deploy-gate.md): `sha` is an ancestor of (or equal to) `of`.
+/// Err = git could not answer (a commit unknown locally: [`fetch_origin`] and ask again).
+pub fn is_ancestor(dir: &str, sha: &str, of: &str) -> Result<bool, String> {
+    let hex = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_hexdigit());
+    if !hex(sha) || !hex(of) {
+        return Err(format!("not a commit hash: {sha} / {of}"));
+    }
+    let args = ["merge-base", "--is-ancestor", sha, of];
+    let opts = GitOpts {
+        timeout: Some(GIT_TIMEOUT),
+        ..GitOpts::default()
+    };
+    let run = common::process::git(Path::new(dir), &args, &opts)
+        .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
+    // Exit 1 = not an ancestor (the answer itself); anything else is a failure.
+    match run.exit_code {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        Some(code) => Err(format!(
+            "git {} failed (exit {code}): {}",
+            args.join(" "),
+            run.stderr.trim()
+        )),
+        None => Err(format!(
+            "git {} timed out after {}s",
+            args.join(" "),
+            GIT_TIMEOUT.as_secs()
+        )),
+    }
+}
+
 /// One repo's share of [`sync_workspace`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncReport {

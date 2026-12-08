@@ -5538,3 +5538,377 @@ async fn an_empty_diff_without_a_claim_fails_as_before() {
     assert!(comment_posts(&reqs).is_empty());
     assert!(r.texts().contains("ไม่มีไฟล์เปลี่ยน"), "{}", r.texts());
 }
+
+// ── Deploy gate (docs/designs/work-deploy-gate.md) ──
+
+const DEPLOY_STAGE: &str = "Deploy Dev to Gitops Repo information";
+
+/// The board answers work items; `pipeline` (swappable) answers the build endpoints.
+fn deploy_server(
+    board: Board,
+    pipeline: azdo_fake::Pipeline,
+) -> (FakeAzdo, Arc<Mutex<azdo_fake::Pipeline>>) {
+    let shared = Arc::new(Mutex::new(pipeline));
+    let read = shared.clone();
+    let handler = board.handler();
+    let fake = FakeAzdo::start(move |req: &Request| {
+        let pipeline = read.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        pipeline.reply(req).unwrap_or_else(|| handler(req))
+    });
+    (fake, shared)
+}
+
+fn gate_cfg(url: &str, repo: &Path, more: &[(&str, &str)]) -> Config {
+    let mut keys = vec![("AZDO_DEPLOY_PIPELINE_ID", "2014")];
+    keys.extend_from_slice(more);
+    auto_cfg_more(url, repo, &keys)
+}
+
+/// A pipeline with one build on `source` whose stage ended `result`.
+fn pipeline(source: &str, state: &str, result: Option<&str>) -> azdo_fake::Pipeline {
+    azdo_fake::Pipeline {
+        builds: vec![azdo_fake::build_json(
+            501,
+            "completed",
+            result.unwrap_or(""),
+            source,
+        )],
+        timelines: vec![(
+            501,
+            vec![
+                azdo_fake::record_json("Stage", "Build", "completed", Some("succeeded")),
+                // Any case matches the configured stage.
+                azdo_fake::record_json("Stage", &DEPLOY_STAGE.to_lowercase(), state, result),
+            ],
+        )],
+    }
+}
+
+/// Rows already `deploying` on `sha`: 42 a bug, 43 a Task, one group.
+fn deploying_rows(store: &Store, sha: &str) {
+    for (id, kind) in [(42, "Bug"), (43, "Task")] {
+        let item = WorkItem {
+            work_item_type: kind.into(),
+            ..card(id)
+        };
+        store.upsert(&item, work::DEPLOYING);
+        store
+            .update(
+                id,
+                &Patch {
+                    sha: Some(sha.into()),
+                    note: Some("m1".into()),
+                    group_id: Some(7),
+                    ..Patch::default()
+                },
+            )
+            .unwrap();
+    }
+}
+
+fn build_reads(fake: &FakeAzdo) -> usize {
+    fake.requests()
+        .iter()
+        .filter(|r| r.path().contains("/_apis/build/builds"))
+        .count()
+}
+
+/// Saturday 10:00: outside work hours (the gate runs anyway).
+fn saturday() -> NaiveDateTime {
+    day(5, 10, 0)
+}
+
+#[test]
+fn deploy_parsers_read_builds_and_the_stage_record() {
+    let builds = azdo::to_builds(&json!({"value": [
+        azdo_fake::build_json(9, "completed", "succeeded", "abc123"),
+        {"status": "inProgress"},
+    ]}));
+    assert_eq!(builds.len(), 1, "a row without an id is skipped");
+    assert_eq!(
+        (
+            builds[0].id,
+            builds[0].status.as_str(),
+            builds[0].result.as_str(),
+            builds[0].source_version.as_str()
+        ),
+        (9, "completed", "succeeded", "abc123")
+    );
+    let timeline = json!({"records": [
+        azdo_fake::record_json("Job", "Deploy", "inProgress", None),
+        azdo_fake::record_json("Stage", "DEPLOY", "completed", Some("failed")),
+    ]});
+    let stage = azdo::stage_from_timeline(&timeline, "deploy").unwrap();
+    assert_eq!(
+        (stage.state.as_str(), stage.result.as_str()),
+        ("completed", "failed"),
+        "Stage wins over Job"
+    );
+    assert!(stage.completed() && !stage.succeeded());
+    let jobs = json!({"records": [azdo_fake::record_json("Job", "Deploy", "inProgress", None)]});
+    let job = azdo::stage_from_timeline(&jobs, "Deploy").unwrap();
+    assert_eq!(
+        job.state, "inProgress",
+        "no Stage record: the Job of that name"
+    );
+    assert!(!job.completed());
+    assert!(azdo::stage_from_timeline(&jobs, "other").is_none());
+}
+
+#[tokio::test]
+async fn deploy_gate_merge_leaves_rows_deploying_and_cards_out_of_code_review() {
+    let (_tmp, clone) = repo();
+    let (fake, _) = deploy_server(auto_board("New", CREATOR), azdo_fake::Pipeline::default());
+    let turn_clone = clone.clone();
+    let host = Host::new(move |_, _| {
+        std::fs::write(turn_clone.join("apps/api/made.txt"), "code\n").unwrap();
+        "done".into()
+    });
+    let r = rig(gate_cfg(&fake.url, &clone, &[]), host);
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    let row = r.store.get(42).expect("row stored");
+    assert_eq!(row.status, work::DEPLOYING, "{row:?}");
+    let sha = row.sha.clone().unwrap();
+    assert!(
+        !sha.is_empty() && row.note.as_deref().is_some_and(|n| !n.is_empty()),
+        "{row:?}"
+    );
+    let reqs = fake.requests();
+    assert_eq!(
+        writes_on(&reqs, 42),
+        ["state:In Progress", "link"],
+        "no Code Review write"
+    );
+    let texts = r.texts();
+    assert!(
+        texts.contains(&format!("รอ CI stage \"{DEPLOY_STAGE}\"")),
+        "{texts}"
+    );
+    assert!(!texts.contains("ส่งรีวิวแล้ว"), "{texts}");
+    r.work.handle_command(Id::new(MAIN), "status").await;
+    assert!(r.texts().contains("🚀 **#42**"), "{}", r.texts());
+}
+
+#[tokio::test]
+async fn deploy_gate_off_keeps_the_old_flow() {
+    let (_tmp, clone) = repo();
+    let (fake, _) = deploy_server(
+        auto_board("New", CREATOR),
+        pipeline("0000000", "completed", Some("succeeded")),
+    );
+    let turn_clone = clone.clone();
+    let host = Host::new(move |_, _| {
+        std::fs::write(turn_clone.join("apps/api/made.txt"), "code\n").unwrap();
+        "done".into()
+    });
+    let r = rig(auto_cfg(&fake.url, &clone), host);
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    assert_eq!(r.store.get(42).unwrap().status, work::CODES_REVIEW);
+    let reqs = fake.requests();
+    assert_eq!(
+        writes_on(&reqs, 42),
+        ["state:In Progress", "link", "state:Code Review"]
+    );
+    assert_eq!(build_reads(&fake), 0, "gate off never reads builds");
+    assert!(r.texts().contains("🔍 ส่งรีวิวแล้ว"), "{}", r.texts());
+}
+
+#[tokio::test]
+async fn deploy_stage_succeeded_writes_state_and_fields_on_a_bug_and_state_only_on_a_task() {
+    let (_tmp, clone) = repo();
+    let head = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+    let (fake, _) = deploy_server(
+        Board::default(),
+        pipeline(&head, "completed", Some("succeeded")),
+    );
+    let (tmp, store) = store();
+    deploying_rows(&store, &head[..9]);
+    let r = rig_on(
+        gate_cfg(&fake.url, &clone, &[]),
+        Host::plans(),
+        store.clone(),
+        tmp,
+    );
+    r.work.poll_at(false, work::mono_now(), saturday()).await;
+    for id in [42, 43] {
+        assert_eq!(
+            store.get(id).unwrap().status,
+            work::CODES_REVIEW,
+            "{:?}",
+            store.get(id)
+        );
+    }
+    let reqs = fake.requests();
+    let body = |id: i64| -> Vec<Value> {
+        let list: Vec<Value> = reqs
+            .iter()
+            .filter(|q| q.method == "PATCH" && q.path().ends_with(&format!("/workitems/{id}")))
+            .map(|q| serde_json::from_str(&q.body).unwrap())
+            .collect();
+        assert_eq!(list.len(), 1, "one PATCH for WI #{id}");
+        list[0].as_array().unwrap().clone()
+    };
+    let bug = body(42);
+    let ops: Vec<(String, String)> = bug
+        .iter()
+        .map(|o| {
+            (
+                o["path"].as_str().unwrap().to_owned(),
+                o["value"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        ops,
+        [
+            ("/fields/System.State".to_owned(), "Code Review".to_owned()),
+            (
+                "/fields/Custom.Fixedstatus".to_owned(),
+                "2-Ready to test".to_owned()
+            ),
+            (
+                "/fields/Custom.RootCauseValue".to_owned(),
+                "Coding Issue".to_owned()
+            ),
+        ]
+    );
+    let task = body(43);
+    assert_eq!(task.len(), 1, "{task:?}");
+    assert_eq!(task[0]["path"], "/fields/System.State");
+    let builds = reqs
+        .iter()
+        .find(|q| q.path().ends_with("/_apis/build/builds"))
+        .unwrap();
+    assert_eq!(builds.query("definitions").as_deref(), Some("2014"));
+    assert_eq!(
+        builds.query("branchName").as_deref(),
+        Some("refs/heads/main")
+    );
+    assert_eq!(
+        build_reads(&fake),
+        2,
+        "one builds list + one timeline for the shared sha"
+    );
+    assert!(
+        r.texts().contains("🔍 ส่งรีวิวแล้ว — WI #42, WI #43"),
+        "{}",
+        r.texts()
+    );
+}
+
+#[tokio::test]
+async fn deploy_stage_failed_fails_the_rows_and_leaves_the_cards() {
+    let (_tmp, clone) = repo();
+    let head = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+    let (fake, _) = deploy_server(
+        Board::default(),
+        pipeline(&head, "completed", Some("failed")),
+    );
+    let (tmp, store) = store();
+    deploying_rows(&store, &head[..9]);
+    let r = rig_on(
+        gate_cfg(&fake.url, &clone, &[]),
+        Host::plans(),
+        store.clone(),
+        tmp,
+    );
+    r.work.poll_at(false, work::mono_now(), saturday()).await;
+    for id in [42, 43] {
+        let row = store.get(id).unwrap();
+        assert_eq!(row.status, work::FAILED, "{row:?}");
+        assert_eq!(row.note.as_deref(), Some("deploy: failed build 501"));
+    }
+    assert!(patch_bodies(&fake).is_empty(), "cards untouched");
+    let texts = r.texts();
+    assert!(
+        texts.contains("_build/results?buildId=501") && texts.contains("`!work deploy 42`"),
+        "{texts}"
+    );
+}
+
+#[tokio::test]
+async fn deploy_wait_past_the_timeout_fails_the_rows() {
+    let (_tmp, clone) = repo();
+    let (fake, _) = deploy_server(Board::default(), azdo_fake::Pipeline::default());
+    let (tmp, store) = store();
+    let head = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+    deploying_rows(&store, &head);
+    let cfg = gate_cfg(&fake.url, &clone, &[("AZDO_DEPLOY_TIMEOUT_S", "0")]);
+    let r = rig_on(cfg, Host::plans(), store.clone(), tmp);
+    r.work.poll_at(false, work::mono_now(), saturday()).await;
+    let row = store.get(42).unwrap();
+    assert_eq!(
+        (row.status.as_str(), row.note.as_deref()),
+        (work::FAILED, Some("deploy: timeout build none"))
+    );
+    assert!(patch_bodies(&fake).is_empty());
+}
+
+#[tokio::test]
+async fn deploy_a_build_without_the_commit_is_ignored() {
+    let (_tmp, clone) = repo();
+    let old = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+    std::fs::write(clone.join("apps/api/a.txt"), "two\n").unwrap();
+    git(&clone, &["commit", "-q", "-a", "-m", "newer"]);
+    let new = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+    // The build ran on the commit before ours: green, but it does not contain the merge.
+    let (fake, _) = deploy_server(
+        Board::default(),
+        pipeline(&old, "completed", Some("succeeded")),
+    );
+    let (tmp, store) = store();
+    deploying_rows(&store, &new);
+    let r = rig_on(
+        gate_cfg(&fake.url, &clone, &[]),
+        Host::plans(),
+        store.clone(),
+        tmp,
+    );
+    r.work.poll_at(false, work::mono_now(), saturday()).await;
+    assert_eq!(store.get(42).unwrap().status, work::DEPLOYING);
+    assert!(patch_bodies(&fake).is_empty());
+    assert!(
+        !fake
+            .requests()
+            .iter()
+            .any(|q| q.path().ends_with("/timeline")),
+        "no timeline read for a build that lacks the commit"
+    );
+}
+
+#[tokio::test]
+async fn deploy_command_rearms_a_failed_row() {
+    let (_tmp, clone) = repo();
+    let head = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+    let (fake, shared) = deploy_server(
+        Board::default(),
+        pipeline(&head, "completed", Some("failed")),
+    );
+    let (tmp, store) = store();
+    deploying_rows(&store, &head);
+    let r = rig_on(
+        gate_cfg(&fake.url, &clone, &[]),
+        Host::plans(),
+        store.clone(),
+        tmp,
+    );
+    r.work.poll_at(false, work::mono_now(), saturday()).await;
+    assert_eq!(store.get(42).unwrap().status, work::FAILED);
+    *shared.lock().unwrap() = pipeline(&head, "completed", Some("succeeded"));
+    r.work.handle_command(Id::new(MAIN), "deploy 42").await;
+    r.work.join_background().await;
+    for id in [42, 43] {
+        assert_eq!(
+            store.get(id).unwrap().status,
+            work::CODES_REVIEW,
+            "both rows of the commit"
+        );
+    }
+    assert!(r.texts().contains("WI #42, WI #43"), "{}", r.texts());
+    r.work.handle_command(Id::new(MAIN), "deploy 999").await;
+    assert!(
+        r.texts().contains("WI #999 ไม่ได้รอ/พลาด deploy gate"),
+        "{}",
+        r.texts()
+    );
+}
