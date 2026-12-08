@@ -400,6 +400,11 @@ Spec (gitignored): `spikes/ts-tools-files.md`,
     newString = today's error. The edit still needs `oldString` to match the file. INFO
     `str_replace: recovered a string replacements {shape}`. Tests: `tools_files.rs`
     `str_replace_recovers_*`, `str_replace_keeps_the_error_when_it_cannot_recover`.
+  - `str_replace`, `replacements` a STRING that parses as a JSON array (or one object, wrapped into a
+    one-element array): `recover_string_replacements` swaps in the parsed value before
+    validation. Test `str_replace_accepts_replacements_as_a_json_string`. The tool description
+    tells models to write plain `\n` in oldString/newString (`fold_crlf` matching ignores CRLF;
+    the file keeps its own line endings).
   - `read_files`, top-level `offset` / `limit` (aliases): with exactly one `paths` entry they apply
     to it (string entry -> `{path, offset, limit}`; an object entry keeps the values it has); with
     several paths Invalid `offset/limit go inside each paths entry: {path, offset, limit}`. Values

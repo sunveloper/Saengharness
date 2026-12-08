@@ -405,6 +405,28 @@ async fn replace(root: &Path, file: &str, reps: Value) -> Value {
     .await
 }
 
+/// `replacements` sent as a JSON-encoded string (array or single object) is parsed and applied.
+#[tokio::test]
+async fn str_replace_accepts_replacements_as_a_json_string() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "a.txt", "one\r\ntwo\r\n");
+    replace(
+        root,
+        "a.txt",
+        json!(r#"[{"oldString": "one\ntwo", "newString": "1\n2"}]"#),
+    )
+    .await;
+    assert_eq!(read(root, "a.txt"), "1\r\n2\r\n");
+    replace(
+        root,
+        "a.txt",
+        json!(r#"{"oldString": "1", "newString": "x"}"#),
+    )
+    .await;
+    assert_eq!(read(root, "a.txt"), "x\r\n2\r\n");
+}
+
 #[tokio::test]
 async fn str_replace_exact_crlf_and_dollar_literal() {
     let dir = tempfile::tempdir().unwrap();
