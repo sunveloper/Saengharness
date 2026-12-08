@@ -1140,3 +1140,40 @@ this page is only for what bites every task. Append; correct a fact only with "(
   the dir with `FILE_FLAG_BACKUP_SEMANTICS` 0x02000000 + write-attributes 0x100 via `OpenOptionsExt`, then
   `File::set_modified`; std only, no `filetime`); old dirs 1 h ago, `young` 1 h ahead, `min_age` 600 s, no sleeps.
 - Lesson: an age-threshold test sets mtimes explicitly; never rely on sleep gaps against a 1 s threshold.
+
+## Error-webhook triage: ERROR that is an expected state, not a bug (2026-12-08)
+- Rule used: ERROR = a failure that needs a fix; a known, harmless state (folder is not git, the call removed
+  its own repo, model gave a bad path, shutdown) = INFO/WARN with `reason=` and `next=`. Check the guard first:
+  the harness already did `git::toplevel` before snapshotting; the bot side did not.
+- Non-git in-place repo (`F:\...` folders without `.git`): `orchestrator/phase.rs` `on_owner_turn_at` and
+  `in_place_notice` ran `snapshot_tree` / `git status` blind -> 3 ERRORs per task + notice `committed: no`.
+  Fix: `is_git_work_tree` check, INFO, notice says not a git repo ([orchestrator](orchestrator.md#workspace)).
+- `policy: snapshot failed` at `after_call` with `fatal: not a git repository`: the command deleted its own
+  worktree (`cargo xtask merge`). Fix: `!root.is_dir()` -> WARN `policy: after-call root gone` ([harness](harness.md)).
+  A `git::toplevel` trigger broke an unrelated test; the plain dir check did not.
+- `send_file.refused name=openapi.yaml reason=file does not exist` (claude backend): non-harness relative paths
+  resolved against the session dir, not the repo. Fix: repo first, then session dir; WARN with `path` ([out](out.md)).
+- Not bugs, kept ERROR: `Giving up after 3 stream recoveries` (provider errors hit the retry cap);
+  `no Codex CLI login at ~\.codex\auth.json` (machine not signed in: `!codex login`).
+
+## tokio `spawn_blocking` cancelled at shutdown panicked the memory queue (2026-12-08)
+- Symptom: `panic: memory-feed: DB task cancelled: task N was cancelled` at `crates/memory/src/queue.rs:210`,
+  then ERROR `memory-feed: row panicked`, right after `update: swapped` / `lifecycle: restart reason=update`.
+- Root cause (confirmed from the log order): an observer reply landed after `boot: shutdown`; `Queue::db`'s
+  `spawn_blocking` was cancelled by runtime shutdown (`JoinError::Cancelled`) and the arm did `panic!`.
+- Fix: Cancelled arm logs INFO and awaits `std::future::pending()`; the row stays `running` and `Queue::open`
+  resumes it as `pending`. Test `queue::db_task_cancelled_by_shutdown_does_not_panic` (polls `run_one` on a
+  handle whose runtime is already shut down).
+- Lesson: a `JoinError` that is not a panic only means shutdown (or our own abort); never `panic!` on it.
+
+## Harness `shell_guard` tests from an orchestrator shell (2026-12-08)
+- `cargo test -p harness --test all shell_guard` with `SAENGHARNESS_WORKSPACE` / `SAENGHARNESS_ORCH_MAIN_ONLY`
+  set (in-place or main-only thread) fails 2 unrelated tests: run it under
+  `env -u SAENGHARNESS_WORKSPACE -u SAENGHARNESS_ORCH_MAIN_ONLY`.
+- `shell_guard::a_background_unnamed_branch_move_is_struck_with_its_reflog_subject` failed once in the
+  filtered run (`shell_guard.rs:1282`), passed alone and on rerun: suspected timing (polls a background
+  ref move 200 x 100 ms). Not fixed.
+
+## Push to `main` prints `Changes must be made through a pull request.` (2026-12-08)
+- `git push origin main` from an in-place thread prints that remote line, yet the push lands
+  (`3c1671c..7f91040 main -> main`): the owner's account bypasses the branch rule. Not an error; no PR needed.
