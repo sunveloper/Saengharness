@@ -197,7 +197,9 @@ impl Queue {
     }
 
     /// Runs `f` on the connection in `spawn_blocking`, so a busy DB never stalls the runtime; the
-    /// lock is taken and dropped inside the blocking task. A panic in `f` resumes here.
+    /// lock is taken and dropped inside the blocking task. A panic in `f` resumes here. A cancelled
+    /// task means the runtime is shutting down (nothing aborts it): this never resolves, the row
+    /// stays `running` and `Queue::open` resumes it as `pending` at the next boot.
     async fn db<T: Send + 'static>(
         &self,
         f: impl FnOnce(&mut Connection) -> T + Send + 'static,
@@ -207,7 +209,16 @@ impl Queue {
             Ok(value) => value,
             Err(error) => match error.try_into_panic() {
                 Ok(payload) => panic::resume_unwind(payload),
-                Err(error) => panic!("memory-feed: DB task cancelled: {error}"),
+                Err(error) => {
+                    tracing::info!(
+                        op = "memory_feed.db",
+                        %error,
+                        reason = "runtime shutting down",
+                        next = "row stays running; resumed as pending at next open",
+                        "memory-feed: DB task cancelled"
+                    );
+                    std::future::pending::<T>().await
+                }
             },
         }
     }

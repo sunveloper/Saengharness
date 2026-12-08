@@ -378,3 +378,33 @@ async fn run_one_yields_the_runtime_while_the_db_is_busy() {
         "run_one blocked the runtime thread while the DB was locked"
     );
 }
+
+/// A `spawn_blocking` issued once the runtime has shut down is cancelled; `Queue::db` must then
+/// stay pending (row stays `running`, resumed at next open) instead of panicking.
+#[test]
+fn db_task_cancelled_by_shutdown_does_not_panic() {
+    use std::task::{Context, Poll, Wake};
+    struct Noop;
+    impl Wake for Noop {
+        fn wake(self: Arc<Self>) {}
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let q = reopen(&dir.path().join("bot.db"));
+    q.enqueue_turn(&turn("42", &[])).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let handle = rt.handle().clone();
+    rt.shutdown_timeout(Duration::from_secs(1));
+    let _guard = handle.enter();
+    let obs = observer(false);
+    let waker = Arc::new(Noop).into();
+    let mut cx = Context::from_waker(&waker);
+    let mut fut = Box::pin(q.run_one(&obs));
+    let polled =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fut.as_mut().poll(&mut cx)));
+    assert!(
+        matches!(polled, Ok(Poll::Pending)),
+        "cancelled DB task must never resolve nor panic"
+    );
+}

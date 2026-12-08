@@ -46,6 +46,8 @@ calls in SQLite; workers turn them into observations / summaries.
   (kept 7 days, then dropped at `Queue::open`). A failed row never blocks later rows.
 - `Queue::open`: `ensure_segmenter_version`, `running` -> `pending` (restart resumes), old
   failed rows dropped.
+- Runtime shutdown cancels a `Queue::db` blocking task: it logs `memory-feed: DB task cancelled` (info)
+  and never resolves (no panic); the row stays `running` until the next open.
 - Observe: `insert_observation_in` per parsed observation (dedupe on title+narrative hash),
   then `insert_tool_use_in` linked to the first id. `SkippedTool` / `Dropped` = done, nothing
   stored.
