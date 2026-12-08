@@ -199,6 +199,10 @@ pub fn on_owner_turn_at(
         repo.and_then(integration_worktree).unwrap_or_default() // silent-ok: integration_worktree logs; none = the thread's repo
     };
     let tree = match repo.filter(|_| in_place) {
+        Some(repo) if !is_git_work_tree(repo) => {
+            tracing::info!(op = "orchestrator.workspace", in_place, repo = %repo.display(), reason = "not a git repo", next = "no base_tree", "orchestrator: in-place tree snapshot skipped");
+            String::new()
+        }
         Some(repo) => {
             let tree = common::process::snapshot_tree(repo);
             let branch = git_in(repo, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default(); // silent-ok: branch is a log field only
@@ -245,6 +249,11 @@ pub fn on_owner_turn_at(
         }
     }
     None
+}
+
+/// True when `dir` is inside a git work tree (false for a plain folder).
+fn is_git_work_tree(dir: &Path) -> bool {
+    git_in(dir, &["rev-parse", "--is-inside-work-tree"]).is_ok_and(|s| s.trim() == "true")
 }
 
 pub(crate) fn git_in(dir: &Path, args: &[&str]) -> Result<String, String> {
@@ -831,6 +840,14 @@ pub fn on_turn_end(session_dir: &Path) -> Option<common::orchestrator_turn::Hand
 /// P9: the close notice of an in-place task: where the changes are and whether everything is
 /// committed (`git status --porcelain` empty; unreadable = no).
 pub fn in_place_notice(checkout: &Path) -> String {
+    if !is_git_work_tree(checkout) {
+        let dir = checkout.display();
+        tracing::info!(op = "orchestrator.handover", checkout = %dir, reason = "not a git repo", next = "notice says not a git repo", "orchestrator: in-place status skipped");
+        return crate::t!(
+            th: format!("\n\n📍 งานอยู่ใน `{dir}` (ไม่ใช่ git repo, ไม่มีอะไรให้ commit)"),
+            en: format!("\n\n📍 Changes are in `{dir}` (not a git repo, nothing to commit)")
+        );
+    }
     let branch = git_in(checkout, &["rev-parse", "--abbrev-ref", "HEAD"]);
     let status = git_in(checkout, &["status", "--porcelain"]);
     if let Err(error) = branch.as_ref().and(status.as_ref()) {

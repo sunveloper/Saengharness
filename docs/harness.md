@@ -472,6 +472,7 @@ Spec (gitignored): `spikes/ts-tools-files.md`,
   resolves against it; an absolute missing `cwd` is no fallback and fails at spawn as before.
   The result gains `cwd_fallback: <dir>` (only then) and INFO `run_terminal_command: root gone,
   fell back` (`gone_root`, `dir`, `rule`). `shell_guard::command_dir` uses the same resolver.
+- Shell guard `after_call` snapshot: when the root dir no longer exists (the call removed its own worktree, e.g. `cargo xtask merge`), WARN `policy: after-call root gone` {at, root, reason, next} and the check is skipped; a failure in a live repo stays ERROR `policy: snapshot failed`.
   The echoed `command` of every result is `echoed_command`: whole up to 200 chars, else the first
   200 + `… (N chars)` (feedback #25). Output over the spill limit (env
   `SAENGHARNESS_SPILL_LIMIT`, default 50k chars) spills to a file; marker offers `ctx file` of

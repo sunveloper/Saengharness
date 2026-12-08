@@ -1264,6 +1264,15 @@ pub fn after_call(
         refs,
         targets,
     } = call;
+    // The call removed its own repo/worktree (e.g. `cargo xtask merge`): harmless, WARN not ERROR.
+    if !root.is_dir() {
+        log(
+            Level::Warn,
+            "policy: after-call root gone",
+            json!({"at": "after_call", "root": root.display().to_string(), "reason": "repo removed by the call", "next": "this check skipped; the turn-end check still runs"}),
+        );
+        return None;
+    }
     // Design orchestrator-git-open D1: no restore, no strike, no remote-main check.
     if full_shell(role) {
         log_shell_write(&root, &pre);

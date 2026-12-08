@@ -1804,7 +1804,13 @@ impl Backends {
         let session = self.d.sessions.dir(channel_id);
         let repo = self.d.sessions.load_pending_repo(channel_id);
         let roots = crate::send_file::roots(repo.as_deref(), &session, scratch);
-        let found = crate::send_file::collect(&text, from_links, &session, &roots);
+        let found = crate::send_file::collect(
+            &text,
+            from_links,
+            repo.as_deref().map(std::path::Path::new),
+            &session,
+            &roots,
+        );
         tracing::info!(
             op = "send_file.parse",
             channel = channel_id,
@@ -1813,8 +1819,8 @@ impl Backends {
             refused = found.refused.len(),
             "send_file: markers read"
         );
-        for (name, reason) in &found.refused {
-            tracing::error!(op = "send_file.refused", channel = channel_id, name = %name, reason = %reason, "send_file: file refused");
+        for (name, reason, path) in &found.refused {
+            tracing::warn!(op = "send_file.refused", channel = channel_id, name = %name, path = %path, reason = %reason, next = "line shown in the reply", "send_file: file refused");
         }
         crate::send_file::stash_files(&self.sent_files, channel_id, found.accepted);
         if found.found == 0 { text } else { found.text }

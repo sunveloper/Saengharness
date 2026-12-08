@@ -117,8 +117,8 @@ pub struct Collected {
     pub text: String,
     /// (canonical path, caption) of every file that passed the check.
     pub accepted: Vec<(String, String)>,
-    /// (name, reason) of every refused file.
-    pub refused: Vec<(String, String)>,
+    /// (name, reason, given path) of every refused file.
+    pub refused: Vec<(String, String, String)>,
     /// Markers and links read.
     pub found: usize,
 }
@@ -187,8 +187,15 @@ fn name_of(path: &str) -> String {
         .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned())
 }
 
-/// Parse and check every file `text` names (see module doc). `cwd` resolves relative paths.
-pub fn collect(text: &str, from_links: bool, cwd: &Path, roots: &[PathBuf]) -> Collected {
+/// Parse and check every file `text` names (see module doc). A relative path tries `repo`, then
+/// `cwd`; the first that passes wins, else the first error that is not NotFound.
+pub fn collect(
+    text: &str,
+    from_links: bool,
+    repo: Option<&Path>,
+    cwd: &Path,
+    roots: &[PathBuf],
+) -> Collected {
     let (shown, mut specs) = common::send_file::extract(text);
     if from_links {
         for link in link_specs(text) {
@@ -206,26 +213,52 @@ pub fn collect(text: &str, from_links: bool, cwd: &Path, roots: &[PathBuf]) -> C
             out.refused.push((
                 "send_file".into(),
                 "expected {\"path\": \"...\", \"caption\": \"...\"}".into(),
+                String::new(),
             ));
             continue;
         };
         if i >= MAX_FILES {
-            out.refused
-                .push((name_of(path), format!("more than {MAX_FILES} files")));
+            out.refused.push((
+                name_of(path),
+                format!("more than {MAX_FILES} files"),
+                path.to_string(),
+            ));
             continue;
         }
-        match check_path(path, cwd, roots, HARD_MAX_BYTES) {
+        let mut tried = repo
+            .into_iter()
+            .chain([cwd])
+            .map(|base| check_path(path, base, roots, HARD_MAX_BYTES));
+        let mut first_err = None;
+        let mut found = None;
+        for r in tried.by_ref() {
+            match r {
+                Ok(ok) => {
+                    found = Some(ok);
+                    break;
+                }
+                Err(common::send_file::Refusal::NotFound) => {}
+                Err(e) => {
+                    first_err.get_or_insert(e);
+                }
+            }
+        }
+        let checked =
+            found.ok_or_else(|| first_err.unwrap_or(common::send_file::Refusal::NotFound));
+        match checked {
             Ok((canon, _)) => {
                 let shown_path = dunce::simplified(&canon).to_string_lossy().into_owned();
                 if !out.accepted.iter().any(|(p, _)| *p == shown_path) {
                     out.accepted.push((shown_path, spec.caption()));
                 }
             }
-            Err(why) => out.refused.push((name_of(path), why.to_string())),
+            Err(why) => out
+                .refused
+                .push((name_of(path), why.to_string(), path.to_string())),
         }
     }
     let mut text = shown;
-    for (name, why) in &out.refused {
+    for (name, why, _) in &out.refused {
         let line = t!(
             th: format!("⚠️ `{name}`: ไม่ได้ส่ง ({why})"),
             en: format!("⚠️ `{name}`: not sent ({why})")

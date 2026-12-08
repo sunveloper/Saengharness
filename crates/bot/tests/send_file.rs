@@ -43,7 +43,7 @@ fn marker(path: &std::path::Path) -> String {
 
 fn run(d: &Dirs, text: &str, links: bool) -> Collected {
     let r = roots(Some(d.repo.to_str().unwrap()), &d.session, None);
-    collect(text, links, &d.session, &r)
+    collect(text, links, Some(&d.repo), &d.session, &r)
 }
 
 #[test]
@@ -74,12 +74,26 @@ fn a_file_outside_the_folders_and_a_dotenv_are_refused_with_a_line() {
 }
 
 #[test]
+fn a_relative_path_resolves_against_the_repo_first() {
+    let d = dirs();
+    std::fs::create_dir_all(d.repo.join("docs")).unwrap();
+    std::fs::write(d.repo.join("docs/a.yaml"), b"x").unwrap();
+    let got = run(
+        &d,
+        "<send_file>{\"path\":\"docs/a.yaml\"}</send_file>",
+        false,
+    );
+    assert_eq!(got.accepted.len(), 1, "{got:?}");
+    assert!(got.refused.is_empty(), "{got:?}");
+}
+
+#[test]
 fn the_scratch_dir_is_a_root() {
     let d = dirs();
     let file = d.outside.join("shot.png");
     std::fs::write(&file, b"x").unwrap();
     let r = roots(None, &d.session, Some(d.outside.clone()));
-    let got = collect(&marker(&file), false, &d.session, &r);
+    let got = collect(&marker(&file), false, None, &d.session, &r);
     assert_eq!(got.accepted.len(), 1);
 }
 

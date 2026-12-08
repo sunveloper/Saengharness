@@ -51,7 +51,7 @@ Owner request 2026-12-06 (thread TH.. agy, Gemini): the agy answer named `app-re
 - Text in one const, `common::send_file::PROMPT_LINE`.
 
 ### F3: check (bot side)
-- Path: absolute, or relative to the turn's cwd. Must be a regular file.
+- Path: absolute, or relative (tried against the thread repo first, then the session dir). Must be a regular file.
 - Allowed roots: the thread's repo, its `<repo>-wt` worktrees, the session dir, and the
   backend's own scratch dir (agy `~/.gemini/antigravity-cli/brain/<conversation>/`, the
   `default_brain_dir` helper). Anything else is refused with `outside the thread's folders`.
@@ -89,7 +89,7 @@ Owner request 2026-12-06 (thread TH.. agy, Gemini): the agy answer named `app-re
 
 ### F7: logging
 - INFO `op=send_file.parse backend=<b> count=<n>`, `op=send_file.upload name size cap outcome`.
-- ERROR `op=send_file.refused name reason`, `op=send_file.link token_id(hash) expires`.
+- WARN `op=send_file.refused channel name path reason`, `op=send_file.link token_id(hash) expires`.
 - Never log file contents or the full token.
 
 ## Implementation plan

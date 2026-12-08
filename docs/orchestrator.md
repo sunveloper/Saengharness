@@ -1111,6 +1111,7 @@ Phase 2 of [thread-settings](designs/thread-settings.md) (P0-P10, built 2026-12-
   (`phase::release_integration`) and restores `return_branch` when it still exists. Migration
   `SWITCH_SCHEMA` adds `return_branch`, `switch_note`; the next turn injects the one-shot
   `workspace_switch` line ([prompt-injections](prompt-injections.md)). `!work` threads: `WorkHost::ensure_settings_row` -> `JobControl::ensure_thread_row`, same row, no card.
+- Non-git thread repo in place: `on_owner_turn_at` stores no `base_tree` (INFO `orchestrator.workspace` reason=not a git repo, no ERROR); `in_place_notice` says the folder is not a git repo instead of `committed: no` (INFO `orchestrator.handover`).
 - Env: `bot::harness::orchestrator_env` passes `SAENGHARNESS_WORKSPACE=in_place|worktree`
   (`WORKSPACE_ENV`) to every harness turn, orchestrator and base3; children inherit it;
   the harness shell keeps it (`terminal` KEPT_ENV_VARS), so a hook run by an agent's `git commit` sees it and

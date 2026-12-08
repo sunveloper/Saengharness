@@ -546,6 +546,30 @@ fn orchestrator_phase_in_place_notice_names_checkout_branch_and_commit_state() {
     assert!(phase::in_place_notice(&repo).ends_with("committed: no"));
 }
 
+/// A thread repo that is not a git work tree: no ERROR path, no base_tree, notice says so.
+#[test]
+fn orchestrator_phase_in_place_on_a_non_git_dir_skips_git() {
+    let _en = bot::i18n::scoped(bot::i18n::Lang::En);
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("plain");
+    std::fs::create_dir_all(&dir).unwrap();
+    let notice = phase::in_place_notice(&dir);
+    assert!(!notice.contains("committed"), "{notice}");
+    assert!(notice.contains("not a git repo"), "{notice}");
+    assert!(notice.contains(&format!("`{}`", dir.display())), "{notice}");
+    let s = tmp.path().join("s");
+    assert_eq!(
+        phase::on_owner_turn_at(
+            &s,
+            "add x",
+            Some(&dir),
+            bot::thread_settings::Workspace::InPlace
+        ),
+        Some(Phase::Intake)
+    );
+    assert_eq!(phase::base_tree(&s), "");
+}
+
 /// P10: a workspace switch is allowed only with no open task.
 #[test]
 fn orchestrator_phase_is_idle_only_without_an_open_task() {

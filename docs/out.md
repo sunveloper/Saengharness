@@ -33,7 +33,7 @@
 - A file over the cap, or an upload answered 413 / code 40005 (`send_file::is_too_large`), posts `over_cap_line` instead: with `[saengharness] lan_password` set, `<name> (<size> MB) is over Discord's <cap> MB limit: http://<lan-ip>:<port>/files/<token> (LAN only, expires in 24 h)`; with no password, the local path and the reason (no link).
 - `GET /files/{token}` (`send_file::routes`, mounted in `lifecycle/wiring.rs` behind `lan::layer`): token = 32 random bytes hex, in memory only (a restart drops it), TTL `SEND_FILE_LINK_TTL_MIN` (1440); streams the file with `Content-Disposition: attachment`; unknown or expired = 404. Never log a token: logs carry `token_hash` (first 4 bytes of its SHA-256).
 - `SEND_FILE_FROM_LINKS` (false): also read `[x](file:///<path>)` links of a non-harness answer as markers.
-- Logs: INFO `op=send_file.parse` (count, accepted, refused), `op=send_file.upload` (name, size, cap, outcome), `op=send_file.link` (name, token_hash, expires_s), `op=send_file.serve`; ERROR `op=send_file.refused` (name, reason), failed upload.
+- Logs: INFO `op=send_file.parse` (count, accepted, refused), `op=send_file.upload` (name, size, cap, outcome), `op=send_file.link` (name, token_hash, expires_s), `op=send_file.serve`; WARN `op=send_file.refused` (name, path, reason); ERROR on failed upload. Non-harness relative paths try the repo, then the session dir.
 - Tests: `crates/bot/tests/send_file.rs`.
 
 ## Owner mention (owner 2026-11-01; no new key, `DISCORD_OWNER_ID` only)

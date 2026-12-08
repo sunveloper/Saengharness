@@ -2141,6 +2141,24 @@ fn turn_end_with_a_removed_root_logs_no_snapshot_error() {
     // The WARN is stderr-only (capture sees tracing ERROR events only), so it is not asserted.
 }
 
+/// A call that removes its own repo (`cargo xtask merge`) skips the after-call check: WARN, no ERROR.
+#[test]
+fn after_call_with_a_removed_repo_logs_no_snapshot_error() {
+    let r = repo();
+    let mut turn = coder_turn(&r);
+    let (out, events) = common::log::capture(|| {
+        call_while(&mut turn, &r, "true", || {
+            std::fs::remove_dir_all(&r.root).unwrap();
+        })
+    });
+    assert_eq!(out, None);
+    let errors: Vec<_> = events
+        .iter()
+        .filter(|e| e.level == tracing::Level::ERROR)
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
 /// D1b: a path rewritten after the guard judged it (another thread) is never overwritten.
 #[tokio::test]
 async fn a_path_changed_after_the_check_is_not_overwritten_by_the_restore() {
