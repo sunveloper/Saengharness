@@ -392,5 +392,7 @@ pub const MIGRATIONS: common::store::Migrations = common::store::Migrations {
         crate::thread_settings::SCHEMA,
         // Owner 2026-12-07: thread settings phase 2, the workspace (phase-1 rows read worktree).
         crate::thread_settings::WORKSPACE_SCHEMA,
+        // Owner 2026-12-08: workspace switch, the branch to return to and the one-shot prompt flag.
+        crate::thread_settings::SWITCH_SCHEMA,
     ],
 };
