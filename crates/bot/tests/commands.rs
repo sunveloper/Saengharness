@@ -1068,6 +1068,40 @@ async fn clear_in_a_bound_thread_forgets_the_repo() {
     assert_eq!(left, 0, "the repo's goal is forgotten");
 }
 
+/// `!clear all` deletes every thread of the repo, never the main channel nor a channel that
+/// is not a thread.
+#[tokio::test]
+async fn clear_all_deletes_every_repo_thread_but_not_main_or_non_threads() {
+    let rig = rig();
+    bind_repo(&rig);
+    let repo = rig._tmp.path().join("repo");
+    // Threads of the repo are found by `pending_repo.txt`; 72 is no thread, MAIN is skipped.
+    let sessions = bot::session::sessions_dir(&rig._tmp.path().join("data"));
+    for cid in [71u64, 72, MAIN] {
+        let dir = sessions.join(cid.to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("pending_repo.txt"),
+            repo.to_string_lossy().as_bytes(),
+        )
+        .unwrap();
+    }
+    rig.fake
+        .lock()
+        .thread_parents
+        .extend([(THREAD, MAIN), (71, MAIN)]);
+    let (dispatcher, _jobs) = dispatcher(&rig);
+    dispatcher.handle(incoming(2, THREAD, "!clear all")).await;
+    let mut deleted = rig.fake.lock().deleted_channels.clone();
+    deleted.sort();
+    assert_eq!(deleted, [THREAD, 71], "both threads, not main or 72");
+    let resets = rig.jobs.resets.lock().unwrap().clone();
+    assert!(
+        resets.contains(&71) && resets.contains(&THREAD),
+        "{resets:?}"
+    );
+}
+
 // ── !compact ────────────────────────────────────────────────────────
 
 /// `!compact` (owner 2026-11-23): only on Anvil, only with no turn running; else a reason and

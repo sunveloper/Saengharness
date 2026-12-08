@@ -2301,6 +2301,7 @@ impl Dispatcher {
         // the command, so the purge keeps it; the final reply edits it.
         let working = self.say_ref(channel, clear::working_text()).await;
         let mut forgot = None;
+        let mut others_deleted = 0usize;
         if let (Some(places), Some(repo)) = (cmds.forget.clone(), cmds.jobs.repo(cid)) {
             let jobs = cmds.jobs.clone();
             let shown = repo.clone();
@@ -2317,6 +2318,11 @@ impl Dispatcher {
             .unwrap_or_else(|error| Err(crate::forget::Refused::Store(error.to_string())));
             match wiped {
                 Ok(report) => {
+                    if all {
+                        others_deleted = self
+                            .delete_other_threads(cmds, cid, &report.thread_ids)
+                            .await;
+                    }
                     forgot = Some(if all {
                         crate::forget::report_text(&shown, &report)
                     } else {
@@ -2383,6 +2389,15 @@ impl Dispatcher {
         if !dropped.is_empty() {
             reply = format!("{reply}\n{}", clear::card_forgotten_text(&dropped));
         }
+        if others_deleted > 0 {
+            reply = format!(
+                "{reply}\n{}",
+                crate::t!(
+                    th: format!("🗑️ ลบ thread อื่นของ repo แล้ว {others_deleted} thread"),
+                    en: format!("🗑️ Deleted {others_deleted} other repo threads"),
+                )
+            );
+        }
         if let Some(forgot) = forgot {
             reply = format!(
                 "{reply}
@@ -2390,6 +2405,58 @@ impl Dispatcher {
             );
         }
         self.say_or_edit(channel, working, &reply).await;
+    }
+
+    /// `!clear all`: deletes every repo thread in `ids` except `asking` and main; a channel that
+    /// is not a thread is skipped, a failure is logged and skipped. Returns the deleted count.
+    async fn delete_other_threads(&self, cmds: &Commands, asking: u64, ids: &[u64]) -> usize {
+        let (mut deleted, mut skipped, mut failed) = (0usize, 0usize, 0usize);
+        for &id in ids {
+            if id == asking || self.main.map(|m| m.get()) == Some(id) {
+                continue;
+            }
+            let channel = Id::new(id);
+            match self.out.thread_parent(channel).await {
+                Ok(Some(_)) => {}
+                other => {
+                    skipped += 1;
+                    let reason = match other {
+                        Ok(_) => "not a thread".to_owned(),
+                        Err(error) => format!("parent lookup failed: {error}"),
+                    };
+                    tracing::info!(
+                        op = "clear_all",
+                        channel = id,
+                        reason,
+                        "clear_all skip channel"
+                    );
+                    continue;
+                }
+            }
+            if let Some(work) = cmds.work.clone() {
+                // silent-ok: reset_thread logs its own db errors; a JoinError loses nothing
+                let _ = tokio::task::spawn_blocking(move || work.reset_thread(id)).await;
+            }
+            cmds.jobs.clear_reset(id);
+            let dir = cmds.sessions.dir(id);
+            // silent-ok: remove_session_dir logs its own errors
+            let _ = tokio::task::spawn_blocking(move || clear::remove_session_dir(&dir)).await;
+            match self.out.delete_channel(channel).await {
+                Ok(()) => deleted += 1,
+                Err(error) => {
+                    failed += 1;
+                    tracing::warn!(op = "clear_all", channel = id, %error, "clear_all: thread not deleted");
+                }
+            }
+        }
+        tracing::info!(
+            op = "clear_all",
+            threads_deleted = deleted,
+            skipped,
+            failed,
+            "clear_all: other threads done"
+        );
+        deleted
     }
 
     /// `!eval [args]`: no args = the card; a run starts off the event loop (`EvalUi::drive`).

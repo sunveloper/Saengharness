@@ -64,6 +64,8 @@ pub type Rows = Vec<(&'static str, usize)>;
 pub struct Report {
     pub rows: Rows,
     pub threads: usize,
+    /// The threads wiped (thread scope: only the asking one).
+    pub thread_ids: Vec<u64>,
     pub files: usize,
 }
 
@@ -613,6 +615,7 @@ fn run(
     let report = Report {
         rows,
         threads: threads.len(),
+        thread_ids: threads,
         files,
     };
     tracing::info!(

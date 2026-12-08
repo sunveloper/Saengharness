@@ -218,6 +218,7 @@ fn forget_wipes_every_trace_of_the_repo_and_keeps_the_rest() {
 
     let report = forget::forget(&places, &a, A1, |_| false).unwrap();
     assert_eq!(report.threads, 2, "{report:?}");
+    assert_eq!(report.thread_ids, [A1, A2], "every repo thread listed");
     assert!(report.files >= 10, "{report:?}");
     let ident_a = Keys::of(&a).identity.unwrap();
     let ident_b = Keys::of(&b).identity.unwrap();
