@@ -5239,6 +5239,158 @@ fn the_prompts_render_the_resolved_scope() {
     assert!(group.contains("SAENGHARNESS_ALREADY_DONE {"), "{group}");
 }
 
+// ── Bug child with details: parent by title only (docs/designs/work-bug-parent-title.md) ──
+
+fn bp_parent() -> WorkItem {
+    WorkItem {
+        title: "Parent feature".into(),
+        description: "PARENT-DESC-TEXT".into(),
+        work_item_type: "Product Backlog Item".into(),
+        state: "Done".into(),
+        ..card(7)
+    }
+}
+
+fn bp_child(id: i64, kind: &str, repro: &str, acceptance: &str) -> WorkItem {
+    WorkItem {
+        work_item_type: kind.into(),
+        repro_steps: repro.into(),
+        acceptance_criteria: acceptance.into(),
+        ..card(id)
+    }
+}
+
+fn bp_comment(text: &str) -> Comment {
+    Comment {
+        id: 1,
+        author: "a".into(),
+        text: text.into(),
+    }
+}
+
+/// Group prompt and details file for one parent and its children.
+fn bp_render(kids: &[(WorkItem, Vec<Comment>)]) -> (String, String) {
+    let parent = bp_parent();
+    let pc = [bp_comment("PARENT-COMMENT")];
+    (
+        group_prompt(
+            &cfg("http://x"),
+            &parent,
+            &pc,
+            kids,
+            "fix/x",
+            None,
+            None,
+            None,
+            0,
+        ),
+        prompt::details_file(&parent, &pc, kids),
+    )
+}
+
+const BP_RULE: &str = "confirm the bug still exists on the base branch";
+
+fn bp_assert_title_only(prompt: &str, file: &str) {
+    assert!(prompt.contains("Parent feature"), "{prompt}");
+    assert!(prompt.contains(BP_RULE), "{prompt}");
+    for text in ["PARENT-DESC-TEXT", "PARENT-COMMENT"] {
+        assert!(!prompt.contains(text), "{prompt}");
+        assert!(!file.contains(text), "{file}");
+    }
+    assert!(file.contains("Parent feature"), "{file}");
+}
+
+fn bp_assert_full(prompt: &str, file: &str) {
+    assert!(prompt.contains("PARENT-DESC-TEXT"), "{prompt}");
+    assert!(!prompt.contains(BP_RULE), "{prompt}");
+    assert!(file.contains("PARENT-DESC-TEXT"), "{file}");
+}
+
+#[test]
+fn bug_parent_is_title_only_when_the_bug_has_repro_steps() {
+    let kids = vec![(bp_child(8, "Bug", "click x", ""), vec![])];
+    let (prompt, file) = bp_render(&kids);
+    bp_assert_title_only(&prompt, &file);
+}
+
+#[test]
+fn bug_parent_is_title_only_when_the_bug_has_only_a_comment() {
+    let kids = vec![(
+        bp_child(8, "AXONS Bug", "", ""),
+        vec![bp_comment("see log")],
+    )];
+    let (prompt, file) = bp_render(&kids);
+    bp_assert_title_only(&prompt, &file);
+}
+
+#[test]
+fn bug_parent_stays_full_when_the_bug_has_no_details() {
+    let kids = vec![(bp_child(8, "Bug", "  ", ""), vec![bp_comment(" ")])];
+    let (prompt, file) = bp_render(&kids);
+    bp_assert_full(&prompt, &file);
+}
+
+#[test]
+fn bug_parent_stays_full_for_a_task_child_with_acceptance_criteria() {
+    let kids = vec![(bp_child(8, "Task", "", "must do y"), vec![])];
+    let (prompt, file) = bp_render(&kids);
+    bp_assert_full(&prompt, &file);
+}
+
+#[test]
+fn bug_parent_stays_full_when_one_bug_lacks_details() {
+    let kids = vec![
+        (bp_child(8, "Bug", "click x", ""), vec![]),
+        (bp_child(9, "Bug", "", ""), vec![]),
+    ];
+    let (prompt, file) = bp_render(&kids);
+    bp_assert_full(&prompt, &file);
+}
+
+#[test]
+fn bug_parent_solo_group_and_impl_prompt() {
+    let parent = bp_parent();
+    let solo = vec![(parent.clone(), vec![])];
+    let g = group_prompt(
+        &cfg("http://x"),
+        &parent,
+        &[],
+        &solo,
+        "b",
+        None,
+        None,
+        None,
+        0,
+    );
+    assert!(
+        g.contains("PARENT-DESC-TEXT"),
+        "solo group has no real child: {g}"
+    );
+    let bug = bp_child(8, "Bug", "click x", "");
+    let pc = [bp_comment("PARENT-COMMENT")];
+    let p = impl_prompt(
+        &cfg("http://x"),
+        &bug,
+        Some(&parent),
+        &[],
+        &pc,
+        "b",
+        None,
+        0,
+    );
+    assert!(p.contains("Parent feature") && p.contains(BP_RULE), "{p}");
+    assert!(
+        !p.contains("PARENT-DESC-TEXT") && !p.contains("PARENT-COMMENT"),
+        "{p}"
+    );
+    let a = prompt::assess_prompt(&bug, Some(&parent), &[], &pc);
+    assert!(a.contains("Parent feature") && a.contains(BP_RULE), "{a}");
+    assert!(
+        !a.contains("PARENT-DESC-TEXT") && !a.contains("PARENT-COMMENT"),
+        "{a}"
+    );
+}
+
 #[test]
 fn parse_already_done_takes_the_last_valid_line() {
     let ok = "done\nSAENGHARNESS_ALREADY_DONE {\"commit\": \"6A6BE96E8\", \"reason\": \"fixed on main\"}";

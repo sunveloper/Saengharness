@@ -96,6 +96,48 @@ pub fn parent_block(parent: &WorkItem) -> String {
     item_block(parent, "parent_work_item")
 }
 
+/// Rule appended to a prompt whose parent is [`parent_title_only`].
+const PARENT_TITLE_RULE: &str = "The parent work item is shown by title only: it is background, and its own work may already be delivered. Implement only what the child bug cards state. Before changing code, locate the failing path and confirm the bug still exists on the base branch (read the code, reproduce or write a failing test); if it is already fixed, use the SAENGHARNESS_ALREADY_DONE line.";
+
+/// `work_item_type` contains `bug`, case-insensitive (`Bug`, `AXONS Bug`).
+pub fn is_bug(item: &WorkItem) -> bool {
+    item.work_item_type.to_lowercase().contains("bug")
+}
+
+/// The card carries its own details: repro steps, system info, acceptance criteria or a comment.
+pub fn child_has_details(item: &WorkItem, comments: &[Comment]) -> bool {
+    [
+        &item.repro_steps,
+        &item.system_info,
+        &item.acceptance_criteria,
+    ]
+    .iter()
+    .any(|text| !text.trim().is_empty())
+        || comments.iter().any(|c| !c.text.trim().is_empty())
+}
+
+/// True when there is at least one child and every child is a bug with its own details: the
+/// parent then reaches the LLM and the details file by title only.
+pub fn parent_title_only(children: &[(WorkItem, Vec<Comment>)]) -> bool {
+    !children.is_empty()
+        && children
+            .iter()
+            .all(|(c, comments)| is_bug(c) && child_has_details(c, comments))
+}
+
+/// [`parent_title_only`] for the one card of [`impl_prompt`] / [`assess_prompt`].
+pub fn solo_title_only(item: &WorkItem, comments: &[Comment]) -> bool {
+    parent_title_only(&[(item.clone(), comments.to_vec())])
+}
+
+/// `<parent_work_item>` with id, type, state and title only.
+pub fn parent_title_block(parent: &WorkItem) -> String {
+    format!(
+        "<parent_work_item>\nId: {}\nType: {}\nState: {}\nTitle: {}\n</parent_work_item>",
+        parent.id, parent.work_item_type, parent.state, parent.title
+    )
+}
+
 /// One comment block (`<card_comments>` / `<parent_comments>`); "" when there is no comment.
 pub fn comment_block(tag: &str, comments: &[Comment]) -> String {
     if comments.is_empty() {
@@ -206,7 +248,21 @@ pub fn details_file(
     } else {
         t!(th: "การ์ดแม่", en: "Parent card")
     };
-    let mut parts = vec![file_section(head, parent, parent_comments)];
+    let owned: Vec<(WorkItem, Vec<Comment>)> = children.iter().map(|c| (*c).clone()).collect();
+    let mut parts = if parent_title_only(&owned) {
+        vec![format!(
+            "===== {head} WI #{} — {} =====\n{}: {} · {}: {}\n{}",
+            parent.id,
+            parent.title,
+            t!(th: "ประเภท", en: "Type"),
+            parent.work_item_type,
+            t!(th: "สถานะ", en: "State"),
+            parent.state,
+            t!(th: "parent: title only", en: "parent: title only")
+        )]
+    } else {
+        vec![file_section(head, parent, parent_comments)]
+    };
     for (child, comments) in children {
         parts.push(file_section(
             t!(th: "การ์ดลูก", en: "Child card"),
@@ -280,7 +336,13 @@ pub fn impl_prompt(
     let card_comments = comment_block("card_comments", comments);
     let mut parent_section = String::new();
     let mut parent_comment_section = String::new();
-    if let Some(parent) = parent {
+    if let Some(parent) = parent.filter(|_| solo_title_only(item, comments)) {
+        parent_section = format!(
+            "\n\n{}\n\n{PARENT_TITLE_RULE} Every write goes to the card in <work_item> (WI #{id}): the bot sets its state and attaches the commit link there, never on the parent.",
+            parent_title_block(parent),
+            id = item.id
+        );
+    } else if let Some(parent) = parent {
         parent_section = format!(
             "\n\n{}\n\nThe parent work item is the feature this card belongs to and usually carries the fuller description: read the parent's text and comments together with this card's and treat both as the requirements, but implement only what <work_item> delivers and do not implement the parent's other children. Every write goes to the card in <work_item> (WI #{id}): the bot sets its state and attaches the commit link there, never on the parent.",
             parent_block(parent),
@@ -374,7 +436,17 @@ pub fn group_prompt(
         .filter(|(c, _)| c.id != parent.id)
         .map(|(c, comments)| child_block(c, comments))
         .collect();
-    let card_comments = comment_block("card_comments", parent_comments);
+    let real: Vec<(WorkItem, Vec<Comment>)> = targets
+        .iter()
+        .filter(|(c, _)| c.id != parent.id)
+        .cloned()
+        .collect();
+    let title_only = parent_title_only(&real);
+    let card_comments = if title_only {
+        String::new()
+    } else {
+        comment_block("card_comments", parent_comments)
+    };
     let child_section = if children.is_empty() {
         String::new()
     } else {
@@ -422,7 +494,7 @@ Hard constraints for this turn:\n\
 - Do not touch credentials, `.env` files, CI pipelines or infrastructure unless a\n  card named them.\n\
 - Follow the existing patterns of the surrounding code rather than introducing\n  a new style.\n\n\
 {owner_section}{note}\n\n\
-{card}{card_comment_section}{child_section}{review_section}{answer_section}\n\n\
+{card}{card_comment_section}{child_section}{review_section}{answer_section}{title_rule}\n\n\
 The <work_item> is the feature. Implement every card of this run ({targets}) in this one change, on this one branch: the children in <child_work_items> are the tasks the change delivers, the feature text is their shared context. Every write goes to those children (WI #{pid} itself only when it is the only card): the bot sets their state and attaches the commit link, never on a parent; do not write to Azure DevOps yourself.\n\n\
 Read the code these cards actually touch before changing it, and cover their\n\
 acceptance criteria. When you are done, summarise in Thai: what you changed file\n\
@@ -435,7 +507,16 @@ hand.\n\n\
         repo = repo_block(cfg, branch),
         autonomy = AUTONOMY_RULE,
         docs = docs_section(&cfg.docs_path),
-        card = card_block(parent),
+        card = if title_only {
+            parent_title_block(parent).replace("parent_work_item", "work_item")
+        } else {
+            card_block(parent)
+        },
+        title_rule = if title_only {
+            format!("\n\n{PARENT_TITLE_RULE}")
+        } else {
+            String::new()
+        },
         card_comment_section = section(card_comments),
         note = untrusted_note(&tags),
     )
@@ -453,11 +534,15 @@ pub fn assess_prompt(
     let mut parent_section = String::new();
     let mut parent_comment_section = String::new();
     if let Some(parent) = parent {
-        parent_section = format!(
-            "\n\n{}\n\nThe parent usually carries the fuller description of this feature; judge the card together with the parent's text and comments.",
-            parent_block(parent)
-        );
-        parent_comment_section = section(comment_block("parent_comments", parent_comments));
+        if solo_title_only(item, comments) {
+            parent_section = format!("\n\n{}\n\n{PARENT_TITLE_RULE}", parent_title_block(parent));
+        } else {
+            parent_section = format!(
+                "\n\n{}\n\nThe parent usually carries the fuller description of this feature; judge the card together with the parent's text and comments.",
+                parent_block(parent)
+            );
+            parent_comment_section = section(comment_block("parent_comments", parent_comments));
+        }
     }
     let mut tags = vec!["<work_item>"];
     if !card_comments.is_empty() {

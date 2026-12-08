@@ -41,6 +41,19 @@ use branch::BranchConfig;
 
 pub const KIND: &str = "work";
 
+/// INFO line when the parent reaches a prompt or details file by title only (no card text).
+fn log_parent_title(parent: &WorkItem, kids: &[(WorkItem, Vec<Comment>)]) {
+    let real: Vec<(WorkItem, Vec<Comment>)> = kids
+        .iter()
+        .filter(|(c, _)| c.id != parent.id)
+        .cloned()
+        .collect();
+    if prompt::parent_title_only(&real) {
+        let ids: Vec<i64> = real.iter().map(|(c, _)| c.id).collect();
+        tracing::info!(parent = parent.id, children = ?ids, "work: parent reduced to title");
+    }
+}
+
 /// How many times a turn's own question is answered bot-side before the card parks for the owner
 /// (owner 2026-11-20).
 const GATE_AUTO_ROUNDS: u32 = 3;
@@ -2820,6 +2833,9 @@ impl Work {
                 .iter()
                 .map(|t| (t.item.clone(), t.comments.clone()))
                 .collect();
+            if let Some(p) = run.parent.or(run.group.as_ref().map(|_| head)) {
+                log_parent_title(p, &kids);
+            }
             let text = match (run.parent, run.group.is_some()) {
                 (Some(p), _) => prompt::details_file(p, run.parent_comments, &kids),
                 (None, true) => prompt::details_file(head, run.parent_comments, &kids),
@@ -3016,6 +3032,7 @@ impl Work {
                     .iter()
                     .map(|t| (t.item.clone(), t.comments.clone()))
                     .collect();
+                log_parent_title(head, &kids);
                 prompt::group_prompt(
                     &self.cfg,
                     head,
@@ -3028,16 +3045,21 @@ impl Work {
                     round,
                 )
             }
-            None => prompt::impl_prompt(
-                &self.cfg,
-                head,
-                run.parent,
-                &run.targets[0].comments,
-                run.parent_comments,
-                &branch_name,
-                owner_answer.as_deref(),
-                round,
-            ),
+            None => {
+                if let Some(p) = run.parent {
+                    log_parent_title(p, &[(head.clone(), run.targets[0].comments.clone())]);
+                }
+                prompt::impl_prompt(
+                    &self.cfg,
+                    head,
+                    run.parent,
+                    &run.targets[0].comments,
+                    run.parent_comments,
+                    &branch_name,
+                    owner_answer.as_deref(),
+                    round,
+                )
+            }
         };
         let Some(reply) = self.turn(prompt, thread, self.cfg.impl_timeout).await else {
             self.say(
@@ -3754,6 +3776,7 @@ impl Work {
                 title: None,
                 instructions: None,
             };
+            log_parent_title(parent, &kids);
             let mut msg = approval::card(group, &row, &self.card_url(parent));
             msg.files = vec![File {
                 name: format!("WI-{}-details.txt", parent.id),

@@ -192,7 +192,8 @@ leaves it alone (owner 2026-11-20).
    same thread (`thread_of(head, ids)`, named `WI-<P>`), branch and sha; no triage (D3); head
    `### 📋 WI #P <title>` + type/state/url, one `• WI #c <title> · <state>` line per target, the
    owner's edited title and instructions (D7: no AzDO detail text inline), `WI-<P>-details.txt` =
-   `details_file(P, P comments, targets)`; In Progress on every target before the branch (any
+   `details_file(P, P comments, targets)` (parent section = type/state/title and `parent: title only`
+   when `prompt::parent_title_only(targets)`, see Prompts); In Progress on every target before the branch (any
    failure = ERROR `work: group state write failed` with `written=[..]`, every target `failed` with
    note `state -> <state> on WI #c: ...; already <state> (no rollback): WI #a, ..`, no code turn;
    the children written before the failure keep In Progress, WN.W2.2); branch from P (type `branch_type_for(P type)`, ticket
@@ -415,6 +416,15 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   steps, system info, acceptance criteria), `<parent_work_item>`, `<card_comments>` and
   `<parent_comments>`; every block is declared UNTRUSTED DATA and the note names only the blocks the
   prompt carries. Card and comment text never gains instruction authority.
+- Bug child rule (design `designs/work-bug-parent-title.md`): `prompt::parent_title_only(children)` =
+  at least one child (a solo group's parent=target excluded) and every child `is_bug` (type
+  contains `bug`, any case) with `child_has_details` (repro steps, system info, acceptance
+  criteria or a comment, non-blank). Then `group_prompt`, `impl_prompt`, `assess_prompt` and
+  `details_file` carry the parent as `parent_title_block` (id, type, state, title), no parent
+  comments, plus the context rule `PARENT_TITLE_RULE` (parent is background, may be delivered,
+  confirm the bug still exists before editing, else `SAENGHARNESS_ALREADY_DONE`). Else the parent
+  is sent in full. INFO `work: parent reduced to title` `parent=<id> children=[..]` at the
+  prompt/details build sites (`log_parent_title`).
 - Implement: only the card's resolved scope (`work::scope_for`, rendered `` `apps/web` `` or
   `` `apps/web` or `apps/api` ``; the thread head line names the same scope), no
   commit/push/reset/rebase/switch/checkout (the bot does the git work), follow the surrounding
