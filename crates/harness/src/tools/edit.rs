@@ -173,7 +173,8 @@ fn lenient_unescape(text: &str) -> String {
     out
 }
 
-/// `replacements` arrived as a string that is no JSON array/object and starts with leaked
+/// `replacements` arrived as a JSON-encoded string: the parsed array (an object becomes a
+/// one-element array) replaces it. A string that is no JSON array/object and starts with leaked
 /// tool-call markup: `{old} + the top-level newString` (or a trailing `","newString":"..."}]`
 /// inside the string) becomes the one replacement it meant. Anything else is returned as is, so
 /// validation reports it.
@@ -184,11 +185,16 @@ fn recover_string_replacements(v: Value) -> Value {
     let Some(Value::String(text)) = entry.get("replacements") else {
         return Value::Object(entry);
     };
-    if matches!(
-        serde_json::from_str::<Value>(text),
-        Ok(Value::Array(_) | Value::Object(_))
-    ) {
-        return Value::Object(entry);
+    match serde_json::from_str::<Value>(text) {
+        Ok(parsed @ Value::Array(_)) => {
+            entry.insert("replacements".into(), parsed);
+            return Value::Object(entry);
+        }
+        Ok(parsed @ Value::Object(_)) => {
+            entry.insert("replacements".into(), json!([parsed]));
+            return Value::Object(entry);
+        }
+        _ => {}
     }
     let trimmed = text.trim_start();
     let Some((marker, escaped)) = LEAKED_OPENERS
@@ -1068,6 +1074,7 @@ pub struct StrReplace;
 const STR_REPLACE_DESCRIPTION: &str = r#"Use this tool to make edits within existing files.
 
 Important:
+Write line breaks as plain \n in oldString/newString: matching ignores CRLF and the file keeps its own line endings.
 Replacements apply in order; each one matches the text the earlier entries produced. If any entry fails, the result starts with `k of n replacements NOT applied` and the rest are still applied.
 If you are making multiple edits in a row to a file, use only one str_replace call with multiple replacements instead of multiple str_replace tool calls.
 

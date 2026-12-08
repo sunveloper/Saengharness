@@ -710,8 +710,11 @@ pub fn echoed_command(command: &str) -> String {
 const SCRUBBED_ENV_PREFIXES: [&str; 3] = ["SAENGHARNESS_", "ANVIL_", "HARNESS_"];
 const SCRUBBED_ENV_VARS: [&str; 3] = ["DISCORD_BOT_TOKEN", "AZDO_PAT", "CLAUDE_CONFIG_DIR"];
 /// Bot-namespace vars the harness tools read from their own children, kept.
-const KEPT_ENV_VARS: [&str; 4] = [
+/// `WORKSPACE_ENV` stays so the repo's check-branch hook sees the in-place exception
+/// (owner, 2026-12-08).
+const KEPT_ENV_VARS: [&str; 5] = [
     CTX_EXE_ENV,
+    common::rule_hook::WORKSPACE_ENV,
     "SAENGHARNESS_KEEP_URL",
     "SAENGHARNESS_KEEP_TOKEN",
     "SAENGHARNESS_KEEP_EXE",

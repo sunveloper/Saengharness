@@ -885,6 +885,37 @@ async fn handover_hands_merged_items_to_the_owner_and_names_the_branch() {
     assert_eq!(item(&notebook::load(s), "W1").status, "handed_to_owner");
 }
 
+/// W2: in place `verdict accept` reads `merged` (agent-owned or agentless); worktree mode `accepted`.
+#[tokio::test]
+async fn in_place_verdict_accept_marks_merged_and_handover_passes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = tmp.path();
+    let mut nb = Notebook::default();
+    for (id, owner) in [("W1", ""), ("W2", "coder-1")] {
+        nb.items.push(notebook::Item {
+            id: id.into(),
+            status: "in_review".into(),
+            owner_agent: owner.into(),
+            ..Default::default()
+        });
+    }
+    notebook::save(s, &nb).unwrap();
+    let accept = |id: &str| json!({"action": "verdict", "item": id, "verdict": "accept", "override_reason": "git-only"});
+    act(s, accept("W1")).await.unwrap();
+    assert_eq!(item(&notebook::load(s), "W1").status, "accepted");
+    let _ip = crate::in_place_seam();
+    act(s, accept("W2")).await.unwrap();
+    assert_eq!(item(&notebook::load(s), "W2").status, "merged");
+    nb = notebook::load(s);
+    nb.items[0].status = "in_review".into();
+    notebook::save(s, &nb).unwrap();
+    act(s, accept("W1")).await.unwrap();
+    assert_eq!(item(&notebook::load(s), "W1").status, "merged");
+    let out = act(s, json!({"action": "handover"})).await.unwrap();
+    assert!(!out.contains("errorMessage"), "{out}");
+    assert_ne!(item(&notebook::load(s), "W1").status, "cancelled");
+}
+
 /// W1-e: a handover while the owner has not answered the merge card (`merge_request.json`) is
 /// refused; once the request is gone (`keep branch` deletes it) it hands the branch over.
 #[tokio::test]
