@@ -1107,6 +1107,9 @@ this page is only for what bites every task. Append; correct a fact only with "(
 - Fix used: `git switch -c <YYYY-MM-DD-HHMMSS>`, commit and push there, then `cargo xtask merge <branch>`
   on the owner's order; switch the main checkout back to `main` before the merge. Not fixed in code: adding
   `SAENGHARNESS_WORKSPACE` to `KEPT_ENV_VARS` would let the hook pass; needs an owner decision.
+- Fixed 2026-12-08 (owner decision): `common::rule_hook::WORKSPACE_ENV` is in `terminal::KEPT_ENV_VARS`; test
+  `scrub_env_keeps_workspace_marker_but_drops_other_bot_vars` (`crates/harness/tests/tools_exec.rs`) keeps it and
+  still drops `SAENGHARNESS_FOO`.
 - Lesson: in place, plan for the branch route; never set the env by hand to get past the hook.
 
 ## Tracked asset files changed tests that read the build-time embed (2026-12-07)
