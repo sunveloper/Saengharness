@@ -1619,8 +1619,22 @@ impl Jobs {
     /// with the P8 default (no row = `worktree` would run although P8 found no other thread). An
     /// existing row is untouched. A bot-kind binding turn (explorer) also posts the settings card.
     async fn ensure_settings_row(&self, job: &Job, id: &str) {
-        let (ch, cid) = (job.channel, job.channel.get());
-        let backend = job.backend.unwrap_or_else(|| self.resolve_backend(cid));
+        let card = job.kind == crate::dispatch::TurnKind::Bot && job.new_thread;
+        self.ensure_row_for(job.channel, job.backend, id, card)
+            .await;
+    }
+
+    /// [`Self::ensure_settings_row`] for a thread with no job at hand (`!work`, via
+    /// `JobControl::ensure_thread_row`); `card` = also post the settings card.
+    async fn ensure_row_for(
+        &self,
+        ch: Id<ChannelMarker>,
+        backend: Option<&'static str>,
+        id: &str,
+        card: bool,
+    ) {
+        let cid = ch.get();
+        let backend = backend.unwrap_or_else(|| self.resolve_backend(cid));
         let sessions = self.p.shared.sessions.clone();
         if crate::harness::backend_profile(backend).is_none()
             || sessions.is_card(cid)
@@ -1636,8 +1650,8 @@ impl Jobs {
         let created = sessions
             .with_db(|c| crate::thread_settings::ensure_row(c, cid, default))
             .unwrap_or(false); // silent-ok: `ensure_row` logged the ERROR; the thread keeps the no-row default
-        tracing::info!(op = "thread_settings.ensure_row", job = %id, channel = cid, workspace = default.as_str(), earlier = ?earlier.threads.iter().map(|(t, _)| *t).collect::<Vec<_>>(), created, source = ?job.kind, "thread settings: row at bind time");
-        if created && job.kind == crate::dispatch::TurnKind::Bot && job.new_thread {
+        tracing::info!(op = "thread_settings.ensure_row", job = %id, channel = cid, workspace = default.as_str(), earlier = ?earlier.threads.iter().map(|(t, _)| *t).collect::<Vec<_>>(), created, card, "thread settings: row at bind time");
+        if created && card {
             let card = self
                 .settings_card(cid, backend, true, None, None, earlier)
                 .await;
@@ -5088,6 +5102,17 @@ impl JobControl for Jobs {
         press: Option<crate::thread_settings::Press>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Message>> + Send + '_>> {
         Box::pin(self.settings_press(channel, press))
+    }
+
+    fn ensure_thread_row(
+        &self,
+        channel: u64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            if let Some(ch) = Id::new_checked(channel) {
+                self.ensure_row_for(ch, None, "work", false).await;
+            }
+        })
     }
 
     fn wakeups(&self) -> Option<Arc<crate::lounge::Lounge>> {

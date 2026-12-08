@@ -5942,3 +5942,43 @@ async fn thread_settings_explorer_first_job_posts_the_card_and_runs() {
     assert!(s.started && s.parked.is_none());
     assert_eq!(s.workspace, bot::thread_settings::Workspace::InPlace);
 }
+
+/// Workspace switch D1: a new `!work` thread's host hook (`LiveHost` -> `JobControl::
+/// ensure_thread_row`) stores a started row with the P8 default and no card; an existing row stays.
+#[tokio::test]
+async fn thread_settings_work_thread_gets_the_bind_time_row() {
+    use bot::work::WorkHost;
+    let _en = bot::i18n::scoped(bot::i18n::Lang::En);
+    let r = rig(&[]);
+    let repo = settings_rig(&r);
+    let sessions = r.jobs.shared().sessions.clone();
+    sessions.save_pending_repo(CID, &repo.to_string_lossy());
+    let host = bot::work::host::LiveHost {
+        backend: r.backend.clone(),
+        sessions: sessions.clone(),
+        procs: r.jobs.shared().procs.clone(),
+        jobs: Some(r.jobs.clone() as Arc<dyn JobControl>),
+    };
+    host.ensure_settings_row(CID).await;
+    let s = sessions
+        .with_db(|c| bot::thread_settings::load(c, CID))
+        .unwrap();
+    assert!(s.started && s.parked.is_none());
+    assert_eq!(s.workspace, bot::thread_settings::Workspace::InPlace);
+    assert!(settings_cards(&r).is_empty(), "no card for !work");
+    sessions
+        .with_db(|c| {
+            bot::thread_settings::save_workspace(
+                c,
+                CID,
+                bot::thread_settings::Workspace::Worktree,
+                false,
+            )
+        })
+        .unwrap();
+    host.ensure_settings_row(CID).await;
+    assert_eq!(
+        sessions.with_db(|c| bot::thread_settings::workspace(c, CID)),
+        bot::thread_settings::Workspace::Worktree
+    );
+}

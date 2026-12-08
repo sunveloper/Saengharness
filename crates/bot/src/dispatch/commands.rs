@@ -182,6 +182,16 @@ pub trait JobControl: Send + Sync {
         let _ = (channel, press);
         Box::pin(async { None })
     }
+    /// Workspace-switch D1: the bind-time `thread_settings` row (P8 default) of a thread with no
+    /// job at hand (`!work`); an existing row is kept. Default: nothing (test fakes).
+    fn ensure_thread_row(
+        &self,
+        channel: u64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        // silent-ok: default no-op for test fakes discards its argument; no error exists
+        let _ = channel;
+        Box::pin(async {})
+    }
     /// One backend turn on `channel`'s session for `!skill on|off`, after its running job
     /// (holds the channel lock); the reply text, `""` = failed. Default: no turn (`""`).
     fn side_turn(
