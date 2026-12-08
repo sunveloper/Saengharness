@@ -247,7 +247,7 @@ pub fn on_owner_turn_at(
     None
 }
 
-fn git_in(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git_in(dir: &Path, args: &[&str]) -> Result<String, String> {
     let opts = common::process::GitOpts {
         scrub_env: true,
         timeout: Some(std::time::Duration::from_secs(60)),
@@ -419,6 +419,30 @@ fn drop_unused_integration(session_dir: &Path) {
             ..task.clone()
         };
         store(session_dir, &task.phase, &next);
+    }
+}
+
+/// Workspace switch worktree -> in-place (design workspace-switch D3): the idle task's integration
+/// worktree is removed (and `work_dir`/`work_branch` cleared) when clean and commit-free. `Ok` =
+/// none existed or it was removed; `Err(dir)` = it holds work or could not be checked, so it stays.
+pub fn release_integration(session_dir: &Path) -> Result<(), String> {
+    let Some(task) = state(session_dir) else {
+        return Ok(());
+    };
+    if task.work_dir.is_empty() {
+        return Ok(());
+    }
+    match remove_empty_integration(session_dir, &task) {
+        Some(common::worktree_gc::Outcome::Removed) => {
+            let next = Task {
+                work_dir: String::new(),
+                work_branch: String::new(),
+                ..task.clone()
+            };
+            store(session_dir, &task.phase, &next);
+            Ok(())
+        }
+        _ => Err(task.work_dir),
     }
 }
 

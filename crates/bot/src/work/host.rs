@@ -53,6 +53,17 @@ impl WorkHost for LiveHost {
         card_job::bind(&self.sessions, thread, &pin);
     }
 
+    fn ensure_settings_row(
+        &self,
+        thread: u64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            if let Some(jobs) = self.jobs.as_deref() {
+                jobs.ensure_thread_row(thread).await;
+            }
+        })
+    }
+
     fn kill_job(&self, job: &str) {
         card_job::kill(&self.procs, job);
     }

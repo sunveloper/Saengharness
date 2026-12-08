@@ -1099,6 +1099,18 @@ Phase 2 of [thread-settings](designs/thread-settings.md) (P0-P10, built 2026-12-
   `thread_settings.workspace`; no row or a read failure = `worktree`. Card, env, prompt line and
   multi-item block read it. Migration `WORKSPACE_SCHEMA` adds `workspace` and `collisions_ok`;
   phase-1 rows become `worktree`. New-thread default: [dispatch](dispatch.md) `!settings`.
+- Switch and bind-time row ([workspace-switch](designs/workspace-switch.md), built 2026-12-08):
+  `Jobs::run_job` calls `ensure_settings_row` for a repo-binding turn that did not park: row with
+  the P8 default, `started = 1` (`thread_settings::ensure_row`, existing row untouched); an
+  explorer thread (`TurnKind::Bot`, new thread) also gets the card. The card's Workspace select
+  runs `Jobs::apply_workspace` -> `thread_settings::switch_checkout` (git in `spawn_blocking`):
+  refused (`Note::Dirty|SharedOffMain|NoMain|WorktreeHasWork|GitFailed`) when tracked changes
+  exist, another in-place thread shares a checkout off main/master, or the integration worktree
+  holds work; in-place -> worktree stores `return_branch` and switches the checkout to
+  main/master; worktree -> in-place removes an empty integration worktree
+  (`phase::release_integration`) and restores `return_branch` when it still exists. Migration
+  `SWITCH_SCHEMA` adds `return_branch`, `switch_note`; the next turn injects the one-shot
+  `workspace_switch` line ([prompt-injections](prompt-injections.md)). `!work` threads: `WorkHost::ensure_settings_row` -> `JobControl::ensure_thread_row`, same row, no card.
 - Env: `bot::harness::orchestrator_env` passes `SAENGHARNESS_WORKSPACE=in_place|worktree`
   (`WORKSPACE_ENV`) to every harness turn, orchestrator and base3; children inherit it;
   the harness shell keeps it (`terminal` KEPT_ENV_VARS), so a hook run by an agent's `git commit` sees it and

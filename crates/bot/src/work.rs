@@ -1028,6 +1028,16 @@ pub trait WorkHost: Send + Sync {
     }
     /// Pins the thread's backend and its turn cwd (the workspace: `Work::workspace_path`).
     fn bind_thread(&self, thread: u64, backend: &str, repo: &str);
+    /// Workspace-switch D1: the thread's `thread_settings` row with the P8 default (no card).
+    /// Default: nothing (test hosts).
+    fn ensure_settings_row(
+        &self,
+        thread: u64,
+    ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        // silent-ok: default no-op for test hosts discards its argument; no error exists
+        let _ = thread;
+        Box::pin(async {})
+    }
     fn kill_job(&self, job: &str);
 }
 
@@ -2267,6 +2277,7 @@ impl Work {
             tracing::warn!(id = item.id, thread, error = %e, "work: session dir not prepared");
         }
         if known.is_none() {
+            self.host.ensure_settings_row(thread).await;
             // ROADMAP3 M2: turn 0 = the exact `My Computer` instruction turn (UI language, the one
             // `t!` prompt), so the model reads the workspace's rules before the triage prompt. A
             // failed turn is not fatal: `<project_docs>` still names the read-only docs.

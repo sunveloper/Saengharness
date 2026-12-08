@@ -286,6 +286,8 @@ Closes G-I1..G-I9. Replaces D6-D8 where they differ. Facts checked at base 8f846
       env exception. Tests: `xtask` unit tests for both verdicts with and without the env.
     - Known limit: the env is a convention, not a secret; a shell that sets it by hand passes
       the hook. The push card stays the hard gate (harness side).
+- P8/P10 follow-up (2026-12-08): the row at bind time for every repo thread and the safe workspace
+  switch are in [workspace-switch](workspace-switch.md).
 - P8 Earlier threads of the same repo (G-I7; rev 4, owner 2026-12-07). "Earlier thread" =
   a thread Discord still lists under the repo's parent channel (active + archived,
   `Out::threads`, `out.rs:556`), other than the new one. Discord is the only source of
