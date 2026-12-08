@@ -2817,10 +2817,10 @@ async fn in_place_merge_branch_marks_merged_and_merge_main_is_refused() {
     let r = rig("accepted");
     let head = git(&r.orch, &["rev-parse", "HEAD"]);
     let _ip = in_place_seam();
-    let e = error_of(&r.merge("coder-1").await);
-    assert!(e.contains("already in the tree"), "{e}");
-    assert!(e.contains("W1"), "{e}");
-    assert!(e.ends_with("[guard: workspace]"), "{e}");
+    let out = r.merge("coder-1").await;
+    assert!(!out.contains("BLOCKED"), "{out}");
+    assert!(out.contains("nothing to merge"), "{out}");
+    assert!(out.contains("W1"), "{out}");
     assert_eq!(r.item("W1").status, "merged");
     assert_eq!(git(&r.orch, &["rev-parse", "HEAD"]), head, "nothing merged");
     let out = harness::tools::merge::MergeMain

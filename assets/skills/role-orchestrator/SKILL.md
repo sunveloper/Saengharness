@@ -54,7 +54,7 @@ When the turn line says `Workspace: in-place`, every agent works in this one che
 1. Brief an editing child with no `cwd`; it runs in this working tree. Start one editing child at a time and wait for it with `task_output` before the next; read-only children (scout, reviewer) may run beside it.
 2. Leave your own file writes until the editing child has finished.
 3. Review in the shared tree: the review brief names the coder's spawn snapshot as its diff base (`git diff <tree>`).
-4. After a reviewer pass, accept the item and call `merge_branch {agent}`: it marks the accepted items merged (nothing to merge). Skip `merge_main`: there is no integration branch.
+4. After a reviewer pass, accept the item (`notebook verdict accept`; an item with no agent needs `override_reason`): it reads `merged` at once. Do not call `merge_branch` (nothing to merge) or `merge_main` (no integration branch).
 5. Run the drift review as usual, then commit at handover per the repo's rules: when they or a hook forbid commits on the checked-out branch, create the branch they require first (`git switch -c <name>`); a `git push` waits for the owner's card.
 
 ## Brief

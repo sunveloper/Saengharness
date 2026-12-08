@@ -1101,8 +1101,8 @@ Phase 2 of [thread-settings](designs/thread-settings.md) (P0-P10, built 2026-12-
   phase-1 rows become `worktree`. New-thread default: [dispatch](dispatch.md) `!settings`.
 - Env: `bot::harness::orchestrator_env` passes `SAENGHARNESS_WORKSPACE=in_place|worktree`
   (`WORKSPACE_ENV`) to every harness turn, orchestrator and base3; children inherit it;
-  the harness shell's `terminal::scrub_env` drops it, so a hook run by an agent's `git commit` does not see it
-  (corrected 2026-12-07, [check-branch](dev-scripts.md#check-branch) gap). Harness reader `shell_guard::in_place()` = `common::rule_hook::in_place()`; test seam
+  the harness shell keeps it (`terminal` KEPT_ENV_VARS), so a hook run by an agent's `git commit` sees it and
+  `check-branch` applies the in-place exception ([check-branch](dev-scripts.md#check-branch)). Harness reader `shell_guard::in_place()` = `common::rule_hook::in_place()`; test seam
   `shell_guard::in_place_for_test` (also seen by R7). `shell_guard::shared_tree()` =
   `main_only() || in_place()`: child leaves changes uncommitted, diff base = tree snapshot
   (`brief::diff_facts`, `agents.rs` `main_only_line` coder text `Leave changes uncommitted: never
@@ -1147,9 +1147,11 @@ Phase 2 of [thread-settings](designs/thread-settings.md) (P0-P10, built 2026-12-
   `notebook::task_base_tree` reads it raw (`common::orchestrator_turn::Task` has no such field);
   `drift_brief` gives `git diff <tree>` and `drift_verdict(nb, override, base_tree)` uses it over
   `task.base_sha`.
-- `merge_branch` in place: `notebook::merge_in_place` marks the agent's `accepted` items `merged`
-  and returns `[BLOCKED] merge_branch: in-place: the child's changes are already in the tree;
-  accept the item, nothing to merge. Items now merged: <ids>.` `merge_main` in place: `[BLOCKED]
+- `notebook verdict accept` in place sets the item `merged` directly (reviewer pass or `override_reason`
+  as always; also an item with no agent); worktree mode still sets `accepted`.
+- `merge_branch` in place: `notebook::merge_in_place` marks any still-`accepted` item of the agent `merged`
+  (idempotent) and returns the plain success line `merge_branch: in-place: nothing to merge, the changes
+  are already in the tree; items merged: <ids|none>`. `merge_main` in place: `[BLOCKED]
   merge_main: in-place: no integration branch; commit at handover per the repo's rules.` Both kind
   `workspace:no_merge`, tools still offered.
 - Bot phase: in place `on_owner_turn_at` never makes an integration worktree; the close notice

@@ -240,15 +240,14 @@ impl MergeBranch {
                 "orchestrator: merge_branch in place",
                 json!({"op": MERGE_BRANCH, "agent": agent, "workspace": "in_place", "merged": merged}),
             );
-            return Ok(error_message(format!(
-                "[BLOCKED] {MERGE_BRANCH}: in-place: the child's changes are already in the tree; accept the item, nothing to merge. Items now merged: {}. {}",
+            return Ok(format!(
+                "{MERGE_BRANCH}: in-place: nothing to merge, the changes are already in the tree; items merged: {}",
                 if merged.is_empty() {
                     "none".to_owned()
                 } else {
                     merged.join(", ")
-                },
-                guard_tag(GUARD_WORKSPACE)
-            )));
+                }
+            ));
         }
         let mut plan = match super::notebook::merge_check(session, agent) {
             Ok(plan) => plan,
@@ -742,7 +741,7 @@ impl Tool for MergeBranch {
         ToolDef {
             name: MERGE_BRANCH.into(),
             description: Some(
-                "Merge a sub-agent's branch into your work branch (git merge --no-ff), once every work item it owns is accepted (notebook verdict accept). Never into main/master; your tree and its worktree need no uncommitted changes. In a main-only repo it applies the child's uncommitted diff (against its base tree) into your tree as uncommitted changes instead, and neither tree has to be clean. A conflict is aborted: the items read `conflict` and the result names the files to send back to the same agent. In an in-place workspace there is nothing to merge: it marks the agent's accepted items merged and says so.".into(),
+                "Merge a sub-agent's branch into your work branch (git merge --no-ff), once every work item it owns is accepted (notebook verdict accept). Never into main/master; your tree and its worktree need no uncommitted changes. In a main-only repo it applies the child's uncommitted diff (against its base tree) into your tree as uncommitted changes instead, and neither tree has to be clean. A conflict is aborted: the items read `conflict` and the result names the files to send back to the same agent. In an in-place workspace there is nothing to merge (notebook verdict accept already marks the item merged): it returns a plain success line and marks any still-accepted item of the agent merged.".into(),
             ),
             parameters: json!({
                 "type": "object",

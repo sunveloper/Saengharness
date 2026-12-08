@@ -1935,6 +1935,8 @@ impl NotebookTool {
                 return false;
             };
             it.status = match verdict.as_str() {
+                // In place the changes are already in the tree: nothing to merge.
+                "accept" if crate::shell_guard::in_place() => "merged",
                 "accept" => "accepted",
                 "revise" => "revising",
                 _ => "rejected",
