@@ -1265,13 +1265,23 @@ async fn a_background_unnamed_branch_move_is_struck_with_its_reflog_subject() {
     let mut turn = coder_turn(&r);
     let ctx = r.ctx();
     let noop = json!({"command": "true", "process_type": "BACKGROUND"});
-    let input = json!({"command": "B=zz; git branch ${B}b", "process_type": "BACKGROUND"});
+    // The branch move waits for a gate file created after after_call, so only turn_end judges it.
+    let gate = r
+        .session
+        .join("go-zzb")
+        .to_string_lossy()
+        .replace('\\', "/");
+    let input = json!({
+        "command": format!("while [ ! -f '{gate}' ]; do sleep 0.05; done; B=zz; git branch ${{B}}b"),
+        "process_type": "BACKGROUND",
+    });
     let call =
         shell_guard::before_call(&mut turn, Role::Coder, "run_terminal_command", &noop, &ctx)
             .unwrap()
             .expect("per-command diff on");
     RunTerminalCommand.call(input.clone(), &ctx).await.unwrap();
     shell_guard::after_call(&mut turn, call, "run_terminal_command", &input, &ctx);
+    std::fs::write(r.session.join("go-zzb"), "").unwrap();
     for _ in 0..200 {
         if ref_names(&r).contains("refs/heads/zzb") {
             break;

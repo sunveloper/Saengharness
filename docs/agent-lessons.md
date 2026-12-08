@@ -1173,6 +1173,10 @@ this page is only for what bites every task. Append; correct a fact only with "(
 - `shell_guard::a_background_unnamed_branch_move_is_struck_with_its_reflog_subject` failed once in the
   filtered run (`shell_guard.rs:1282`), passed alone and on rerun: suspected timing (polls a background
   ref move 200 x 100 ms). Not fixed.
+- Fixed 2026-12-08 (TODO CL2): suspected cause = the background `git branch` finished before `after_call`
+  snapshotted, so the call (not `turn_end`) judged it. The command now waits on a gate file in the session dir
+  that the test writes after `after_call`. A gate file in the repo root is itself struck at turn end: keep it
+  outside the tree. Lesson: a background-command test orders events with a gate file, never a poll loop.
 
 ## Push to `main` prints `Changes must be made through a pull request.` (2026-12-08)
 - `git push origin main` from an in-place thread prints that remote line, yet the push lands
