@@ -42,6 +42,12 @@ pub const WORKSPACE_SCHEMA: &str =
 ALTER TABLE thread_settings ADD COLUMN collisions_ok INTEGER NOT NULL DEFAULT 0;
 UPDATE thread_settings SET workspace = 'worktree';";
 
+/// Workspace switch (design `docs/designs/workspace-switch.md` D2): the branch an in-place thread
+/// came from (restored on the way back) and the one-shot prompt flag (`workspace_switch` block,
+/// the target workspace; cleared once injected).
+pub const SWITCH_SCHEMA: &str = "ALTER TABLE thread_settings ADD COLUMN return_branch TEXT;
+ALTER TABLE thread_settings ADD COLUMN switch_note TEXT;";
+
 /// Where a thread's code changes land.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Workspace {
@@ -383,6 +389,10 @@ pub struct Stored {
     pub workspace: Workspace,
     /// The owner confirmed in-place beside another in-place thread of the repo (P8).
     pub collisions_ok: bool,
+    /// The branch the checkout was on before an in-place -> worktree switch.
+    pub return_branch: Option<String>,
+    /// Pending one-shot prompt flag: the workspace the thread switched to.
+    pub switch_note: Option<Workspace>,
 }
 
 /// A card control press the router hands the job side.
@@ -433,16 +443,67 @@ pub fn parse(custom_id: &str) -> Option<(Control, u64)> {
 }
 
 /// An extra line on the card after a store failure or a dropped parked turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Note {
     NotSaved,
     Dropped,
     /// P10/D5: a workspace switch while the task phase is not idle.
     Busy,
+    /// Workspace switch refused: uncommitted tracked changes in the checkout.
+    Dirty,
+    /// Another in-place thread shares the repo and the checkout is off `main`/`master`.
+    SharedOffMain {
+        threads: Vec<u64>,
+    },
+    /// No `main`/`master` branch to switch the checkout to.
+    NoMain,
+    /// The integration worktree holds work (dirty, unmerged commits or not removable).
+    WorktreeHasWork {
+        dir: String,
+    },
+    /// A git step failed.
+    GitFailed {
+        error: String,
+    },
 }
 
 impl Note {
-    fn text(self) -> &'static str {
+    fn text(&self) -> String {
+        match self {
+            Self::Dirty => t!(
+                th: "❌ เปลี่ยน workspace ไม่ได้: มีไฟล์ที่แก้ไขแล้วยังไม่ commit ใน checkout",
+                en: "❌ Workspace not changed: the checkout has uncommitted changes"
+            )
+            .to_owned(),
+            Self::SharedOffMain { threads } => {
+                let ids = threads
+                    .iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                t!(
+                    th: format!("❌ เปลี่ยน workspace ไม่ได้: thread {ids} ใช้ in-place ร่วมกัน และ checkout ไม่ได้อยู่บน main/master"),
+                    en: format!("❌ Workspace not changed: thread(s) {ids} work in place and the checkout is not on main/master")
+                )
+            }
+            Self::NoMain => t!(
+                th: "❌ เปลี่ยน workspace ไม่ได้: ไม่พบ branch main หรือ master",
+                en: "❌ Workspace not changed: no main or master branch to switch to"
+            )
+            .to_owned(),
+            Self::WorktreeHasWork { dir } => t!(
+                th: format!("❌ เปลี่ยน workspace ไม่ได้: integration worktree `{dir}` ยังมีงานที่ยังไม่ merge"),
+                en: format!("❌ Workspace not changed: the integration worktree `{dir}` still holds work")
+            ),
+            Self::GitFailed { error } => t!(
+                th: format!("❌ เปลี่ยน workspace ไม่ได้: git ล้มเหลว: {error}"),
+                en: format!("❌ Workspace not changed: git failed: {error}")
+            ),
+            other => other.fixed().to_owned(),
+        }
+    }
+
+    fn fixed(&self) -> &'static str {
         match self {
             Self::NotSaved => t!(
                 th: "❌ บันทึกไม่สำเร็จ: turn จะใช้ค่า default",
@@ -456,6 +517,7 @@ impl Note {
                 th: "❌ เปลี่ยน workspace ไม่ได้: มีงานที่ยังไม่จบใน thread นี้",
                 en: "❌ Workspace not changed: a task is still open in this thread"
             ),
+            _ => "",
         }
     }
 }
@@ -585,7 +647,7 @@ pub fn card(
         );
     }
     if let Some(note) = note {
-        lines.push(note.text().to_owned());
+        lines.push(note.text());
     }
     let shown = Choice::of(mode);
     let options = [Choice::Orchestrator, Choice::Direct]
@@ -701,7 +763,7 @@ pub fn workspace(conn: &Connection, channel: u64) -> Workspace {
 pub fn load(conn: &Connection, channel: u64) -> Option<Stored> {
     let read = sql_id(channel).and_then(|id| {
         conn.query_row(
-            "SELECT mode, started, prompt, workspace, collisions_ok FROM thread_settings WHERE channel = ?1",
+            "SELECT mode, started, prompt, workspace, collisions_ok, return_branch, switch_note FROM thread_settings WHERE channel = ?1",
             [id],
             |r| {
                 Ok((
@@ -710,12 +772,14 @@ pub fn load(conn: &Connection, channel: u64) -> Option<Stored> {
                     r.get::<_, Option<String>>(2)?,
                     r.get::<_, String>(3)?,
                     r.get::<_, i64>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<String>>(6)?,
                 ))
             },
         )
         .optional()
     });
-    let (mode, started, prompt, space, collisions_ok) = match read {
+    let (mode, started, prompt, space, collisions_ok, return_branch, switch_note) = match read {
         Ok(row) => row?,
         Err(error) => {
             tracing::error!(op = "thread_settings.load", channel, %error, next = "defaults", "thread settings: not read");
@@ -736,7 +800,204 @@ pub fn load(conn: &Connection, channel: u64) -> Option<Stored> {
         parked: prompt.and_then(|text| parked_of(channel, &text)),
         workspace: workspace.unwrap_or_default(), // silent-ok: WARN above; unknown text = worktree
         collisions_ok: collisions_ok != 0,
+        return_branch,
+        switch_note: switch_note.and_then(|t| Workspace::parse(&t)), // silent-ok: an unknown flag text = no line
     })
+}
+
+/// D1 (workspace-switch): the row every repo thread gets at bind time, `started = 1`, with the
+/// P8 default `workspace`; an existing row is left untouched. `true` = a row was created.
+pub fn ensure_row(conn: &Connection, channel: u64, workspace: Workspace) -> rusqlite::Result<bool> {
+    let result = sql_id(channel).and_then(|id| {
+        conn.execute(
+            "INSERT INTO thread_settings (channel, mode, started, prompt, updated_at, workspace)
+             VALUES (?1, 'orchestrator', 1, NULL, ?2, ?3) ON CONFLICT(channel) DO NOTHING",
+            params![id, common::clock::secs_f64(), workspace.as_str()],
+        )
+    });
+    log_write("thread_settings.ensure_row", channel, &result);
+    result.map(|n| n > 0)
+}
+
+/// A successful workspace switch in ONE write: the workspace, the branch to return to (`None`
+/// clears it) and the one-shot prompt flag (the target workspace).
+pub fn save_switch(
+    conn: &Connection,
+    channel: u64,
+    to: Workspace,
+    confirmed: bool,
+    return_branch: Option<&str>,
+) -> rusqlite::Result<()> {
+    let result = sql_id(channel).and_then(|id| {
+        conn.execute(
+            "INSERT INTO thread_settings (channel, mode, started, prompt, updated_at, workspace, collisions_ok, return_branch, switch_note)
+             VALUES (?1, 'orchestrator', 1, NULL, ?2, ?3, ?4, ?5, ?3)
+             ON CONFLICT(channel) DO UPDATE SET workspace = excluded.workspace,
+                 collisions_ok = MAX(collisions_ok, excluded.collisions_ok), updated_at = excluded.updated_at,
+                 return_branch = excluded.return_branch, switch_note = excluded.switch_note",
+            params![id, common::clock::secs_f64(), to.as_str(), i64::from(confirmed), return_branch],
+        )
+        .map(drop)
+    });
+    log_write("thread_settings.switch", channel, &result);
+    if result.is_ok() {
+        tracing::info!(
+            op = "thread_settings.switch",
+            step = "save",
+            channel,
+            workspace = to.as_str(),
+            return_branch = return_branch.unwrap_or(""),
+            outcome = "saved",
+            "thread settings: workspace switch saved"
+        );
+    }
+    result
+}
+
+/// Reads and clears the pending switch flag once (the first turn after a switch); `None` = none.
+pub fn take_switch_note(conn: &Connection, channel: u64) -> Option<Workspace> {
+    let result = (|| {
+        let id = sql_id(channel)?;
+        let tx = conn.unchecked_transaction()?;
+        let note: Option<String> = tx
+            .query_row(
+                "SELECT switch_note FROM thread_settings WHERE channel = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        if note.is_some() {
+            tx.execute(
+                "UPDATE thread_settings SET switch_note = NULL WHERE channel = ?1",
+                [id],
+            )?;
+        }
+        tx.commit()?;
+        Ok::<_, rusqlite::Error>(note)
+    })();
+    log_write("thread_settings.take_switch_note", channel, &result);
+    result.ok().flatten().and_then(|t| Workspace::parse(&t)) // silent-ok: `log_write` logged the failure; no note = no line
+}
+
+/// G3: the one-shot `workspace_switch` prompt line (English: a prompt to the backend). `work` =
+/// the task's integration `(dir, branch)` when it exists.
+pub fn switch_line(
+    to: Workspace,
+    repo: &str,
+    branch: Option<&str>,
+    work: Option<(&str, &str)>,
+) -> String {
+    match to {
+        Workspace::Worktree => {
+            let place = match work {
+                Some((dir, b)) => format!(" in the integration worktree {dir} on branch {b}"),
+                None => String::new(),
+            };
+            format!(
+                "[Workspace switched: in-place -> worktree. This task runs{place}; the checkout {repo} is no longer your working tree: do not edit it.]"
+            )
+        }
+        Workspace::InPlace => {
+            let on = branch
+                .map(|b| format!(" on branch {b}"))
+                .unwrap_or_default(); // silent-ok: no branch known = no " on branch" part
+            format!(
+                "[Workspace switched: worktree -> in-place. You now edit {repo}{on} directly; earlier worktree paths are gone.]"
+            )
+        }
+    }
+}
+
+fn is_main(branch: &str) -> bool {
+    matches!(branch, "main" | "master")
+}
+
+/// D3: the git side of a workspace switch (blocking; call from `spawn_blocking`). `Ok(branch)` =
+/// the branch to store as `return_branch` (`None` clears it); `Err(note)` = refused, nothing
+/// stored. A path that is not a git tree switches nothing (`Ok(None)`). `shared` = the other
+/// in-place threads of the repo: the checkout's branch is never switched under them.
+pub fn switch_checkout(
+    repo: &std::path::Path,
+    session_dir: &std::path::Path,
+    to: Workspace,
+    return_branch: Option<&str>,
+    shared: &[u64],
+) -> Result<Option<String>, Note> {
+    use crate::orchestrator::phase::{git_in, release_integration};
+    let (repo_s, to_s) = (repo.display().to_string(), to.as_str());
+    let refuse = |reason: &str, note: Note| {
+        tracing::info!(op = "thread_settings.switch", repo = %repo_s, to = to_s, outcome = "refused", reason, "thread settings: workspace switch refused");
+        note
+    };
+    let failed = |step: &str, error: String| {
+        tracing::error!(op = "thread_settings.switch", step, repo = %repo_s, to = to_s, outcome = "git_failed", %error, next = "card says the switch failed; workspace unchanged", "thread settings: git step failed");
+        Note::GitFailed { error }
+    };
+    let Ok(current) = git_in(repo, &["rev-parse", "--abbrev-ref", "HEAD"]) else {
+        tracing::info!(op = "thread_settings.switch", step = "status", repo = %repo_s, to = to_s, outcome = "skipped", reason = "not a git tree with a commit", "thread settings: nothing to switch");
+        return Ok(None);
+    };
+    let status = git_in(repo, &["status", "--porcelain", "--untracked-files=no"])
+        .map_err(|e| failed("status", e))?;
+    if !status.is_empty() {
+        return Err(refuse("dirty", Note::Dirty));
+    }
+    if !shared.is_empty() && !is_main(&current) {
+        return Err(refuse(
+            "shared in-place thread, checkout off main",
+            Note::SharedOffMain {
+                threads: shared.to_vec(),
+            },
+        ));
+    }
+    let switch = |step: &str, branch: &str| {
+        git_in(repo, &["switch", branch]).map_err(|e| failed(step, e))?;
+        tracing::info!(op = "thread_settings.switch", step, repo = %repo_s, branch, outcome = "switched", "thread settings: checkout switched");
+        Ok::<(), Note>(())
+    };
+    let exists = |branch: &str| {
+        git_in(
+            repo,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{branch}"),
+            ],
+        )
+        .is_ok()
+    };
+    match to {
+        Workspace::Worktree => {
+            if !shared.is_empty() || is_main(&current) {
+                return Ok(None);
+            }
+            let Some(main) = ["main", "master"].into_iter().find(|b| exists(b)) else {
+                return Err(refuse("no main or master", Note::NoMain));
+            };
+            switch("switch", main)?;
+            Ok(Some(current).filter(|b| b != "HEAD"))
+        }
+        Workspace::InPlace => {
+            release_integration(session_dir).map_err(|dir| {
+                refuse(
+                    "integration worktree holds work",
+                    Note::WorktreeHasWork { dir },
+                )
+            })?;
+            if shared.is_empty()
+                && let Some(back) = return_branch.filter(|b| *b != current)
+            {
+                if exists(back) {
+                    switch("restore", back)?;
+                } else {
+                    tracing::warn!(op = "thread_settings.switch", step = "restore", repo = %repo_s, branch = back, outcome = "branch_gone", next = "checkout stays on the current branch", "thread settings: return branch missing");
+                }
+            }
+            Ok(None)
+        }
+    }
 }
 
 fn parked_of(channel: u64, text: &str) -> Option<Parked> {

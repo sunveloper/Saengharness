@@ -80,6 +80,7 @@ Flow:
 | 2 | Goal, gates and preferences, plus the marker contracts | `Goals::turn_blocks`, `preference.rs` | thread has a repo | not checked |
 | 3 | `[Multi-item request ...]` | `multi_item.rs` `HEADER`, `maybe_inject_at` | prompt lists several tasks | `multi_item_plan` |
 | 4 | `[Workspace: ...]` | `thread_settings.rs` `prompt_line` | in-place thread | thread setting |
+| 4b | `[Workspace switched: ...]` (block `workspace_switch`, after `workspace`, one-shot) | `thread_settings.rs` `switch_line`, `take_switch_note`; `jobs.rs` `run_job` | first turn after a card workspace switch (flag `thread_settings.switch_note`, cleared when injected) | none |
 | 5 | `[This turn: full suite and builds ...]` | `rule_check.rs` `suite_gate_line` | repo-bound turn | none |
 | 6 | Owner-email line | `owner_emails.rs` `prompt_line` | owner emails set | none |
 | 7 | Keeper hint | `keeper/api.rs` `PROMPT_LINE` | keeper up | none |
@@ -127,4 +128,4 @@ Candidates:
 - C. One budget per turn: a cap on injected chars, with a priority order and a log line naming the dropped blocks.
 - D. Gather every block under one `[Harness context]` section after the owner's text, separated from the task.
 
-Measure first: `run_job` logs one INFO line per turn after assembly (`jobs.rs` `Injected`): `op=turn.inject job=.. channel=.. blocks=<names in order> chars=<total injected chars> owner_chars=<owner text chars> sizes=<name:chars,...>`. Names are rows 1-12 above (`memory`, `goals`, `multi_item`, `workspace`, `suite_gate`, `owner_emails`, `keeper`, `send_file`, `output_schema`, `tree_watch`, `skill_hint`, `rules_fold`; `jobs.rs` `BLOCK_ORDER`); only blocks with text are listed, in render order. Size = chars of the block text (separators and the two headings not counted); `rules_fold` = folded rules + anchor. No block content is logged.
+Measure first: `run_job` logs one INFO line per turn after assembly (`jobs.rs` `Injected`): `op=turn.inject job=.. channel=.. blocks=<names in order> chars=<total injected chars> owner_chars=<owner text chars> sizes=<name:chars,...>`. Names are rows 1-12 above plus `workspace_switch` (row 4b) (`memory`, `goals`, `multi_item`, `workspace`, `workspace_switch`, `suite_gate`, `owner_emails`, `keeper`, `send_file`, `output_schema`, `tree_watch`, `skill_hint`, `rules_fold`; `jobs.rs` `BLOCK_ORDER`); only blocks with text are listed, in render order. Size = chars of the block text (separators and the two headings not counted); `rules_fold` = folded rules + anchor. No block content is logged.

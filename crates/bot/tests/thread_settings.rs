@@ -96,6 +96,8 @@ fn thread_settings_store_saves_holds_starts_once_and_drops() {
             parked: None,
             workspace: Workspace::Worktree,
             collisions_ok: false,
+            return_branch: None,
+            switch_note: None,
         })
     );
 
@@ -517,4 +519,190 @@ fn thread_settings_prompt_line_names_the_repo_branch_rule_on_main_only() {
         let line = prompt_line(Workspace::InPlace, b, &[]).unwrap();
         assert!(!line.contains("branch rules"), "{line}");
     }
+}
+
+// ---- workspace switch (docs/designs/workspace-switch.md D1-D4) ----
+
+#[test]
+fn thread_settings_ensure_row_creates_once_and_never_overwrites() {
+    let (conn, _dir) = db();
+    assert!(bot::thread_settings::ensure_row(&conn, 20, Workspace::InPlace).unwrap());
+    let s = load(&conn, 20).unwrap();
+    assert_eq!(
+        (s.workspace, s.started, s.parked),
+        (Workspace::InPlace, true, None)
+    );
+    assert!(!bot::thread_settings::ensure_row(&conn, 20, Workspace::Worktree).unwrap());
+    assert_eq!(workspace(&conn, 20), Workspace::InPlace);
+    assert!(bot::thread_settings::ensure_row(&conn, 21, Workspace::Worktree).unwrap());
+    assert_eq!(workspace(&conn, 21), Workspace::Worktree);
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+struct Repo {
+    repo: std::path::PathBuf,
+    session: std::path::PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+/// A temp repo on `main` with one commit and a `feature` branch checked out.
+fn repo_on_feature() -> Repo {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let session = dir.path().join("session");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&session).unwrap();
+    git(&repo, &["init", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "a").unwrap();
+    git(&repo, &["add", "a.txt"]);
+    git(&repo, &["commit", "-m", "init"]);
+    git(&repo, &["switch", "-c", "feature"]);
+    Repo {
+        repo,
+        session,
+        _dir: dir,
+    }
+}
+
+fn branch(r: &Repo) -> String {
+    git(&r.repo, &["rev-parse", "--abbrev-ref", "HEAD"])
+}
+
+#[test]
+fn thread_settings_switch_refuses_dirty_checkout() {
+    use bot::thread_settings::{Note, switch_checkout};
+    let r = repo_on_feature();
+    std::fs::write(r.repo.join("a.txt"), "changed").unwrap();
+    let got = switch_checkout(&r.repo, &r.session, Workspace::Worktree, None, &[]);
+    assert_eq!(got, Err(Note::Dirty));
+    assert_eq!(branch(&r), "feature");
+}
+
+#[test]
+fn thread_settings_switch_round_trip_remembers_and_restores_the_branch() {
+    use bot::thread_settings::switch_checkout;
+    let r = repo_on_feature();
+    let back = switch_checkout(&r.repo, &r.session, Workspace::Worktree, None, &[]).unwrap();
+    assert_eq!(back.as_deref(), Some("feature"));
+    assert_eq!(branch(&r), "main");
+    let none = switch_checkout(
+        &r.repo,
+        &r.session,
+        Workspace::InPlace,
+        Some("feature"),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(none, None);
+    assert_eq!(branch(&r), "feature");
+}
+
+#[test]
+fn thread_settings_switch_shared_in_place_thread_needs_the_checkout_on_main() {
+    use bot::thread_settings::{Note, switch_checkout};
+    let r = repo_on_feature();
+    let got = switch_checkout(&r.repo, &r.session, Workspace::Worktree, None, &[77]);
+    assert_eq!(got, Err(Note::SharedOffMain { threads: vec![77] }));
+    assert_eq!(branch(&r), "feature");
+    git(&r.repo, &["switch", "main"]);
+    assert_eq!(
+        switch_checkout(&r.repo, &r.session, Workspace::Worktree, None, &[77]),
+        Ok(None)
+    );
+    assert_eq!(branch(&r), "main");
+}
+
+/// Worktree -> in-place: an empty integration worktree is removed and the branch restored; one
+/// with a commit not in main is kept and the switch refused.
+#[test]
+fn thread_settings_switch_back_removes_empty_integration_and_refuses_one_with_work() {
+    use bot::thread_settings::{Note, switch_checkout};
+    let r = repo_on_feature();
+    git(&r.repo, &["switch", "main"]);
+    bot::orchestrator::phase::on_owner_turn_at(
+        &r.session,
+        "task",
+        Some(&r.repo),
+        Workspace::Worktree,
+    );
+    let task = bot::orchestrator::phase::state(&r.session).unwrap();
+    assert!(!task.work_dir.is_empty(), "integration worktree made");
+    let wt = std::path::PathBuf::from(&task.work_dir);
+    std::fs::write(wt.join("b.txt"), "b").unwrap();
+    git(&wt, &["add", "b.txt"]);
+    git(&wt, &["commit", "-m", "work"]);
+    let got = switch_checkout(
+        &r.repo,
+        &r.session,
+        Workspace::InPlace,
+        Some("feature"),
+        &[],
+    );
+    assert_eq!(
+        got,
+        Err(Note::WorktreeHasWork {
+            dir: task.work_dir.clone()
+        })
+    );
+    assert!(wt.is_dir());
+    assert_eq!(branch(&r), "main");
+    // Drop the work: an empty integration worktree goes away.
+    git(&wt, &["reset", "--hard", "main"]);
+    switch_checkout(
+        &r.repo,
+        &r.session,
+        Workspace::InPlace,
+        Some("feature"),
+        &[],
+    )
+    .unwrap();
+    assert!(!wt.is_dir(), "empty integration worktree removed");
+    assert_eq!(branch(&r), "feature");
+}
+
+#[test]
+fn thread_settings_switch_note_is_taken_once_and_line_names_the_places() {
+    use bot::thread_settings::{save_switch, switch_line, take_switch_note};
+    let (conn, _dir) = db();
+    save_switch(&conn, 30, Workspace::Worktree, false, Some("feature")).unwrap();
+    let s = load(&conn, 30).unwrap();
+    assert_eq!(
+        (s.workspace, s.return_branch.as_deref(), s.switch_note),
+        (
+            Workspace::Worktree,
+            Some("feature"),
+            Some(Workspace::Worktree)
+        )
+    );
+    assert_eq!(take_switch_note(&conn, 30), Some(Workspace::Worktree));
+    assert_eq!(take_switch_note(&conn, 30), None);
+    let w = switch_line(
+        Workspace::Worktree,
+        "/r",
+        Some("main"),
+        Some(("/r-wt/b", "b")),
+    );
+    assert!(
+        w.contains("in-place -> worktree") && w.contains("/r-wt/b") && w.contains("branch b"),
+        "{w}"
+    );
+    let i = switch_line(Workspace::InPlace, "/r", Some("feature"), None);
+    assert!(
+        i.contains("worktree -> in-place") && i.contains("/r on branch feature"),
+        "{i}"
+    );
 }
