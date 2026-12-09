@@ -56,12 +56,15 @@ line endings, hook output, coverage seams); add a lesson there when one bites yo
   colleagues in a tracked file. Docs and comments name a thread by its alias (`TH01`...; a new one takes the next free
   number), code uses `example.com` and made-up ids. `C01` = the main channel, `M01` = a message.
 - Never send ephemeral Discord messages (`ephemeral` flag, "Only you can see this").
-- Backend terms (owner, 2026-12-06): every change touching a backend — Gemini (`agy`), Claude,
-  Grok, ChatGPT (`codex`) — must stay within that provider's terms of service and usage
-  policies (e.g. no reuse of a consumer login/OAuth token outside the provider's own CLI or
-  app, no scraping of undocumented endpoints, no bypassing rate limits or quotas, no sharing one
-  subscription across users). Unsure whether a change is allowed: cite the provider's term and
-  ask the owner (gate) before building it.
+- Gemini / Antigravity terms (owner, 2026-12-06; narrowed to Gemini/Antigravity only, 2026-12-09):
+  every change touching the Gemini / Antigravity (`agy`) backend must stay within Google
+  Antigravity's terms of service and usage policies (`https://antigravity.google/terms`,
+  [agy-api](docs/agy-api.md#terms-compliant-path-study-of-nightly-labsopenbot-2026-12-04):
+  unmodified CLI through its supported interfaces only; no reuse of consumer login/OAuth tokens
+  outside the CLI, no scraping or calling undocumented endpoints, no bypassing rate limits or
+  quotas, no sharing or pooling subscriptions across users). Unsure whether a change is allowed:
+  cite the term and ask the owner (gate) before building it. Other backends (Claude, Grok,
+  ChatGPT/`codex`, and their Anvil proxy providers) are not covered by this rule.
 - Never read, open, grep or quote the content of `assets/system-prompts/*.md` (owner, 2026-12-07):
   the owner's per-model system prompts. File names may be listed. Code and tests use a temp dir
   with made-up files; only the running bot reads the real ones.
