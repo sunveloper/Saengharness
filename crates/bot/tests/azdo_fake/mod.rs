@@ -343,6 +343,26 @@ impl Pipeline {
     }
 }
 
+/// The cancel call (`PATCH _apis/build/builds/<id>`, docs/designs/work-deploy-cancel.md) answered
+/// with HTTP `status` (`{}` body); any other request: None.
+pub fn cancel_reply(req: &Request, status: u16) -> Option<Reply> {
+    cancel_id(req).map(|_| (status, "application/json".to_owned(), "{}".to_owned()))
+}
+
+/// The build id of a cancel call; None for any other request.
+pub fn cancel_id(req: &Request) -> Option<i64> {
+    if req.method != "PATCH" {
+        return None;
+    }
+    let (_, id) = req.path().split_once("/_apis/build/builds/")?;
+    id.parse().ok()
+}
+
+/// The build ids of every cancel call in `requests`, in order.
+pub fn cancels(requests: &[Request]) -> Vec<i64> {
+    requests.iter().filter_map(cancel_id).collect()
+}
+
 /// One build row as `_apis/build/builds` returns it.
 pub fn build_json(id: i64, status: &str, result: &str, source_version: &str) -> Value {
     json!({

@@ -484,6 +484,10 @@ deploy_timeout_s = 3600.0
 deploy_queue_timeout_s = 7200.0
 # Interval of the deploy watcher, its own loop off the card lock, any hour (min 10).
 deploy_poll_seconds = 60
+# docs/designs/work-deploy-cancel.md: after the gate passes a card through its own build (the
+# build of the card's merge commit), cancel the rest of that build once (Prf/Prd stages). Needs
+# PAT scope `Build (Read & execute)`; a failed cancel is logged and the card stays in Code Review.
+deploy_cancel_after_pass = false
 # `ref=value;..` written with the Code Review state on bug children only. Empty = state only.
 review_fields = "Custom.Fixedstatus=2-Ready to test;Custom.RootCauseValue=Coding Issue"
 # ROADMAP3 M1: when the target repo's git hook rejects the bot's commit or push, one fix turn per

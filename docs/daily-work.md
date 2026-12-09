@@ -337,7 +337,15 @@ leaves it alone (owner 2026-11-20).
    `Azdo::set_review` PATCH per child, rows `codes_review` (rev read back, note cleared), thread
    `### 🔍 ส่งรีวิวแล้ว — WI #a, WI #b` + build link; one build moving 2+ cards in one tick also
    posts `🚀 build <id>: WI #a, #b, #c → <code_review_state>` in the main channel (INFO
-   `work: deploy batch moved`). Fail: rows `failed` note
+   `work: deploy batch moved`). Then, with `deploy_cancel_after_pass = true`
+   ([cancel design](designs/work-deploy-cancel.md)), `Work::deploy_cancel` cancels the passing
+   build once per process (`deploy_cancelled` set) when it is the rows' own build
+   (`work::own_build`: `sourceVersion` starts with the row `note` = merge sha, any case) and its
+   status is not `completed`: `Azdo::cancel_build` = `PATCH _apis/build/builds/<id>`
+   `{"status":"cancelling"}`; ok: INFO `work: deploy build cancelled` + thread `🛑 build <id>
+   cancelled after <deploy_stage> passed`; error: WARN `work: deploy cancel failed` (`next=`), no
+   retry, 401/403 posts the 🔑 notice; not own/completed: INFO `work: deploy cancel skipped`.
+   Fail: rows `failed` note
    `deploy: <result|timeout|queue timeout> build <id|none>[ · <blame>]`,
    ERROR `work: deploy gate failed` (`blame=`), thread `❌ CI stage ... ไม่ผ่าน` + build URL
    (`{org}/{project}/_build/results?buildId=<id>`) + `!work deploy <id>` hint; cards untouched.
@@ -459,7 +467,9 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   containing build), `deploy_queue_timeout_s` 7200 (arm to first containing build started),
   `deploy_poll_seconds` 60 (watcher interval, 10..86400), `review_fields`
   `Custom.Fixedstatus=2-Ready to test;Custom.RootCauseValue=Coding Issue` (`ref=value;..`, bug
-  children only, empty = state only). Gate on: the PAT needs `Build (Read)` too.
+  children only, empty = state only), `deploy_cancel_after_pass` false (cancel the card's own
+  build after the gate passes; PAT needs `Build (Read & execute)`). Gate on: the PAT needs
+  `Build (Read)` too.
 - `backend` default `anvil:opencode_glm53flash` (owner 2026-11-20: Anvil, provider `OpenCode Go
   (Subscription)`, model `GLM-5.3-Flash`; that provider declares no `efforts`, so there is no effort
   pick). Any `anvil:<profile>` works via `prompt_eval::canonical_backend`; the old `harness` reads

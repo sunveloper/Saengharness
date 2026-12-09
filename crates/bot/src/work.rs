@@ -194,6 +194,8 @@ pub struct Config {
     pub deploy_queue_timeout: Duration,
     /// Interval of [`Work::deploy_loop`].
     pub deploy_poll_seconds: u64,
+    /// Cancel the card's own build once the gate passes it (docs/designs/work-deploy-cancel.md).
+    pub deploy_cancel_after_pass: bool,
     /// `(field ref name, value)` written with the Code Review state on bug children (gate on).
     pub review_fields: Vec<(String, String)>,
     pub done_state: String,
@@ -312,6 +314,7 @@ impl Config {
             deploy_timeout: secs(keys::AZDO_DEPLOY_TIMEOUT_S, 0.0),
             deploy_queue_timeout: secs(keys::AZDO_DEPLOY_QUEUE_TIMEOUT_S, 0.0),
             deploy_poll_seconds: int(keys::AZDO_DEPLOY_POLL_SECONDS, 10, 86_400) as u64,
+            deploy_cancel_after_pass: s.bool(keys::AZDO_DEPLOY_CANCEL_AFTER_PASS),
             // Set-but-empty stays empty: the documented "state only".
             review_fields: parse_fields(&s.str(keys::AZDO_REVIEW_FIELDS)),
             done_state: text(keys::AZDO_DONE_STATE),
@@ -474,6 +477,18 @@ pub enum DeployVerdict {
         result: String,
         culprit: Culprit,
     },
+}
+
+/// The build of the merge commit `merge_sha` itself (`sourceVersion` starts with it, any case;
+/// docs/designs/work-deploy-cancel.md). No ancestor check: a later commit's build never matches.
+pub fn own_build<'b>(builds: &'b [azdo::Build], merge_sha: &str) -> Option<&'b azdo::Build> {
+    let merge = merge_sha.trim().to_ascii_lowercase();
+    if merge.is_empty() {
+        return None;
+    }
+    builds
+        .iter()
+        .find(|b| b.source_version.to_ascii_lowercase().starts_with(&merge))
 }
 
 /// Unix seconds of an AzDO ISO 8601 time; None = empty or unparsable.
@@ -1496,6 +1511,9 @@ pub struct Work {
     deploy_stages: Mutex<HashMap<i64, (String, Option<azdo::StageState>)>>,
     /// Deploy gate: builds whose timeline lacked the configured stage, already warned once.
     deploy_unfound: Mutex<HashSet<i64>>,
+    /// Deploy gate: build ids a cancel was sent for (ok or not), so each is tried once per
+    /// process (docs/designs/work-deploy-cancel.md).
+    deploy_cancelled: Mutex<HashSet<i64>>,
     /// One deploy check at a time ([`Work::deploy_tick`]); never `poll_lock`, so a long card or
     /// batch never starves the watcher (docs/designs/work-deploy-decouple.md D1).
     deploy_lock: tokio::sync::Mutex<()>,
@@ -1647,6 +1665,7 @@ impl Work {
             deploy_seen: Mutex::new(HashMap::new()),
             deploy_stages: Mutex::new(HashMap::new()),
             deploy_unfound: Mutex::new(HashSet::new()),
+            deploy_cancelled: Mutex::new(HashSet::new()),
             deploy_lock: tokio::sync::Mutex::new(()),
         })
     }
@@ -2348,6 +2367,7 @@ impl Work {
                     tracing::info!(ids = ?ids, sha = %sha, build, containing = containing.len(), "work: deploy passed");
                     let reviewed = self.deploy_review(&rows, Some(build)).await;
                     self.forget_deploy(&sha);
+                    self.deploy_cancel(&rows, &ids, &sha, build, &builds).await;
                     match moved.iter_mut().find(|(b, _)| *b == build) {
                         Some((_, list)) => list.extend(reviewed),
                         None => moved.push((build, reviewed)),
@@ -2439,6 +2459,64 @@ impl Work {
         match id {
             Some(id) => format!("broken after WI #{id} (sha {short})"),
             None => format!("broken after sha {short}"),
+        }
+    }
+
+    /// After a pass: cancel `build` once when the switch is on, it is the rows' own build (the
+    /// merge sha in `note`) and it has not completed (docs/designs/work-deploy-cancel.md).
+    async fn deploy_cancel(
+        &self,
+        rows: &[Row],
+        ids: &[i64],
+        sha: &str,
+        build: i64,
+        builds: &[azdo::Build],
+    ) {
+        if !self.cfg.deploy_cancel_after_pass {
+            return;
+        }
+        let own = rows
+            .iter()
+            .filter_map(|r| r.note.as_deref())
+            .find_map(|merge| own_build(builds, merge));
+        let Some(own) = own.filter(|b| b.id == build) else {
+            tracing::info!(ids = ?ids, sha = %sha, build, reason = "no own build", "work: deploy cancel skipped");
+            return;
+        };
+        if own.status.eq_ignore_ascii_case("completed") {
+            tracing::info!(ids = ?ids, sha = %sha, build, reason = "completed", "work: deploy cancel skipped");
+            return;
+        }
+        let first = self
+            .deploy_cancelled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(build);
+        if !first {
+            return;
+        }
+        match self.azdo.cancel_build(build).await {
+            Ok(()) => {
+                tracing::info!(build, ids = ?ids, sha = %sha, "work: deploy build cancelled");
+                let thread = rows.iter().find_map(|r| r.thread_id).or(self.main);
+                if let Some(thread) = thread {
+                    let stage = &self.cfg.deploy_stage;
+                    self.say(
+                        thread,
+                        &t!(
+                            th: format!("🛑 ยกเลิก build {build} แล้ว หลัง {stage} ผ่าน"),
+                            en: format!("🛑 build {build} cancelled after {stage} passed")
+                        ),
+                    )
+                    .await;
+                }
+            }
+            Err(e) => {
+                if let AzdoError::Auth(msg) = &e {
+                    self.report_auth(msg).await;
+                }
+                tracing::warn!(build, ids = ?ids, sha = %sha, error = %e, next = "needs Build (Read & execute) on the PAT; card already in Code Review", "work: deploy cancel failed");
+            }
         }
     }
 

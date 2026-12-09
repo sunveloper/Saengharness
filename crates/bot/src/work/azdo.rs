@@ -1061,6 +1061,24 @@ impl Azdo {
         Ok((stage_from_timeline(&reply, stage), timeline_names(&reply)))
     }
 
+    /// Cancels build `build_id` (`PATCH {"status":"cancelling"}`; needs PAT scope
+    /// `Build (Read & execute)`, docs/designs/work-deploy-cancel.md).
+    pub async fn cancel_build(&self, build_id: i64) -> Result<(), AzdoError> {
+        self.require()?;
+        let url = format!(
+            "{}?{}",
+            self.api_url(false, &format!("build/builds/{build_id}")),
+            query(&[("api-version", &self.cfg.api_version)])
+        );
+        self.call(
+            Method::PATCH,
+            &url,
+            Some(&json!({ "status": "cancelling" })),
+        )
+        .await
+        .map(|_| ())
+    }
+
     /// The build's results page (the thread line of a failed deploy gate).
     pub fn build_url(&self, build_id: i64) -> String {
         format!(

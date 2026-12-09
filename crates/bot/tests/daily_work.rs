@@ -5744,7 +5744,7 @@ async fn an_empty_diff_without_a_claim_fails_as_before() {
 
 // ── Deploy gate (docs/designs/work-deploy-gate.md) ──
 
-const DEPLOY_STAGE: &str = "Deploy Dev to Gitops Repo information";
+const DEPLOY_STAGE: &str = "Deploy Dev to Gitops Repo";
 
 /// The board answers work items; `pipeline` (swappable) answers the build endpoints.
 fn deploy_server(
@@ -6368,6 +6368,209 @@ fn green_timeline(id: i64) -> (i64, Vec<Value>) {
             Some("succeeded"),
         )],
     )
+}
+
+/// A server answering the deploy `pipeline` and every build cancel with HTTP `cancel_status`.
+fn cancel_server(pipeline: azdo_fake::Pipeline, cancel_status: u16) -> FakeAzdo {
+    let handler = Board::default().handler();
+    FakeAzdo::start(move |req: &Request| {
+        azdo_fake::cancel_reply(req, cancel_status)
+            .or_else(|| pipeline.reply(req))
+            .unwrap_or_else(|| handler(req))
+    })
+}
+
+const CANCEL_ON: (&str, &str) = ("AZDO_DEPLOY_CANCEL_AFTER_PASS", "true");
+
+/// Row `id` deploying on `sha` with the merge sha (`note`) = `sha`: build on `sha` is its own.
+fn deploying_merged(store: &Store, id: i64, sha: &str) {
+    deploying_row(store, id, sha);
+    store
+        .update(
+            id,
+            &Patch {
+                note: Some(sha.into()),
+                ..Patch::default()
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn deploy_cancel_own_build_is_a_prefix_match_never_a_later_commit() {
+    let builds = azdo::to_builds(&json!({"value": [
+        azdo_fake::build_json(502, "inProgress", "", "bbbb2222"),
+        azdo_fake::build_json(501, "inProgress", "", "AAAA1111"),
+    ]}));
+    assert_eq!(work::own_build(&builds, "aaaa").map(|b| b.id), Some(501));
+    assert_eq!(
+        work::own_build(&builds, "AAAA1111").map(|b| b.id),
+        Some(501)
+    );
+    assert!(
+        work::own_build(&builds, "cccc").is_none(),
+        "no build of that commit"
+    );
+    assert!(
+        work::own_build(&builds, "").is_none(),
+        "empty note matches nothing"
+    );
+}
+
+#[tokio::test]
+async fn deploy_cancel_switch_off_sends_no_cancel() {
+    let (_tmp, clone) = repo();
+    let head = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+    let fake = cancel_server(
+        azdo_fake::Pipeline {
+            builds: vec![azdo_fake::build_json(501, "inProgress", "", &head)],
+            timelines: vec![green_timeline(501)],
+        },
+        200,
+    );
+    let (tmp, store) = store();
+    deploying_merged(&store, 60, &head);
+    let r = rig_on(
+        gate_cfg(&fake.url, &clone, &[]),
+        Host::plans(),
+        store.clone(),
+        tmp,
+    );
+    r.work.deploy_tick().await;
+    assert_eq!(store.get(60).unwrap().status, work::CODES_REVIEW);
+    assert!(azdo_fake::cancels(&fake.requests()).is_empty());
+}
+
+#[tokio::test]
+async fn deploy_cancel_own_green_build_in_progress_is_cancelled_once() {
+    let (_tmp, clone) = repo();
+    let head = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+    let fake = cancel_server(
+        azdo_fake::Pipeline {
+            builds: vec![azdo_fake::build_json(501, "inProgress", "", &head)],
+            timelines: vec![green_timeline(501)],
+        },
+        200,
+    );
+    let (tmp, store) = store();
+    deploying_merged(&store, 60, &head);
+    let r = rig_on(
+        gate_cfg(&fake.url, &clone, &[CANCEL_ON]),
+        Host::plans(),
+        store.clone(),
+        tmp,
+    );
+    r.work.deploy_tick().await;
+    assert_eq!(store.get(60).unwrap().status, work::CODES_REVIEW);
+    let reqs = fake.requests();
+    assert_eq!(azdo_fake::cancels(&reqs), [501]);
+    let cancel = reqs
+        .iter()
+        .find(|q| azdo_fake::cancel_id(q).is_some())
+        .unwrap();
+    assert!(cancel.body.contains("\"cancelling\""), "{}", cancel.body);
+    assert!(cancel.query("api-version").is_some(), "{}", cancel.target);
+    let texts = r.texts();
+    assert!(texts.contains("🛑") && texts.contains("501"), "{texts}");
+}
+
+#[tokio::test]
+async fn deploy_cancel_skips_a_later_build_of_another_commit() {
+    let (_tmp, clone) = repo();
+    let a = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+    std::fs::write(clone.join("apps/api/a.txt"), "b\n").unwrap();
+    git(&clone, &["commit", "-q", "-a", "-m", "b"]);
+    let b = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+    // A's own build was canceled; B's build (contains A) passes A's row.
+    let fake = cancel_server(
+        azdo_fake::Pipeline {
+            builds: vec![
+                azdo_fake::build_json(502, "inProgress", "", &b),
+                azdo_fake::build_json(501, "completed", "canceled", &a),
+            ],
+            timelines: vec![green_timeline(502)],
+        },
+        200,
+    );
+    let (tmp, store) = store();
+    deploying_merged(&store, 60, &a);
+    let r = rig_on(
+        gate_cfg(&fake.url, &clone, &[CANCEL_ON]),
+        Host::plans(),
+        store.clone(),
+        tmp,
+    );
+    r.work.deploy_tick().await;
+    assert_eq!(store.get(60).unwrap().status, work::CODES_REVIEW);
+    assert!(azdo_fake::cancels(&fake.requests()).is_empty());
+}
+
+#[tokio::test]
+async fn deploy_cancel_skips_a_completed_own_build() {
+    let (_tmp, clone) = repo();
+    let head = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+    let fake = cancel_server(
+        azdo_fake::Pipeline {
+            builds: vec![azdo_fake::build_json(501, "completed", "succeeded", &head)],
+            timelines: vec![green_timeline(501)],
+        },
+        200,
+    );
+    let (tmp, store) = store();
+    deploying_merged(&store, 60, &head);
+    let r = rig_on(
+        gate_cfg(&fake.url, &clone, &[CANCEL_ON]),
+        Host::plans(),
+        store.clone(),
+        tmp,
+    );
+    r.work.deploy_tick().await;
+    assert_eq!(store.get(60).unwrap().status, work::CODES_REVIEW);
+    assert!(azdo_fake::cancels(&fake.requests()).is_empty());
+}
+
+#[tokio::test]
+async fn deploy_cancel_403_warns_keeps_code_review_and_never_retries() {
+    let (_tmp, clone) = repo();
+    let head = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+    let fake = cancel_server(
+        azdo_fake::Pipeline {
+            builds: vec![azdo_fake::build_json(501, "inProgress", "", &head)],
+            timelines: vec![green_timeline(501)],
+        },
+        403,
+    );
+    let (tmp, store) = store();
+    deploying_merged(&store, 60, &head);
+    let r = rig_on(
+        gate_cfg(&fake.url, &clone, &[CANCEL_ON]),
+        Host::plans(),
+        store.clone(),
+        tmp,
+    );
+    let log = fake::captured();
+    r.work.deploy_tick().await;
+    assert_eq!(store.get(60).unwrap().status, work::CODES_REVIEW);
+    assert!(
+        log.borrow()
+            .iter()
+            .any(|l| l.contains("work: deploy cancel failed")),
+        "{:?}",
+        log.borrow()
+    );
+    // The same build passes the row again on a later tick: no second cancel call.
+    store
+        .update(
+            60,
+            &Patch {
+                status: Some(work::DEPLOYING.into()),
+                ..Patch::default()
+            },
+        )
+        .unwrap();
+    r.work.deploy_tick().await;
+    assert_eq!(azdo_fake::cancels(&fake.requests()), [501]);
+    assert!(!r.texts().contains("🛑"), "{}", r.texts());
 }
 
 #[tokio::test]
