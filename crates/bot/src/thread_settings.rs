@@ -2,7 +2,8 @@
 //! a new Anvil thread bound to a repo posts a card with the Mode select (Orchestrator | Direct),
 //! the Workspace select (In-place | Worktree) and a Start button; its first owner turn waits for
 //! Start (`Jobs::settings_hold`). The stored mode feeds the ONE mode resolver [`resolve`]
-//! (`Backends::agent_mode`); the stored workspace feeds the ONE workspace resolver [`workspace`]
+//! (`Backends::agent_mode`); the stored workspace feeds the ONE workspace resolver
+//! [`resolved_workspace`] (a card thread is always Direct and in place, both selects greyed)
 //! (harness env `SAENGHARNESS_WORKSPACE`, the per-turn prompt line, the multi-item block, the
 //! card). Store: table `thread_settings`, a step of [`crate::MIGRATIONS`]; the parked first turn
 //! is a JSON [`Parked`] in its `prompt` column, so a restart keeps it (gap G-P1).
@@ -191,7 +192,7 @@ pub async fn earlier(
                 .load_pending_repo(*id)
                 .is_some_and(|r| common::repo_identity::path_key(&r) == key)
         })
-        .map(|id| (id, sessions.with_db(|c| workspace(c, id))))
+        .map(|id| (id, resolved_workspace(sessions, id)))
         .collect();
     tracing::info!(op = "thread_settings.earlier", channel, repo = %repo, threads = ?threads.iter().map(|(id, _)| *id).collect::<Vec<_>>(), in_place = ?threads.iter().filter(|(_, w)| *w == Workspace::InPlace).map(|(id, _)| *id).collect::<Vec<_>>(), "thread settings: earlier threads of the repo");
     Earlier {
@@ -468,6 +469,8 @@ pub enum Note {
     GitFailed {
         error: String,
     },
+    /// A Mode or Workspace change on a card thread: refused, it stays Direct and in place.
+    CardThread,
 }
 
 impl Note {
@@ -520,6 +523,10 @@ impl Note {
                 th: "✅ เปลี่ยน workspace แล้ว: agent จะจัดการสิ่งที่ค้างอยู่เองใน turn ถัดไป",
                 en: "✅ Workspace switched: the agent resolves the leftovers on its next turn"
             ),
+            Self::CardThread => t!(
+                th: "❌ ไม่ได้เปลี่ยน: thread ของการ์ดงานใช้ Direct และ In-place เสมอ",
+                en: "❌ Not changed: a card thread always runs Direct, in place"
+            ),
             _ => "",
         }
     }
@@ -535,6 +542,8 @@ pub struct Space {
     pub confirm: bool,
     /// In place on `main`/`master`: a warning line.
     pub on_main: bool,
+    /// A card thread: the Workspace select is greyed with [`card_workspace_reason`].
+    pub locked: bool,
 }
 
 impl Space {
@@ -552,8 +561,36 @@ impl Space {
             on_main: in_place && matches!(branch, Some("main" | "master")),
             workspace: shown,
             earlier,
+            locked: false,
         }
     }
+
+    /// A card thread's space: always in place, the select greyed, never the collision confirm.
+    pub fn card_locked(self) -> Self {
+        Self {
+            workspace: Workspace::InPlace,
+            confirm: false,
+            locked: true,
+            ..self
+        }
+    }
+}
+
+/// A press a card thread refuses (`card` = `SessionStore::is_card`): a Mode pick, a Workspace
+/// pick or the collision confirm; Start and a bare `!settings` pass.
+pub fn card_refuses(card: bool, press: Option<Press>) -> bool {
+    card && matches!(
+        press,
+        Some(Press::Pick(_) | Press::Workspace(_) | Press::Confirm)
+    )
+}
+
+/// Why a card thread's Workspace select is locked to In-place.
+pub fn card_workspace_reason() -> &'static str {
+    t!(
+        th: "thread ของการ์ดงานใช้ In-place เสมอ",
+        en: "A card thread always works in place"
+    )
 }
 
 fn space_lines(space: &Space) -> Vec<String> {
@@ -562,6 +599,9 @@ fn space_lines(space: &Space) -> Vec<String> {
         th: format!("🗂️ Workspace: **{label}**"),
         en: format!("🗂️ Workspace: **{label}**")
     )];
+    if space.locked {
+        lines.push(format!("🔒 {}", card_workspace_reason()));
+    }
     if space.workspace == Workspace::InPlace {
         lines.push(
             t!(
@@ -615,7 +655,7 @@ fn space_lines(space: &Space) -> Vec<String> {
 }
 
 /// The card: `mode` = the resolver's answer now, `lock` = why the Mode select is greyed; the
-/// Workspace select stays enabled in both modes.
+/// Workspace select stays enabled in both modes, greyed only for a card thread (`space.locked`).
 pub fn card(
     channel: u64,
     mode: Mode,
@@ -725,7 +765,7 @@ pub fn card(
                 custom_id(Control::Workspace, channel),
                 "Workspace...".to_owned(),
                 workspaces,
-                false,
+                space.locked,
             )]),
             crate::components::row(vec![go]),
         ],
@@ -755,9 +795,18 @@ pub fn dropped_label() -> String {
     "parked first turn (thread settings)".to_owned()
 }
 
-/// The ONE workspace resolver (P10): the thread's stored workspace; no row (or a read failure) =
-/// `worktree`, today's flow. The card, the harness env, the prompt line and the multi-item block
-/// read it.
+/// The ONE workspace resolver (P10): a card thread (`SessionStore::is_card`: `!work`, kanban) is
+/// always `in_place`, whatever its row says; else the stored workspace ([`workspace`]). The card,
+/// the harness env, the prompt line, the multi-item block and the earlier-thread check read it.
+pub fn resolved_workspace(sessions: &crate::session::SessionStore, channel: u64) -> Workspace {
+    if sessions.is_card(channel) {
+        return Workspace::InPlace;
+    }
+    sessions.with_db(|c| workspace(c, channel))
+}
+
+/// The thread's stored workspace; no row (or a read failure) = `worktree`, today's flow. Readers
+/// of what a thread runs with use [`resolved_workspace`] (a card thread ignores this).
 pub fn workspace(conn: &Connection, channel: u64) -> Workspace {
     load(conn, channel).map(|s| s.workspace).unwrap_or_default() // silent-ok: no row = worktree; `load` logs a read failure
 }

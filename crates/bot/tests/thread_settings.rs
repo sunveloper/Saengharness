@@ -11,9 +11,9 @@ use bot::orchestrator::Mode;
 use bot::out::ThreadInfo;
 use bot::session::SessionStore;
 use bot::thread_settings::{
-    Choice, Control, Earlier, Lock, Parked, Space, Stored, Workspace, card, custom_id,
-    default_workspace, earlier, hold, load, lock, parks, parse, prompt_line, resolve, save,
-    save_workspace, start, take_parked, workspace,
+    Choice, Control, Earlier, Lock, Parked, Press, Space, Stored, Workspace, card, card_refuses,
+    custom_id, default_workspace, earlier, hold, load, lock, parks, parse, prompt_line, resolve,
+    resolved_workspace, save, save_workspace, start, take_parked, workspace,
 };
 use twilight_model::channel::message::Component;
 use twilight_model::id::Id;
@@ -258,6 +258,117 @@ fn thread_settings_card_shows_the_resolved_mode_and_greys_a_lock() {
             vec![("in_place".into(), false), ("worktree".into(), true)]
         )
     );
+}
+
+// ---- card threads (`!work`, kanban): always Direct and in place ----
+
+fn store() -> (SessionStore, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = common::store::open(&dir.path().join("bot.db"), &[bot::MIGRATIONS]).unwrap();
+    (SessionStore::new(dir.path(), "anvil", conn), dir)
+}
+
+/// A card thread resolves in place with no row and over a stored `worktree` row, and Direct over
+/// a stored `orchestrator` pick; a plain thread keeps its stored row and the no-row `worktree`.
+#[test]
+fn thread_settings_card_thread_resolves_direct_and_in_place() {
+    let (sessions, _dir) = store();
+    sessions.set_card(7);
+    assert_eq!(resolved_workspace(&sessions, 7), Workspace::InPlace);
+    sessions
+        .with_db(|c| save_workspace(c, 7, Workspace::Worktree, false))
+        .unwrap();
+    sessions
+        .with_db(|c| save(c, 7, Choice::Orchestrator))
+        .unwrap();
+    assert_eq!(resolved_workspace(&sessions, 7), Workspace::InPlace);
+    let stored = sessions.with_db(|c| load(c, 7)).unwrap().mode;
+    assert_eq!(resolve(stored, true, "anvil", true, true), Mode::Direct);
+    assert_eq!(lock(true, "anvil", true, true), Some(Lock::CardThread));
+
+    // A non-card thread: unchanged.
+    assert_eq!(resolved_workspace(&sessions, 8), Workspace::Worktree);
+    sessions
+        .with_db(|c| save_workspace(c, 8, Workspace::InPlace, false))
+        .unwrap();
+    assert_eq!(resolved_workspace(&sessions, 8), Workspace::InPlace);
+    sessions
+        .with_db(|c| save_workspace(c, 8, Workspace::Worktree, false))
+        .unwrap();
+    assert_eq!(resolved_workspace(&sessions, 8), Workspace::Worktree);
+}
+
+/// A card thread refuses a Mode pick, a Workspace pick and the confirm; Start and `!settings`
+/// pass; a plain thread refuses nothing.
+#[test]
+fn thread_settings_card_thread_refuses_switches() {
+    for press in [
+        Press::Pick(Choice::Orchestrator),
+        Press::Workspace(Workspace::Worktree),
+        Press::Confirm,
+    ] {
+        assert!(card_refuses(true, Some(press)), "{press:?}");
+        assert!(!card_refuses(false, Some(press)), "{press:?}");
+    }
+    assert!(!card_refuses(true, Some(Press::Start)));
+    assert!(!card_refuses(true, None));
+}
+
+/// Two renderers agree for a card thread with a stored `worktree` row: the card shows In-place
+/// with both selects greyed and both reasons, and the prompt line is the in-place one.
+#[test]
+fn thread_settings_card_thread_card_and_prompt_line_agree() {
+    let _en = bot::i18n::scoped(bot::i18n::Lang::En);
+    let (sessions, _dir) = store();
+    sessions.set_card(7);
+    sessions
+        .with_db(|c| save_workspace(c, 7, Workspace::Worktree, false))
+        .unwrap();
+    let ws = resolved_workspace(&sessions, 7);
+    let e = Earlier {
+        threads: vec![(602, Workspace::InPlace)],
+        failed: false,
+    };
+    let locked = Space::new(ws, e, false, None).card_locked();
+    assert!(
+        !locked.confirm,
+        "a card thread never asks the collision confirm"
+    );
+    let m = card(7, Mode::Direct, Some(Lock::CardThread), true, None, &locked);
+    assert_eq!(
+        select_at(&m, 0),
+        (
+            true,
+            vec![("orchestrator".into(), false), ("direct".into(), true)]
+        )
+    );
+    assert_eq!(
+        select_at(&m, 1),
+        (
+            true,
+            vec![("in_place".into(), true), ("worktree".into(), false)]
+        )
+    );
+    let text = m.embeds[0].description.clone().unwrap();
+    assert!(text.contains("A card thread always runs Direct"), "{text}");
+    assert!(
+        text.contains("A card thread always works in place"),
+        "{text}"
+    );
+    assert!(text.contains("Workspace: **In-place**"), "{text}");
+    let line = prompt_line(ws, None, &[]).expect("the prompt line agrees: in place");
+    assert!(line.contains("in-place"), "{line}");
+
+    // A plain thread's Workspace select stays enabled.
+    let m = card(
+        8,
+        Mode::Direct,
+        None,
+        true,
+        None,
+        &space(Workspace::Worktree),
+    );
+    assert!(!select_at(&m, 1).0);
 }
 
 // ---- phase 2: workspace (P8, P10) ----

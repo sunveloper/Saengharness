@@ -1505,11 +1505,10 @@ impl Backends {
         crate::thread_settings::config_workspace(&self.d.settings)
     }
 
-    /// The thread's workspace ([`crate::thread_settings::workspace`], the one resolver).
+    /// The thread's workspace ([`crate::thread_settings::resolved_workspace`], the one resolver;
+    /// a card thread is always in place).
     pub fn workspace(&self, channel_id: u64) -> crate::thread_settings::Workspace {
-        self.d
-            .sessions
-            .with_db(|c| crate::thread_settings::workspace(c, channel_id))
+        crate::thread_settings::resolved_workspace(&self.d.sessions, channel_id)
     }
 
     /// (`[orchestrator] enabled`, card thread, profile allows the orchestrator).

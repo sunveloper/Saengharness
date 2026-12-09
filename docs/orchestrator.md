@@ -1106,9 +1106,10 @@ relayed through the orchestrator (a role child refuses a free `send_message`).
 Phase 2 of [thread-settings](designs/thread-settings.md) (P0-P10, built 2026-12-07). A thread is
 `in_place` (every agent edits the repo's checked-out branch, `main` included; no worktree) or
 `worktree` (the flow of [Merge and handover](#merge-and-handover)).
-- Resolver: `bot::thread_settings::workspace(conn, channel)` = the stored
-  `thread_settings.workspace`; no row or a read failure = `worktree`. Card, env, prompt line and
-  multi-item block read it. Migration `WORKSPACE_SCHEMA` adds `workspace` and `collisions_ok`;
+- Resolver: `bot::thread_settings::resolved_workspace(sessions, channel)` (owner 2026-12-09): a
+  card thread = `in_place` always; else the stored `thread_settings.workspace`
+  (`thread_settings::workspace(conn, channel)`, the raw value); no row or a read failure =
+  `worktree`. Card, env, prompt line, multi-item block and `earlier` read it. Migration `WORKSPACE_SCHEMA` adds `workspace` and `collisions_ok`;
   phase-1 rows become `worktree`. New-thread default: [dispatch](dispatch.md) `!settings`.
 - Switch and bind-time row ([workspace-switch](designs/workspace-switch.md), built 2026-12-08):
   `Jobs::run_job` calls `ensure_settings_row` for a repo-binding turn that did not park: row with
@@ -1129,6 +1130,16 @@ Phase 2 of [thread-settings](designs/thread-settings.md) (P0-P10, built 2026-12-
   ([prompt-injections](prompt-injections.md)) ending `Resolve these leftovers yourself: a; b.`.
   The open task is kept; an in-place orchestrator turn runs in the repo, never in its old
   `work_dir` (`phase::work_cwd`). `!work` threads: `WorkHost::ensure_settings_row` -> `JobControl::ensure_thread_row`, same row, no card.
+- Card thread lock (owner 2026-12-09): card thread = `SessionStore::is_card` (`<cid>/card.txt`,
+  written by `card_job::bind`): `!work` threads (`work::host::LiveHost::bind_thread`) and kanban
+  threads. Explorer threads share `card_job::open_repo_thread` but never call `bind`: not card
+  threads. Mode always Direct (`Lock::CardThread`); workspace always `in_place` (resolver above;
+  card threads get no row: `ensure_row_for` and `settings_hold` skip them). Card:
+  `Space::card_locked` shows In-place, greys the Workspace select with `card_workspace_reason()`,
+  never shows the collision confirm. Presses: `thread_settings::card_refuses(is_card, press)`
+  refuses a Mode pick, a Workspace pick and the collision confirm (Start and bare `!settings`
+  pass); nothing stored, card `Note::CardThread`, INFO `op=thread_settings.press outcome=refused
+  reason="card thread"`. Tests `thread_settings::thread_settings_card_thread_*`.
 - Non-git thread repo in place: `on_owner_turn_at` stores no `base_tree` (INFO `orchestrator.workspace` reason=not a git repo, no ERROR); `in_place_notice` says the folder is not a git repo instead of `committed: no` (INFO `orchestrator.handover`).
 - Env: `bot::harness::orchestrator_env` passes `SAENGHARNESS_WORKSPACE=in_place|worktree`
   (`WORKSPACE_ENV`) to every harness turn, orchestrator and base3; children inherit it;

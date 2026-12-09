@@ -1469,12 +1469,16 @@ impl Jobs {
     ) -> Message {
         use crate::thread_settings as ts;
         let sessions = &self.p.shared.sessions;
-        let workspace = shown.unwrap_or_else(|| sessions.with_db(|c| ts::workspace(c, cid)));
+        let card = sessions.is_card(cid);
+        let workspace = shown
+            .filter(|_| !card)
+            .unwrap_or_else(|| ts::resolved_workspace(sessions, cid));
         let collisions_ok = sessions
             .with_db(|c| ts::load(c, cid))
             .is_some_and(|s| s.collisions_ok);
         let branch = self.repo_branch(cid).await;
         let space = ts::Space::new(workspace, earlier, collisions_ok, branch.as_deref());
+        let space = if card { space.card_locked() } else { space };
         ts::card(
             cid,
             self.p.backend.agent_mode(backend, cid),
@@ -1532,7 +1536,7 @@ impl Jobs {
         // P10/D5: never to worktree under an open task; to in-place is never refused (the open
         // task goes to the LLM in the `workspace_switch` line, see `apply_workspace`).
         let switch_refused = |to: Workspace| {
-            let current = sessions.with_db(|c| ts::workspace(c, channel));
+            let current = ts::resolved_workspace(&sessions, channel);
             let refused = to != current
                 && to == Workspace::Worktree
                 && !crate::orchestrator::phase::is_idle(&sessions.dir(channel));
@@ -1551,6 +1555,18 @@ impl Jobs {
         };
         match press {
             None => {}
+            // A card thread (`!work`, kanban) is always Direct and in place: no pick changes it.
+            Some(_) if ts::card_refuses(sessions.is_card(channel), press) => {
+                tracing::info!(
+                    op = "thread_settings.press",
+                    channel,
+                    press = ?press,
+                    outcome = "refused",
+                    reason = "card thread",
+                    "thread settings: card thread stays direct and in place"
+                );
+                note = Some(Note::CardThread);
+            }
             Some(Press::Pick(choice)) => {
                 let before = self.p.backend.agent_mode(backend, channel);
                 // A held thread never ran a turn: its first turn is no switch.
@@ -1609,7 +1625,7 @@ impl Jobs {
             match sessions.with_db(|c| ts::start(c, channel)) {
                 Ok(parked) => {
                     let mode = self.p.backend.agent_mode(backend, channel);
-                    let workspace = sessions.with_db(|c| ts::workspace(c, channel));
+                    let workspace = ts::resolved_workspace(&sessions, channel);
                     tracing::info!(
                         op = "thread_settings.start",
                         channel,
@@ -2258,7 +2274,7 @@ impl Jobs {
         let orchestrated = head.mode == crate::orchestrator::Mode::Orchestrator;
         // The thread's workspace (thread-settings P10, the one resolver the harness env reads too):
         // intake, the multi-item block and the per-turn line follow it.
-        let workspace = sessions.with_db(|c| crate::thread_settings::workspace(c, cid));
+        let workspace = crate::thread_settings::resolved_workspace(&sessions, cid);
         let in_place = workspace == crate::thread_settings::Workspace::InPlace;
         // The open task before this message may open one: the `mode_switch` line names it.
         let task_before = crate::orchestrator::phase::state(&sessions.dir(cid))

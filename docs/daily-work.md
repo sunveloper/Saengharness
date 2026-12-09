@@ -228,7 +228,9 @@ leaves it alone (owner 2026-11-20).
    -> `jobs.ping_new_thread`; test hosts return `""`), ⏳ `กำลังเปิด thread: <label>` embed in
    main, thread created on it, embed deleted; no starter message (`📋 WI #42` is gone). A failed
    ping or a refused create posts one ❌ line in main and the card is `failed` with note `could not
-   open a Discord thread`. Thread (reused when the row has one) named
+   open a Discord thread`. The thread is a card thread (`card_job::bind`): mode Direct and
+   workspace `in_place`, locked (owner 2026-12-09; [orchestrator Workspace](orchestrator.md#workspace)).
+   Thread (reused when the row has one) named
    `[WI-<id>][<backend label>][<session>]` — the id, never
    the title (owner 2026-11-20); label = `thread_naming::label` of the backend before `:`
    (`anvil:<profile>` -> `Anvil`). Backend pinned to `AZDO_BACKEND` + pending repo =
