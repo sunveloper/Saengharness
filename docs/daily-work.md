@@ -55,8 +55,8 @@ leaves it alone (owner 2026-11-20).
   (`open` rows of `azdo_work_approvals`; test `daily_work::the_status_counts_the_cards_waiting_for_approval`).
 - `!work deploy <WI id>` (deploy gate, [design](designs/work-deploy-gate.md)): `Work::rearm_deploy`
   sets the row (status `deploying`, or `failed` with note `deploy: ...`) and every such row with the
-  same `sha` back to `deploying` (note `re-armed by !work deploy`, fresh `updated_at` = new timeout
-  clock), replies `🚀 ตรวจ CI ใหม่: WI #a, WI #b`, then runs one `Work::deploy_tick` (under
+  same `sha` back to `deploying` (note `re-armed by !work deploy`, fresh `updated_at`; the sha's
+  failure notices may post again), replies `🚀 ตรวจ CI ใหม่: WI #a, WI #b`, then runs one `Work::deploy_tick` (under
   `deploy_lock`, never `poll_lock`) in the background. Refused (gate off, bad id, row not a
   deploy row): `❌ <reason>` + WARN
   `work: deploy re-arm refused`. Test `daily_work::deploy_command_rearms_a_failed_row`.
@@ -326,14 +326,20 @@ leaves it alone (owner 2026-11-20).
    `completed` is cached on the worker (`deploy_stages`, keyed by its listed `status/result` so a
    re-run reads again; dropped when the build leaves the list). Stage not in the timeline: WARN
    `work: deploy stage not found build= stage= records=<type:name,..>` once per build (check
-   `[azdo] deploy_stage`). Pure `work::deploy_verdict` decides: Pass = any containing
-   build's stage `succeeded`; Wait = any not ended, or canceled/skipped only, or none yet; Fail =
-   all ended, none green, one failed (a build without the stage record counts when the build
-   result is `failed`); blame = oldest failed: own (oldest containing) build = `this card`, else
+   `[azdo] deploy_stage`). Pure `work::deploy_verdict` decides (owner 2026-12-09: wait until
+   green; no fail, no timeout, no re-run): Pass = the stage `succeeded` on ANY containing build
+   (own or someone else's later build; a later failure does not undo it); else Wait, forever. The
+   only exits of a `deploying` row: a green containing build, or `!work deploy <id>`. Pure
+   `work::deploy_failures` lists the containing builds that ended failed (stage completed and not
+   canceled/skipped, or no stage record and build result `failed`), oldest first, each with the
+   culprit of the oldest failed one: own (oldest containing) build = `this card`, else
    `broken after WI #<id> (sha <9 chars>)` (`Work::blame`: the row whose `sha` prefixes that
-   `sourceVersion`) or `broken after sha <9>`. Timeout = running time since the newest containing
-   build's `startTime` >= `deploy_timeout_s`; queue timeout = no containing build, or the newest
-   has no `startTime`, `deploy_queue_timeout_s` after arm (`updated_at`). Pass: `deploy_review` =
+   `sourceVersion`) or `broken after sha <9>`. On Wait, `Work::deploy_build_failed` reports each
+   once per `(sha, build)` (`deploy_failed_seen` set, in memory, cleared by `forget_deploy` on
+   pass or re-arm): INFO `work: deploy build failed, waiting ids= sha= build= result= blame=`, thread
+   `⚠️ CI stage "<stage>" failed in build <id> (`<result>` · <blame>)` + commit + build URL
+   (`{org}/{project}/_build/results?buildId=<id>`) + `The card keeps waiting for a green build
+   with this commit, or `!work deploy <id>``; the row stays `deploying`, cards untouched. Pass: `deploy_review` =
    `send_to_review` with `review_fields` on bug children (`prompt::is_bug` on the row's type), one
    `Azdo::set_review` PATCH per child, rows `codes_review` (rev read back, note cleared), thread
    `### 🔍 ส่งรีวิวแล้ว — WI #a, WI #b` + build link; one build moving 2+ cards in one tick also
@@ -346,25 +352,8 @@ leaves it alone (owner 2026-11-20).
    `{"status":"cancelling"}`; ok: INFO `work: deploy build cancelled` + thread `🛑 build <id>
    cancelled after <deploy_stage> passed`; error: WARN `work: deploy cancel failed` (`next=`), no
    retry, 401/403 posts the 🔑 notice; not own/completed: INFO `work: deploy cancel skipped`.
-   Retry ([retry design](designs/work-deploy-retry.md)), before `deploy_verdict`, only when no
-   read build is green: `Work::deploy_retry` per containing build read this tick that is
-   `completed`/`failed`; `Azdo::build_stage` returns `azdo::Timeline { stage, failed, names }`
-   (`azdo::failed_records`: every `result=failed` record, `attempt` (absent = 1), `issues[]`
-   of type `error`); `work::transient` = every failed `Task` record has an error message
-   containing (any case) one of `deploy_retry_patterns`, no Task or no message = not transient.
-   Highest failed `attempt` <= `deploy_retry_max` (0 = off): `Azdo::retry_build` = `PATCH
-   _apis/build/builds/<id>?retry=true` body `{}` once per `(build, attempt)` (`deploy_retried`
-   set, in memory), stage cache entry dropped, INFO `work: deploy build retried build= attempt=
-   max= reason=<pattern>`, thread `🔁 build <id> failed on <record>: <message cut to 200>;
-   re-running failed jobs (<n>/<max>)`; the build goes to `deploy_verdict` as running (status and
-   stage `retrying`) so the verdict is Wait. Over the limit: INFO `work: deploy retry limit
-   reached`, the Fail note adds ` · transient error, retried <max> times`. Re-run error: WARN
-   `work: deploy retry failed` (`next=`; 401/403 posts the 🔑 notice), the Fail note adds
-   ` · retry failed: <error cut to 200>`. Tests `daily_work::deploy_retry_*`.
-   Fail: rows `failed` note
-   `deploy: <result|timeout|queue timeout>[ · <retry note>] build <id|none>[ · <blame>]`,
-   ERROR `work: deploy gate failed` (`blame=`), thread `❌ CI stage ... ไม่ผ่าน` + build URL
-   (`{org}/{project}/_build/results?buildId=<id>`) + `!work deploy <id>` hint; cards untouched.
+   The build re-run (retry) feature and both deploy timeout keys (running and queue) were
+   removed (owner 2026-12-09; [retry design](designs/work-deploy-retry.md) superseded).
    Wait: INFO `work: deploy wait` only when the `builds=<id>/<status>/<state:result>,..` string
    changes. Timeline read error: WARN `work: builds read failed`, that build counts as running
    (401/403 also posts the one 🔑 notice). Gate turned off with rows still `deploying`: next tick
@@ -479,15 +468,11 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   `code_review_state` `Code Review`; `done_state` `Done`;  `impediment_states` `["Impediment"]`; `max_attempts` 3 (1..10).
 - Deploy gate (step 8b): `deploy_pipeline_id` 0 (= off; AzDO build definition id), `deploy_stage`
   `Deploy Dev to Gitops Repo` (the timeline record name: the Stage's display name in the run
-  view, not the step inside it), `deploy_timeout_s` 3600 (running time of the newest
-  containing build), `deploy_queue_timeout_s` 7200 (arm to first containing build started),
-  `deploy_poll_seconds` 60 (watcher interval, 10..86400), `review_fields`
+  view, not the step inside it), no timeout (a row waits until a green containing build or
+  `!work deploy <id>`), `deploy_poll_seconds` 60 (watcher interval, 10..86400), `review_fields`
   `Custom.Fixedstatus=2-Ready to test;Custom.RootCauseValue=Coding Issue` (`ref=value;..`, bug
   children only, empty = state only), `deploy_cancel_after_pass` false (cancel the card's own
-  build after the gate passes; PAT needs `Build (Read & execute)`), `deploy_retry_max` 3 (0..100,
-  0 = off; re-runs of a build's failed jobs on a transient error), `deploy_retry_patterns`
-  `["SonarQube Server: Error while executing task Analyze"]` (plain substrings, any case; the
-  list is read comma-separated, so a pattern holds no comma). Gate on: the PAT needs
+  build after the gate passes; PAT needs `Build (Read & execute)`). Gate on: the PAT needs
   `Build (Read)` too.
 - `backend` default `anvil:opencode_glm53flash` (owner 2026-11-20: Anvil, provider `OpenCode Go
   (Subscription)`, model `GLM-5.3-Flash`; that provider declares no `efforts`, so there is no effort

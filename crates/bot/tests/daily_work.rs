@@ -6179,10 +6179,10 @@ async fn deploy_stage_succeeded_writes_state_and_fields_on_a_bug_and_state_only_
 }
 
 #[tokio::test]
-async fn deploy_stage_failed_fails_the_rows_and_leaves_the_cards() {
+async fn deploy_stage_failed_posts_once_and_the_rows_keep_waiting() {
     let (_tmp, clone) = repo();
     let head = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
-    let (fake, _) = deploy_server(
+    let (fake, shared) = deploy_server(
         Board::default(),
         pipeline(&head, "completed", Some("failed")),
     );
@@ -6194,48 +6194,41 @@ async fn deploy_stage_failed_fails_the_rows_and_leaves_the_cards() {
         store.clone(),
         tmp,
     );
+    let log = fake::captured();
+    r.work.deploy_tick().await;
     r.work.deploy_tick().await;
     for id in [42, 43] {
         let row = store.get(id).unwrap();
-        assert_eq!(row.status, work::FAILED, "{row:?}");
-        assert_eq!(
-            row.note.as_deref(),
-            Some("deploy: failed build 501 · this card"),
-            "its own build failed: the card is the suspect"
-        );
+        assert_eq!(row.status, work::DEPLOYING, "{row:?}");
     }
     assert!(patch_bodies(&fake).is_empty(), "cards untouched");
-    let texts = r.texts();
+    let notices: Vec<String> = r
+        .sent()
+        .into_iter()
+        .map(|(_, t)| t)
+        .filter(|t| t.contains("_build/results?buildId=501"))
+        .collect();
+    assert_eq!(notices.len(), 1, "one notice per (sha, build): {notices:?}");
     assert!(
-        texts.contains("_build/results?buildId=501") && texts.contains("`!work deploy 42`"),
-        "{texts}"
+        notices[0].contains("this card") && notices[0].contains("`!work deploy 42`"),
+        "{notices:?}"
     );
-}
-
-#[tokio::test]
-async fn deploy_wait_past_the_timeout_fails_the_rows() {
-    let (_tmp, clone) = repo();
-    let (fake, _) = deploy_server(Board::default(), azdo_fake::Pipeline::default());
-    let (tmp, store) = store();
-    let head = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
-    deploying_rows(&store, &head);
-    // v2: no containing build at all is the queue timeout (deploy_timeout_s is running time).
-    let cfg = gate_cfg(
-        &fake.url,
-        &clone,
-        &[
-            ("AZDO_DEPLOY_TIMEOUT_S", "0"),
-            ("AZDO_DEPLOY_QUEUE_TIMEOUT_S", "0"),
+    let infos = log
+        .borrow()
+        .iter()
+        .filter(|l| l.contains("work: deploy build failed, waiting"))
+        .count();
+    assert_eq!(infos, 1, "{:?}", log.borrow());
+    // A later build containing the commit (anyone's) goes green: the rows pass.
+    *shared.lock().unwrap() = azdo_fake::Pipeline {
+        builds: vec![
+            azdo_fake::build_json(502, "completed", "succeeded", &head),
+            azdo_fake::build_json(501, "completed", "failed", &head),
         ],
-    );
-    let r = rig_on(cfg, Host::plans(), store.clone(), tmp);
+        timelines: vec![green_timeline(502)],
+    };
     r.work.deploy_tick().await;
-    let row = store.get(42).unwrap();
-    assert_eq!(
-        (row.status.as_str(), row.note.as_deref()),
-        (work::FAILED, Some("deploy: queue timeout build none"))
-    );
-    assert!(patch_bodies(&fake).is_empty());
+    assert_eq!(store.get(42).unwrap().status, work::CODES_REVIEW);
 }
 
 #[tokio::test]
@@ -6287,7 +6280,7 @@ async fn deploy_command_rearms_a_failed_row() {
         tmp,
     );
     r.work.deploy_tick().await;
-    assert_eq!(store.get(42).unwrap().status, work::FAILED);
+    assert_eq!(store.get(42).unwrap().status, work::DEPLOYING);
     *shared.lock().unwrap() = pipeline(&head, "completed", Some("succeeded"));
     r.work.handle_command(Id::new(MAIN), "deploy 42").await;
     r.work.join_background().await;
@@ -6329,23 +6322,18 @@ fn v2_stage(state: &str, result: &str) -> Option<azdo::StageState> {
 
 const V2_START: &str = "2026-12-08T03:00:00Z";
 
-/// `V2_START` plus `secs`, as unix seconds.
-fn v2_at(secs: f64) -> f64 {
-    chrono::DateTime::parse_from_rfc3339(V2_START)
-        .unwrap()
-        .timestamp() as f64
-        + secs
+fn v2_verdict(containing: &[(azdo::Build, Option<azdo::StageState>)]) -> work::DeployVerdict {
+    work::deploy_verdict(containing)
 }
 
-fn v2_verdict(containing: &[(azdo::Build, Option<azdo::StageState>)]) -> work::DeployVerdict {
-    // Armed just now, 10 s after the builds started: no clock runs out.
-    work::deploy_verdict(
-        containing,
-        v2_at(0.0),
-        v2_at(10.0),
-        Duration::from_secs(3600),
-        Duration::from_secs(7200),
-    )
+/// `(build, culprit)` of every failure [`work::deploy_failures`] reports.
+fn v2_failures(
+    containing: &[(azdo::Build, Option<azdo::StageState>)],
+) -> Vec<(i64, work::Culprit)> {
+    work::deploy_failures(containing)
+        .into_iter()
+        .map(|f| (f.build, f.culprit))
+        .collect()
 }
 
 #[test]
@@ -6377,39 +6365,41 @@ fn deploy_v2_verdict_table() {
     // Canceled / skipped alone: a newer build will contain the sha.
     assert_eq!(v2_verdict(&[done(1, "aaa", "canceled")]), V::Wait);
     assert_eq!(v2_verdict(&[done(1, "aaa", "skipped")]), V::Wait);
-    // All failed: the oldest failed build is the culprit; own = this card.
+    // All failed: still Wait (owner 2026-12-09); the oldest failed build is the culprit.
+    let all_red = [done(2, "bbb", "failed"), done(1, "aaa", "failed")];
+    assert_eq!(v2_verdict(&all_red), V::Wait);
     assert_eq!(
-        v2_verdict(&[done(2, "bbb", "failed"), done(1, "aaa", "failed")]),
-        V::Fail {
-            build: Some(1),
-            result: "failed".into(),
-            culprit: Culprit::Own
-        }
+        v2_failures(&all_red),
+        [(1, Culprit::Own), (2, Culprit::Own)]
     );
     // Own canceled, a later one failed: broken after that later commit.
+    let later_red = [done(2, "bbb", "failed"), done(1, "aaa", "canceled")];
+    assert_eq!(v2_verdict(&later_red), V::Wait);
+    assert_eq!(v2_failures(&later_red), [(2, Culprit::Later("bbb".into()))]);
+    // An old build failed, a newer containing build (someone else's commit) is green: Pass.
     assert_eq!(
-        v2_verdict(&[done(2, "bbb", "failed"), done(1, "aaa", "canceled")]),
-        V::Fail {
-            build: Some(2),
-            result: "failed".into(),
-            culprit: Culprit::Later("bbb".into())
-        }
+        v2_verdict(&[done(2, "bbb", "succeeded"), done(1, "aaa", "failed")]),
+        V::Pass { build: 2 }
     );
-    // A build that died before the stage (no record) and ended failed counts as failed.
+    // A build that died before the stage (no record) and ended failed is reported, rows wait.
+    let died = [(
+        azdo::Build {
+            result: "failed".into(),
+            ..v2_build(1, "completed", "aaa", V2_START)
+        },
+        None,
+    )];
+    assert_eq!(v2_verdict(&died), V::Wait);
     assert_eq!(
-        v2_verdict(&[(
-            azdo::Build {
-                result: "failed".into(),
-                ..v2_build(1, "completed", "aaa", V2_START)
-            },
-            None
-        )]),
-        V::Fail {
-            build: Some(1),
+        work::deploy_failures(&died),
+        [work::DeployFailure {
+            build: 1,
             result: "failed".into(),
             culprit: Culprit::Own
-        }
+        }]
     );
+    // Canceled / running / queued builds are no failure.
+    assert!(v2_failures(&[done(1, "aaa", "canceled"), queued(2, "bbb")]).is_empty());
     // Queued or running: wait, even beside a failed one.
     assert_eq!(v2_verdict(&[queued(2, "bbb")]), V::Wait);
     assert_eq!(
@@ -6421,49 +6411,18 @@ fn deploy_v2_verdict_table() {
 }
 
 #[test]
-fn deploy_v2_verdict_timeouts_count_running_time_not_queue_time() {
-    use work::{Culprit, DeployVerdict as V};
-    let hour = Duration::from_secs(3600);
-    let two_hours = Duration::from_secs(7200);
+fn deploy_v2_verdict_has_no_clock_and_waits_forever() {
+    use work::DeployVerdict as V;
+    // Started years ago, still running; no build at all; queued with no startTime: Wait.
     let running = [(
-        v2_build(5, "inProgress", "aaa", V2_START),
+        v2_build(5, "inProgress", "aaa", "2020-01-01T00:00:00Z"),
         v2_stage("inProgress", ""),
     )];
-    // Armed 3 h before the build started (queued behind others): the running clock is 59 min.
+    assert_eq!(v2_verdict(&running), V::Wait);
+    assert_eq!(v2_verdict(&[]), V::Wait);
     assert_eq!(
-        work::deploy_verdict(&running, v2_at(-10_800.0), v2_at(3540.0), hour, two_hours),
+        v2_verdict(&[(v2_build(6, "notStarted", "aaa", ""), None)]),
         V::Wait
-    );
-    assert_eq!(
-        work::deploy_verdict(&running, v2_at(0.0), v2_at(3600.0), hour, two_hours),
-        V::Fail {
-            build: Some(5),
-            result: "timeout".into(),
-            culprit: Culprit::None
-        }
-    );
-    // No containing build within the queue timeout of arm.
-    assert_eq!(
-        work::deploy_verdict(&[], v2_at(0.0), v2_at(7199.0), hour, two_hours),
-        V::Wait
-    );
-    assert_eq!(
-        work::deploy_verdict(&[], v2_at(0.0), v2_at(7200.0), hour, two_hours),
-        V::Fail {
-            build: None,
-            result: "queue timeout".into(),
-            culprit: Culprit::None
-        }
-    );
-    // A containing build still queued (no startTime) past the queue timeout fails too.
-    let queued = [(v2_build(6, "notStarted", "aaa", ""), None)];
-    assert_eq!(
-        work::deploy_verdict(&queued, v2_at(0.0), v2_at(7200.0), hour, two_hours),
-        V::Fail {
-            build: Some(6),
-            result: "queue timeout".into(),
-            culprit: Culprit::None
-        }
     );
 }
 
@@ -6503,19 +6462,12 @@ fn deploy_v2_design_examples_b1_b2_b3() {
         judge(run(1), green(2), run(3)),
         (V::Pass { build: 2 }, V::Pass { build: 2 }, V::Wait)
     );
-    // b3 red, b2 green: A and B pass, C fails on its own build.
+    // b3 red, b2 green: A and B pass, C waits (its own build failed: blamed on C).
     assert_eq!(
         judge(green(1), green(2), red(3)),
-        (
-            V::Pass { build: 2 },
-            V::Pass { build: 2 },
-            V::Fail {
-                build: Some(3),
-                result: "failed".into(),
-                culprit: Culprit::Own
-            }
-        )
+        (V::Pass { build: 2 }, V::Pass { build: 2 }, V::Wait)
     );
+    assert_eq!(v2_failures(&[red(3)]), [(3, Culprit::Own)]);
     // b2 red (B broke it), b3 green (C fixed it): all pass.
     assert_eq!(
         judge(green(1), red(2), green(3)),
@@ -6755,215 +6707,6 @@ async fn deploy_cancel_403_warns_keeps_code_review_and_never_retries() {
     r.work.deploy_tick().await;
     assert_eq!(azdo_fake::cancels(&fake.requests()), [501]);
     assert!(!r.texts().contains("🛑"), "{}", r.texts());
-}
-
-// ── Deploy retry (docs/designs/work-deploy-retry.md) ──
-
-const SONAR: &str = "SonarQube Server: Error while executing task Analyze";
-
-/// Build 501 on `sha`, completed and failed, with `records` as its timeline.
-fn failed_pipeline(sha: &str, records: Vec<Value>) -> azdo_fake::Pipeline {
-    azdo_fake::Pipeline {
-        builds: vec![azdo_fake::build_json(501, "completed", "failed", sha)],
-        timelines: vec![(501, records)],
-    }
-}
-
-/// The SonarQube Task failure of run `attempt` (its Job fails with it, no issue of its own).
-fn sonar_records(attempt: i64) -> Vec<Value> {
-    vec![
-        azdo_fake::failed_record_json("Job", "Build", attempt, &[]),
-        azdo_fake::failed_record_json(
-            "Task",
-            "SonarQubeAnalyze",
-            attempt,
-            // Any case matches the pattern.
-            &["[ERROR] SONARQUBE SERVER: error while executing task analyze: 502"],
-        ),
-    ]
-}
-
-/// A server answering the swappable `pipeline` and every re-run call with HTTP `status`.
-fn retry_server(
-    pipeline: azdo_fake::Pipeline,
-    status: u16,
-) -> (FakeAzdo, Arc<Mutex<azdo_fake::Pipeline>>) {
-    let shared = Arc::new(Mutex::new(pipeline));
-    let read = shared.clone();
-    let handler = Board::default().handler();
-    let fake = FakeAzdo::start(move |req: &Request| {
-        let pipeline = read.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        azdo_fake::retry_reply(req, status)
-            .or_else(|| pipeline.reply(req))
-            .unwrap_or_else(|| handler(req))
-    });
-    (fake, shared)
-}
-
-/// One deploy tick on row 60 deploying on HEAD with build 501 failing with `records`.
-async fn retry_tick(
-    records: Vec<Value>,
-    status: u16,
-    more: &[(&str, &str)],
-) -> (
-    Rig,
-    FakeAzdo,
-    Arc<Mutex<azdo_fake::Pipeline>>,
-    tempfile::TempDir,
-    String,
-) {
-    let (tmp_repo, clone) = repo();
-    let head = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
-    let (fake, shared) = retry_server(failed_pipeline(&head, records), status);
-    let (tmp, store) = store();
-    deploying_row(&store, 60, &head);
-    let r = rig_on(gate_cfg(&fake.url, &clone, more), Host::plans(), store, tmp);
-    r.work.deploy_tick().await;
-    // The repo dir lives as long as the caller holds it (later ticks read it).
-    (r, fake, shared, tmp_repo, head)
-}
-
-#[test]
-fn deploy_retry_transient_needs_every_failed_task_to_match() {
-    let failed = azdo::failed_records(&json!({"records": sonar_records(2)}));
-    assert_eq!(failed.len(), 2);
-    assert_eq!((failed[1].kind.as_str(), failed[1].attempt), ("Task", 2));
-    let patterns = vec![SONAR.to_owned()];
-    assert_eq!(work::transient(&failed, &patterns).as_deref(), Some(SONAR));
-    let mut more = failed.clone();
-    more.push(azdo::FailedRecord {
-        name: "Unit tests".into(),
-        kind: "Task".into(),
-        attempt: 1,
-        errors: vec!["1 test failed".into()],
-    });
-    assert!(work::transient(&more, &patterns).is_none());
-    assert!(work::transient(&failed, &[]).is_none(), "no pattern");
-    assert!(work::transient(&[], &patterns).is_none(), "no failed Task");
-}
-
-#[tokio::test]
-async fn deploy_retry_sonar_failure_is_rerun_and_the_row_stays_deploying() {
-    let log = fake::captured();
-    let (r, fake, _, _, _) = retry_tick(sonar_records(1), 200, &[]).await;
-    assert_eq!(r.store.get(60).unwrap().status, work::DEPLOYING);
-    let reqs = fake.requests();
-    assert_eq!(azdo_fake::retries(&reqs), [501]);
-    assert!(azdo_fake::cancels(&reqs).is_empty());
-    let call = reqs
-        .iter()
-        .find(|q| azdo_fake::retry_id(q).is_some())
-        .unwrap();
-    assert_eq!(call.body.trim(), "{}");
-    assert!(call.query("api-version").is_some(), "{}", call.target);
-    let texts = r.texts();
-    assert!(
-        texts.contains("🔁") && texts.contains("SonarQubeAnalyze") && texts.contains("(1/3)"),
-        "{texts}"
-    );
-    assert!(
-        log.borrow()
-            .iter()
-            .any(|l| l.contains("work: deploy build retried")),
-        "{:?}",
-        log.borrow()
-    );
-}
-
-#[tokio::test]
-async fn deploy_retry_rerun_build_goes_green_and_moves_to_code_review() {
-    let (r, fake, shared, _repo, head) = retry_tick(sonar_records(1), 200, &[]).await;
-    assert_eq!(r.store.get(60).unwrap().status, work::DEPLOYING);
-    // AzDO re-runs the failed jobs under the same build id, which then passes.
-    *shared.lock().unwrap() = azdo_fake::Pipeline {
-        builds: vec![azdo_fake::build_json(501, "completed", "succeeded", &head)],
-        timelines: vec![green_timeline(501)],
-    };
-    r.work.deploy_tick().await;
-    assert_eq!(r.store.get(60).unwrap().status, work::CODES_REVIEW);
-    assert_eq!(azdo_fake::retries(&fake.requests()), [501]);
-}
-
-#[tokio::test]
-async fn deploy_retry_limit_reached_fails_the_row_with_the_note() {
-    let (r, fake, _, _, _) = retry_tick(sonar_records(4), 200, &[]).await;
-    let row = r.store.get(60).unwrap();
-    assert_eq!(row.status, work::FAILED, "{row:?}");
-    assert!(
-        row.note
-            .as_deref()
-            .is_some_and(|n| n.contains("transient error, retried 3 times")),
-        "{row:?}"
-    );
-    assert!(azdo_fake::retries(&fake.requests()).is_empty());
-}
-
-#[tokio::test]
-async fn deploy_retry_sonar_next_to_a_failed_test_is_not_rerun() {
-    let mut records = sonar_records(1);
-    records.push(azdo_fake::failed_record_json(
-        "Task",
-        "Unit tests",
-        1,
-        &["Error: 1 test(s) failed"],
-    ));
-    let (r, fake, _, _, _) = retry_tick(records, 200, &[]).await;
-    assert_eq!(r.store.get(60).unwrap().status, work::FAILED);
-    assert!(azdo_fake::retries(&fake.requests()).is_empty());
-}
-
-#[tokio::test]
-async fn deploy_retry_failure_without_an_error_message_is_not_rerun() {
-    let records = vec![azdo_fake::failed_record_json("Task", "Build", 1, &[])];
-    let (r, fake, _, _, _) = retry_tick(records, 200, &[]).await;
-    assert_eq!(r.store.get(60).unwrap().status, work::FAILED);
-    assert!(azdo_fake::retries(&fake.requests()).is_empty());
-}
-
-#[tokio::test]
-async fn deploy_retry_403_warns_and_fails_the_row() {
-    let log = fake::captured();
-    let (r, fake, _, _, _) = retry_tick(sonar_records(1), 403, &[]).await;
-    let row = r.store.get(60).unwrap();
-    assert_eq!(row.status, work::FAILED, "{row:?}");
-    assert!(
-        row.note
-            .as_deref()
-            .is_some_and(|n| n.contains("retry failed")),
-        "{row:?}"
-    );
-    assert_eq!(azdo_fake::retries(&fake.requests()), [501]);
-    assert!(
-        log.borrow()
-            .iter()
-            .any(|l| l.contains("work: deploy retry failed")),
-        "{:?}",
-        log.borrow()
-    );
-    assert!(!r.texts().contains("🔁"), "{}", r.texts());
-}
-
-#[tokio::test]
-async fn deploy_retry_max_zero_turns_it_off() {
-    let (r, fake, _, _, _) =
-        retry_tick(sonar_records(1), 200, &[("AZDO_DEPLOY_RETRY_MAX", "0")]).await;
-    assert_eq!(r.store.get(60).unwrap().status, work::FAILED);
-    assert!(azdo_fake::retries(&fake.requests()).is_empty());
-}
-
-#[tokio::test]
-async fn deploy_retry_sends_one_patch_per_attempt_across_ticks() {
-    // AzDO still lists the build failed at attempt 1 on the next tick (re-run not visible yet).
-    let (r, fake, _, _repo, _) = retry_tick(sonar_records(1), 200, &[]).await;
-    r.work.deploy_tick().await;
-    assert_eq!(r.store.get(60).unwrap().status, work::DEPLOYING);
-    let reqs = fake.requests();
-    assert_eq!(azdo_fake::retries(&reqs), [501]);
-    let reads = reqs
-        .iter()
-        .filter(|q| q.path().ends_with("/builds/501/timeline"))
-        .count();
-    assert_eq!(reads, 2, "a retrying build is read again every tick");
 }
 
 #[tokio::test]
@@ -7232,29 +6975,28 @@ async fn deploy_v2_later_build_failure_blames_the_later_card() {
         tmp,
     );
     r.work.deploy_tick().await;
-    let note = |id| store.get(id).unwrap().note.unwrap_or_default();
-    assert_eq!(store.get(60).unwrap().status, work::FAILED);
-    assert_eq!(
-        note(60),
-        format!(
-            "deploy: failed build 502 · broken after WI #61 (sha {})",
-            &b[..9]
-        )
+    // Both rows wait; the one notice for build 502 on A's sha blames the later card.
+    for id in [60, 61] {
+        assert_eq!(store.get(id).unwrap().status, work::DEPLOYING);
+    }
+    let texts = r.texts();
+    assert!(
+        texts.contains(&format!("broken after WI #61 (sha {})", &b[..9])),
+        "{texts}"
     );
-    assert_eq!(note(61), "deploy: failed build 502 · this card");
+    assert!(texts.contains("this card"), "{texts}");
 }
 
 #[tokio::test]
-async fn deploy_v2_running_past_the_timeout_fails_the_rows() {
+async fn deploy_v2_old_build_running_and_no_build_never_fail_the_rows() {
     let (_tmp, clone) = repo();
     let head = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
-    let (fake, _) = deploy_server(
+    let mut build = azdo_fake::build_json(501, "inProgress", "", &head);
+    build["startTime"] = json!("2020-01-01T00:00:00.000Z");
+    let (fake, shared) = deploy_server(
         Board::default(),
         azdo_fake::Pipeline {
-            builds: vec![azdo_fake::started(
-                azdo_fake::build_json(501, "inProgress", "", &head),
-                "2020-01-01T00:00:00.000Z",
-            )],
+            builds: vec![build],
             timelines: vec![(
                 501,
                 vec![azdo_fake::record_json(
@@ -7275,24 +7017,8 @@ async fn deploy_v2_running_past_the_timeout_fails_the_rows() {
         tmp,
     );
     r.work.deploy_tick().await;
-    let row = store.get(42).unwrap();
-    assert_eq!(
-        (row.status.as_str(), row.note.as_deref()),
-        (work::FAILED, Some("deploy: timeout build 501")),
-        "started years ago: running time past deploy_timeout_s"
-    );
-}
-
-#[tokio::test]
-async fn deploy_v2_queue_timeout_fails_only_after_its_own_clock() {
-    let (_tmp, clone) = repo();
-    let head = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
-    let (fake, _) = deploy_server(Board::default(), azdo_fake::Pipeline::default());
-    let (tmp, store) = store();
-    deploying_rows(&store, &head);
-    // deploy_timeout_s 0 no longer fails a row with no build: that is the queue clock's job.
-    let cfg = gate_cfg(&fake.url, &clone, &[("AZDO_DEPLOY_TIMEOUT_S", "0")]);
-    let r = rig_on(cfg, Host::plans(), store.clone(), tmp);
+    assert_eq!(store.get(42).unwrap().status, work::DEPLOYING);
+    *shared.lock().unwrap() = azdo_fake::Pipeline::default();
     r.work.deploy_tick().await;
     assert_eq!(store.get(42).unwrap().status, work::DEPLOYING);
     assert!(patch_bodies(&fake).is_empty());

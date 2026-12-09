@@ -1,6 +1,7 @@
 # Retry a build that failed for an infrastructure reason
 
-Owner 2026-12-09. Status: implemented 2026-12-09 (see Deviations). Builds on [work-deploy-decouple](work-deploy-decouple.md) and
+Owner 2026-12-09. Status: superseded (owner 2026-12-09): retry removed, see daily-work deploy gate.
+Was: implemented 2026-12-09 (see Deviations). Builds on [work-deploy-decouple](work-deploy-decouple.md) and
 [work-deploy-cancel](work-deploy-cancel.md).
 
 ## Problem

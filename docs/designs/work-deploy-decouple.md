@@ -2,6 +2,9 @@
 
 Owner 2026-12-09. Status: implemented (2026-12-09). Builds on [work-deploy-gate](work-deploy-gate.md) and
 [work-sprint-batch](work-sprint-batch.md).
+Owner 2026-12-09: the Fail and timeout rules below (`deploy_timeout_s`, `deploy_queue_timeout_s`)
+were replaced by wait-until-green (docs/daily-work.md step 8b): a row passes on any green
+containing build, a failed build only posts one notice, else it waits until `!work deploy <id>`.
 
 ## Finding (code trace, 2026-12-09)
 - The proposed "intermediate status" already exists: `run` merges, pushes, then `arm_deploy` sets

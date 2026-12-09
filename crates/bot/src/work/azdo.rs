@@ -448,55 +448,13 @@ impl StageState {
     }
 }
 
-/// One timeline record whose `result` is `failed` (docs/designs/work-deploy-retry.md).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct FailedRecord {
-    pub name: String,
-    /// `Stage` / `Phase` / `Job` / `Task`.
-    pub kind: String,
-    /// AzDO's run number of the record: 1 = first run, 2 = first re-run (absent = 1).
-    pub attempt: i64,
-    /// The `message` of every `issues[]` entry of type `error`, non-empty, in order.
-    pub errors: Vec<String>,
-}
-
 /// What the deploy gate reads from one build timeline ([`Azdo::build_stage`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Timeline {
     /// The configured stage's record ([`stage_from_timeline`]); None = no such record (yet).
     pub stage: Option<StageState>,
-    /// Every failed record ([`failed_records`]).
-    pub failed: Vec<FailedRecord>,
     /// [`timeline_names`]: the not-found hint.
     pub names: String,
-}
-
-/// Every record of a build timeline whose `result` is `failed` (any case), in record order.
-pub fn failed_records(reply: &Value) -> Vec<FailedRecord> {
-    let text = |v: &Value| v.as_str().unwrap_or("").trim().to_owned();
-    values(reply, "records")
-        .iter()
-        .filter(|r| {
-            r["result"]
-                .as_str()
-                .is_some_and(|s| s.trim().eq_ignore_ascii_case("failed"))
-        })
-        .map(|r| FailedRecord {
-            name: text(&r["name"]),
-            kind: text(&r["type"]),
-            attempt: opt_int(&r["attempt"]).unwrap_or(1), // silent-ok: AzDO omits it on a first run
-            errors: values(r, "issues")
-                .iter()
-                .filter(|i| {
-                    i["type"]
-                        .as_str()
-                        .is_some_and(|t| t.trim().eq_ignore_ascii_case("error"))
-                })
-                .map(|i| text(&i["message"]))
-                .filter(|m| !m.is_empty())
-                .collect(),
-        })
-        .collect()
 }
 
 /// The `value` list of a builds reply, in the API's order; a row without an id is skipped.
@@ -1095,8 +1053,8 @@ impl Azdo {
         Ok(to_builds(&reply))
     }
 
-    /// Build `build_id`'s timeline: the `stage` record, the failed records and the record names
-    /// ([`Timeline`]), from one read.
+    /// Build `build_id`'s timeline: the `stage` record and the record names ([`Timeline`]), from
+    /// one read.
     pub async fn build_stage(&self, build_id: i64, stage: &str) -> Result<Timeline, AzdoError> {
         self.require()?;
         let url = format!(
@@ -1107,23 +1065,8 @@ impl Azdo {
         let reply = self.call(Method::GET, &url, None).await?;
         Ok(Timeline {
             stage: stage_from_timeline(&reply, stage),
-            failed: failed_records(&reply),
             names: timeline_names(&reply),
         })
-    }
-
-    /// Re-runs the failed jobs of build `build_id` (`PATCH ?retry=true`, body `{}`; the build
-    /// keeps its id; needs PAT scope `Build (Read & execute)`, docs/designs/work-deploy-retry.md).
-    pub async fn retry_build(&self, build_id: i64) -> Result<(), AzdoError> {
-        self.require()?;
-        let url = format!(
-            "{}?{}",
-            self.api_url(false, &format!("build/builds/{build_id}")),
-            query(&[("retry", "true"), ("api-version", &self.cfg.api_version)])
-        );
-        self.call(Method::PATCH, &url, Some(&json!({})))
-            .await
-            .map(|_| ())
     }
 
     /// Cancels build `build_id` (`PATCH {"status":"cancelling"}`; needs PAT scope

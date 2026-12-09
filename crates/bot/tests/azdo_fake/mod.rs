@@ -349,9 +349,9 @@ pub fn cancel_reply(req: &Request, status: u16) -> Option<Reply> {
     cancel_id(req).map(|_| (status, "application/json".to_owned(), "{}".to_owned()))
 }
 
-/// The build id of a cancel call; None for any other request (a re-run call included).
+/// The build id of a cancel call; None for any other request.
 pub fn cancel_id(req: &Request) -> Option<i64> {
-    if req.method != "PATCH" || req.query("retry").is_some() {
+    if req.method != "PATCH" {
         return None;
     }
     let (_, id) = req.path().split_once("/_apis/build/builds/")?;
@@ -363,38 +363,6 @@ pub fn cancels(requests: &[Request]) -> Vec<i64> {
     requests.iter().filter_map(cancel_id).collect()
 }
 
-/// The build id of a re-run call (`PATCH _apis/build/builds/<id>?retry=true`,
-/// docs/designs/work-deploy-retry.md); None for any other request.
-pub fn retry_id(req: &Request) -> Option<i64> {
-    if req.method != "PATCH" || req.query("retry").as_deref() != Some("true") {
-        return None;
-    }
-    let (_, id) = req.path().split_once("/_apis/build/builds/")?;
-    id.parse().ok()
-}
-
-/// The re-run call answered with HTTP `status` (`{}` body); any other request: None.
-pub fn retry_reply(req: &Request, status: u16) -> Option<Reply> {
-    retry_id(req).map(|_| (status, "application/json".to_owned(), "{}".to_owned()))
-}
-
-/// The build ids of every re-run call in `requests`, in order.
-pub fn retries(requests: &[Request]) -> Vec<i64> {
-    requests.iter().filter_map(retry_id).collect()
-}
-
-/// A failed timeline record of run `attempt` with one `error` issue per entry of `errors`.
-pub fn failed_record_json(kind: &str, name: &str, attempt: i64, errors: &[&str]) -> Value {
-    let issues: Vec<Value> = errors
-        .iter()
-        .map(|m| json!({"type": "error", "category": "General", "message": m}))
-        .collect();
-    let mut record = record_json(kind, name, "completed", Some("failed"));
-    record["attempt"] = json!(attempt);
-    record["issues"] = json!(issues);
-    record
-}
-
 /// One build row as `_apis/build/builds` returns it.
 pub fn build_json(id: i64, status: &str, result: &str, source_version: &str) -> Value {
     json!({
@@ -404,12 +372,6 @@ pub fn build_json(id: i64, status: &str, result: &str, source_version: &str) -> 
         "sourceVersion": source_version,
         "queueTime": "2026-12-08T03:00:00.000Z",
     })
-}
-
-/// `build` with `startTime` set (ISO 8601): the deploy gate's running-time clock.
-pub fn started(mut build: Value, start: &str) -> Value {
-    build["startTime"] = json!(start);
-    build
 }
 
 /// One timeline record (`type` `Stage`, `Phase`, `Job` or `Task`).

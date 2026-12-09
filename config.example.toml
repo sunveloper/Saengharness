@@ -468,33 +468,21 @@ branch_seq_width = 2
 branch_title_slug_max = 40
 branch_type_map = "Bug=fix;Issue=fix;Product Backlog Item=feature;User Story=feature;Feature=feature;Epic=feature;Task=feature"
 code_review_state = "Code Review"
-# Deploy gate (docs/designs/work-deploy-gate.md): after the merge the child cards wait (row status
+# Deploy gate (docs/daily-work.md step 8b): after the merge the child cards wait (row status
 # `deploying`) until this AzDO pipeline definition has run `deploy_stage` with result `succeeded`
-# on a base-branch build that contains the commit; then one PATCH per child sets
-# `code_review_state` (+ `review_fields` on bug children). 0 = gate off: Code Review right after
-# the merge. The PAT then needs `Build (Read)` too.
+# on any base-branch build that contains the commit (own or someone else's); then one PATCH per
+# child sets `code_review_state` (+ `review_fields` on bug children). No timeout and no re-run: a
+# failed build only posts one notice; the row waits for a green build or `!work deploy <id>`.
+# 0 = gate off: Code Review right after the merge. The PAT then needs `Build (Read)` too.
 deploy_pipeline_id = 0
 # Stage (or job) name in the build timeline, any case.
 deploy_stage = "Deploy Dev to Gitops Repo"
-# Deploy gate v2 (docs/designs/work-deploy-decouple.md): seconds the newest build containing the
-# commit may run (since its `startTime`, queue time not counted) before the rows fail
-# (`!work deploy <id>` re-arms them).
-deploy_timeout_s = 3600.0
-# Seconds after the merge (arm time) a row may wait for any build containing its commit to start.
-deploy_queue_timeout_s = 7200.0
 # Interval of the deploy watcher, its own loop off the card lock, any hour (min 10).
 deploy_poll_seconds = 60
 # docs/designs/work-deploy-cancel.md: after the gate passes a card through its own build (the
 # build of the card's merge commit), cancel the rest of that build once (Prf/Prd stages). Needs
 # PAT scope `Build (Read & execute)`; a failed cancel is logged and the card stays in Code Review.
 deploy_cancel_after_pass = false
-# docs/designs/work-deploy-retry.md: a failed containing build whose every failed Task record has
-# an error containing one of `deploy_retry_patterns` (plain substring, any case; no commas, the
-# list is read comma-separated) gets its failed jobs re-run (same build id) while the highest
-# failed `attempt` <= `deploy_retry_max`; rows stay `deploying` meanwhile. 0 = off. Needs PAT
-# scope `Build (Read & execute)`.
-deploy_retry_max = 3
-deploy_retry_patterns = ["SonarQube Server: Error while executing task Analyze"]
 # `ref=value;..` written with the Code Review state on bug children only. Empty = state only.
 review_fields = "Custom.Fixedstatus=2-Ready to test;Custom.RootCauseValue=Coding Issue"
 # ROADMAP3 M1: when the target repo's git hook rejects the bot's commit or push, one fix turn per

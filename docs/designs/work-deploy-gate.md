@@ -1,6 +1,8 @@
 # Deploy gate before Code Review (`!work`, AzDO pipeline)
 
 Owner 2026-12-08. Status: implemented 2026-12-08 (docs/daily-work.md step 8b).
+Owner 2026-12-09: the fail and timeout rules were replaced by wait-until-green (no fail, no
+timeout; a row leaves `deploying` only on a green containing build or `!work deploy <id>`).
 
 Deviations: `minTime` = the oldest `deploying` row's arm time minus one day (the build is queued
 by the push, before the row is armed); `git fetch origin` runs when `merge-base` cannot answer
