@@ -1208,6 +1208,13 @@ cargo xtask install [--dir <path>] [--config <file> | --new] [--replace-config] 
   download; an unchanged source skips the craft build ([craft](craft.md#vendored-tools));
   `--dry-run` prints `would build: cargo xtask craft-build ...` + `would build: cargo build
   --release -p saengharness --jobs 4`.
+- rea-agents, cua-driver, rust-anything = newest upstream release on every install (owner
+  2026-12-09): the bot build runs with env `SAENGHARNESS_VENDOR_STAMP=<unix secs>`
+  (`install::build_env`, also `install_linux.rs`); `crates/bot/build.rs` reruns on it
+  (`rerun-if-env-changed`; [freshness](craft.md#vendored-tools)).
+  `SAENGHARNESS_VENDOR_CHANNEL=pinned` in the install's env forces the pins. Output: one `warning: bot@...: vendored: <tool> <ver> source=latest|cache|pin`
+  per tool, plus `vendored: <tool> latest unavailable (<reason>), using <cache|pin> <ver>` on a
+  fallback ([craft](craft.md#vendored-tools)).
 - The release build is capped at `--jobs 4` ([`BUILD_JOBS`], `xtask/src/install.rs`): the default
   one-per-core ran rustc out of memory on a busy machine (2026-11-21, `memory allocation of
   2359312 bytes failed` compiling `harness` with `llama-server` at 22 GB). A rustc OOM prints

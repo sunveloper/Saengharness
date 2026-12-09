@@ -399,7 +399,8 @@ read_gate = false
 skip_tools = ["ListMcpResourcesTool", "SlashCommand", "Skill", "TodoWrite", "AskUserQuestion"]
 
 [craft]
-# The exe carries both tools (docs/craft.md#vendored-tools): the first boot extracts them to
+# The exe carries the patched craft-anything fork; release policy for other bundles is in
+# docs/craft.md#vendored-tools. First boot extracts craft-anything to
 # <data>\vendor\craft-anything and rewrites this key to that copy's absolute path (a reinstall
 # keeps it); the PATH form below is what a manual setup without the installer uses, and it runs
 # from the extracted copy when craft-anything-cli is not on PATH. `--allow-run` (owner 2026-11-16):
@@ -435,8 +436,8 @@ command = "cua-driver mcp"
 [rust_anything]
 # rust-anything (owner 2026-11-18, docs/rust-anything.md): a base tool of every Anvil thread for
 # porting code to Rust and proving the port behaves like the original (rust__find / rust__schema /
-# rust__call over its stdio MCP server). The exe carries it, the pinned upstream release zip (vendored_build::PINNED_RUST_ANYTHING); the
-# first boot extracts it to <data>\vendor\rust-anything and rewrites this key to that copy's
+# rust__call over its stdio MCP server). The exe carries an upstream release zip; the pin is
+# a build-time fallback (docs/craft.md#vendored-tools). First boot extracts it to <data>\vendor\rust-anything and rewrites this key to that copy's
 # path. "" = no rust tool.
 command = "rust-anything mcp"
 

@@ -44,8 +44,10 @@ the original, scaffolds bridges, and checks the Rust the model writes (`gate` = 
 ## Vendoring
 - No vendored source (owner 2026-12-04, [design](designs/rust-anything-release-zip.md); the source tree and its
   build task were removed). `crates/bot/build.rs` downloads the upstream Windows x64
-  release zip, always the pin (no latest mode), like cua.
-- Pin: `vendored_build::PINNED_RUST_ANYTHING` = (`5.1.1`,
+  release zip of `releases/latest` (owner 2026-12-09; 5.2.0 on that day), sha256 = the asset's
+  `digest`; fallback newest cached zip, else the pin; `SAENGHARNESS_VENDOR_CHANNEL=pinned` forces the
+  pin ([craft](craft.md#vendored-tools)).
+- Pin (fallback): `vendored_build::PINNED_RUST_ANYTHING` = (`5.1.1`,
   `https://github.com/erkamyaman/rust-anything/releases/download/v5.1.1/rust-anything-v5.1.1-x86_64-pc-windows-msvc.zip`,
   sha256 `cc363391d5f7bc785cc06431e7f2dfa38e08fa8c63a25be960963d62ccf65ee9`, 8.9 MB). A wrong sha =
   `cargo:warning=vendored: rust-anything: <url>: sha256 <got>, release says <sha>` and the exe ships without it.
