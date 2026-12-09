@@ -6411,8 +6411,8 @@ async fn deploy_v2_one_green_build_moves_three_shas_in_one_tick() {
     }
     assert_eq!(
         build_reads(&fake),
-        2,
-        "one builds list + one timeline: the green build is read once for all three shas"
+        4,
+        "one builds list + one timeline per build (oldest first): each read once for all three shas"
     );
     let main: Vec<String> = r
         .sent()
@@ -6425,6 +6425,164 @@ async fn deploy_v2_one_green_build_moves_three_shas_in_one_tick() {
         main[0].contains("WI #60, #61, #62 → Code Review"),
         "{}",
         main[0]
+    );
+}
+
+#[test]
+fn deploy_fix_stage_found_on_a_task_record_and_stage_wins_over_task() {
+    let tasks = json!({"records": [
+        azdo_fake::record_json("Stage", "Build", "completed", Some("succeeded")),
+        azdo_fake::record_json("Job", "Deploy job", "completed", Some("succeeded")),
+        azdo_fake::record_json("Task", &format!(" {DEPLOY_STAGE} "), "completed", Some("succeeded")),
+    ]});
+    let task = azdo::stage_from_timeline(&tasks, DEPLOY_STAGE).expect("Task record found");
+    assert!(task.succeeded(), "{task:?}");
+    let both = json!({"records": [
+        azdo_fake::record_json("Task", DEPLOY_STAGE, "completed", Some("succeeded")),
+        azdo_fake::record_json("Stage", DEPLOY_STAGE, "inProgress", None),
+    ]});
+    let stage = azdo::stage_from_timeline(&both, DEPLOY_STAGE).unwrap();
+    assert_eq!(
+        stage.state, "inProgress",
+        "Stage wins over a Task of the same name"
+    );
+    assert!(azdo::stage_from_timeline(&tasks, "nope").is_none());
+    assert_eq!(
+        azdo::timeline_names(&tasks),
+        format!("Stage:Build,Job:Deploy job,Task:{DEPLOY_STAGE}")
+    );
+}
+
+#[tokio::test]
+async fn deploy_fix_stage_not_found_warns_once_per_build() {
+    let (_tmp, clone) = repo();
+    let head = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+    let (fake, _) = deploy_server(
+        Board::default(),
+        azdo_fake::Pipeline {
+            builds: vec![azdo_fake::build_json(501, "inProgress", "", &head)],
+            timelines: vec![(
+                501,
+                vec![azdo_fake::record_json("Stage", "Build", "inProgress", None)],
+            )],
+        },
+    );
+    let (tmp, store) = store();
+    deploying_row(&store, 60, &head);
+    let r = rig_on(
+        gate_cfg(&fake.url, &clone, &[]),
+        Host::plans(),
+        store.clone(),
+        tmp,
+    );
+    let log = fake::captured();
+    r.work.deploy_tick().await;
+    r.work.deploy_tick().await;
+    let warns = log
+        .borrow()
+        .iter()
+        .filter(|l| l.contains("work: deploy stage not found"))
+        .count();
+    assert_eq!(warns, 1, "{:?}", log.borrow());
+    assert_eq!(store.get(60).unwrap().status, work::DEPLOYING);
+}
+
+#[tokio::test]
+async fn deploy_fix_own_oldest_build_green_passes_in_a_seven_build_batch() {
+    let (_tmp, clone) = repo();
+    let mut shas = Vec::new();
+    for n in 0..7 {
+        std::fs::write(clone.join("apps/api/a.txt"), format!("{n}\n")).unwrap();
+        git(&clone, &["commit", "-q", "-a", "-m", &format!("c{n}")]);
+        shas.push(git(&clone, &["rev-parse", "HEAD"]).trim().to_owned());
+    }
+    // Newest first; only the oldest build (701, the card's own) is green, the rest run.
+    let builds = (0..7)
+        .rev()
+        .map(|n| azdo_fake::build_json(701 + n as i64, "inProgress", "", &shas[n]))
+        .collect();
+    let (fake, _) = deploy_server(
+        Board::default(),
+        azdo_fake::Pipeline {
+            builds,
+            timelines: vec![green_timeline(701)],
+        },
+    );
+    let (tmp, store) = store();
+    deploying_row(&store, 60, &shas[0]);
+    let r = rig_on(
+        gate_cfg(&fake.url, &clone, &[]),
+        Host::plans(),
+        store.clone(),
+        tmp,
+    );
+    r.work.deploy_tick().await;
+    assert_eq!(store.get(60).unwrap().status, work::CODES_REVIEW);
+    assert_eq!(
+        build_reads(&fake),
+        2,
+        "one builds list + the own build's timeline only"
+    );
+}
+
+#[tokio::test]
+async fn deploy_fix_completed_stage_is_cached_across_ticks() {
+    let (_tmp, clone) = repo();
+    let a = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+    std::fs::write(clone.join("apps/api/a.txt"), "b\n").unwrap();
+    git(&clone, &["commit", "-q", "-a", "-m", "b"]);
+    let b = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+    // A's own run was canceled (final, cached); B's run, which contains A, is still running.
+    let (fake, _) = deploy_server(
+        Board::default(),
+        azdo_fake::Pipeline {
+            builds: vec![
+                azdo_fake::build_json(502, "inProgress", "", &b),
+                azdo_fake::build_json(501, "completed", "canceled", &a),
+            ],
+            timelines: vec![
+                (
+                    501,
+                    vec![azdo_fake::record_json(
+                        "Stage",
+                        DEPLOY_STAGE,
+                        "completed",
+                        Some("canceled"),
+                    )],
+                ),
+                (
+                    502,
+                    vec![azdo_fake::record_json(
+                        "Stage",
+                        DEPLOY_STAGE,
+                        "inProgress",
+                        None,
+                    )],
+                ),
+            ],
+        },
+    );
+    let (tmp, store) = store();
+    deploying_row(&store, 60, &a);
+    let r = rig_on(
+        gate_cfg(&fake.url, &clone, &[]),
+        Host::plans(),
+        store.clone(),
+        tmp,
+    );
+    r.work.deploy_tick().await;
+    r.work.deploy_tick().await;
+    let reads = |id: i64| {
+        fake.requests()
+            .iter()
+            .filter(|q| q.path().ends_with(&format!("/builds/{id}/timeline")))
+            .count()
+    };
+    assert_eq!(store.get(60).unwrap().status, work::DEPLOYING);
+    assert_eq!(
+        (reads(501), reads(502)),
+        (1, 2),
+        "the completed stage is read once; the running one every tick"
     );
 }
 

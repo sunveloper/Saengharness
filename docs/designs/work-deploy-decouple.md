@@ -151,10 +151,30 @@ codes_review -> done | impediment loop (unchanged)
   ` · broken after WI #<id> (sha <9 chars>)`; no containing build ends as
   `deploy: queue timeout build none` (v1: `timeout`).
 
+## Fix 2026-12-09 (rows stuck `deploying` with a green stage)
+- Symptom: WI rows on pipeline 2014 stayed `deploying`; every `work: deploy wait` line showed
+  `<build>/inProgress/-` (no stage record), zero `deploy passed`, although the step
+  `Deploy Dev to Gitops Repo information` was green.
+- Cause 1: `azdo::stage_from_timeline` matched only `Stage` then `Job` records; the CD step is a
+  `Task` record. Fix: types in order Stage, Phase, Job, Task, first type with a match wins. No match:
+  WARN `work: deploy stage not found build= stage= records=<type:name,..>` once per build
+  (`azdo::timeline_names`, ~600 chars).
+- Cause 2: `deploy_builds` kept only the 5 newest containing builds, so in a 7-card batch the
+  card's own (oldest) build dropped out. Fix: every containing build is kept; stages are read oldest
+  first (green own build passes at once); `DEPLOY_STAGE_READS` caps only uncached reads per sha per
+  tick; builds not read count as running (`unread`). `deploy_verdict` still gets every containing
+  build newest first. Cross-tick cache `Work::deploy_stages` holds builds whose stage or run
+  completed, keyed by the listed `status/result` (a re-run keeps the id but flips the status and
+  is read again); entries leave with the build from the builds list.
+- `builds_for` `$top` 20 -> 50 so a long batch keeps its own build in the list.
+- Lesson: match a configured stage name against every timeline record type, and never let a
+  read cap drop the build that decides the card.
+- Tests `daily_work::deploy_fix_*`.
+
 ## Known limits (drift review, 2026-12-09)
-- Stage reads are capped at 5 builds per sha. When more than 5 builds contain a sha, the "own"
-  (oldest) build used for blame may be wrong. Pass/wait is unaffected while one of the 5 newest
-  is green or running.
+- More than 50 builds in the look-back window: the own build may fall off the list (blame then
+  names a later build). The read cap can delay a pass by a tick when the own build is cached-red
+  and the green one is the 6th uncached.
 - When every containing build was canceled and the newest started longer ago than
   `deploy_timeout_s`, the row fails as `timeout` instead of waiting for a newer build.
   `!work deploy <id>` re-arms it.

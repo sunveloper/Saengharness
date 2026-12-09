@@ -466,8 +466,9 @@ pub fn to_builds(reply: &Value) -> Vec<Build> {
         .collect()
 }
 
-/// The record named `stage` (its `name` or `identifier`, any case) in a build timeline: a
-/// `Stage` record first, else a `Job` one (classic and YAML pipelines name them differently).
+/// The record named `stage` (its `name` or `identifier`, trimmed, any case) in a build
+/// timeline, by record type in order `Stage`, `Phase`, `Job`, `Task`: the first type with a match
+/// wins (a YAML stage, a classic phase/job, or a single CD step such as a deploy task).
 pub fn stage_from_timeline(reply: &Value, stage: &str) -> Option<StageState> {
     let records = values(reply, "records");
     let named = |raw: &&Value| {
@@ -487,12 +488,35 @@ pub fn stage_from_timeline(reply: &Value, stage: &str) -> Option<StageState> {
             })
             .find(named)
     };
-    let raw = of_type("Stage").or_else(|| of_type("Job"))?;
+    let raw = ["Stage", "Phase", "Job", "Task"]
+        .iter()
+        .find_map(|kind| of_type(kind))?;
     let text = |k: &str| raw[k].as_str().unwrap_or("").trim().to_owned();
     Some(StageState {
         state: text("state"),
         result: text("result"),
     })
+}
+
+/// The distinct `type:name` pairs of a build timeline, in record order, cut to ~600 chars: the
+/// `work: deploy stage not found` hint of what the configured stage could be named.
+pub fn timeline_names(reply: &Value) -> String {
+    let mut seen: Vec<String> = Vec::new();
+    for raw in values(reply, "records") {
+        let pair = format!(
+            "{}:{}",
+            raw["type"].as_str().unwrap_or("?").trim(),
+            raw["name"].as_str().unwrap_or("?").trim()
+        );
+        if !seen.contains(&pair) {
+            seen.push(pair);
+        }
+    }
+    let all = seen.join(",");
+    match all.char_indices().nth(600) {
+        Some((cut, _)) => format!("{}...", &all[..cut]),
+        None => all,
+    }
 }
 
 /// The array under `key` (cloned); a reply without it reads as empty.
@@ -995,7 +1019,8 @@ impl Azdo {
     }
 
     /// Builds of pipeline `definition` on `refs/heads/<branch>` queued at or after `min_time`
-    /// (ISO 8601), newest first, at most 20. Read-only.
+    /// (ISO 8601), newest first, at most 50 (a long batch keeps its oldest, own build in the
+    /// list). Read-only.
     pub async fn builds_for(
         &self,
         definition: i64,
@@ -1011,7 +1036,7 @@ impl Azdo {
                 ("branchName", &format!("refs/heads/{branch}")),
                 ("minTime", min_time),
                 ("queryOrder", "queueTimeDescending"),
-                ("$top", "20"),
+                ("$top", "50"),
                 ("api-version", &self.cfg.api_version),
             ])
         );
@@ -1020,12 +1045,12 @@ impl Azdo {
     }
 
     /// The `stage` record of build `build_id`'s timeline ([`stage_from_timeline`]); None = the
-    /// timeline has no such record (yet).
+    /// timeline has no such record (yet). Second: its [`timeline_names`] (the not-found hint).
     pub async fn build_stage(
         &self,
         build_id: i64,
         stage: &str,
-    ) -> Result<Option<StageState>, AzdoError> {
+    ) -> Result<(Option<StageState>, String), AzdoError> {
         self.require()?;
         let url = format!(
             "{}?{}",
@@ -1033,7 +1058,7 @@ impl Azdo {
             query(&[("api-version", &self.cfg.api_version)])
         );
         let reply = self.call(Method::GET, &url, None).await?;
-        Ok(stage_from_timeline(&reply, stage))
+        Ok((stage_from_timeline(&reply, stage), timeline_names(&reply)))
     }
 
     /// The build's results page (the thread line of a failed deploy gate).

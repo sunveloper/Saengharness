@@ -360,7 +360,7 @@ pub fn started(mut build: Value, start: &str) -> Value {
     build
 }
 
-/// One timeline record (`type` `Stage` or `Job`).
+/// One timeline record (`type` `Stage`, `Phase`, `Job` or `Task`).
 pub fn record_json(kind: &str, name: &str, state: &str, result: Option<&str>) -> Value {
     json!({"type": kind, "name": name, "identifier": null, "state": state, "result": result})
 }

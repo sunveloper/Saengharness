@@ -315,11 +315,17 @@ leaves it alone (owner 2026-11-20).
    starves it. `watch_deploys`: rows grouped by `sha`; ONE
    `Azdo::builds_for(definition, base, minTime)` per tick (`GET _apis/build/builds?definitions=..
    &branchName=refs/heads/<base>&minTime=<oldest arm time - 1 day>&queryOrder=queueTimeDescending
-   &$top=20`); `deploy_builds` = every build whose `sourceVersion` has the sha as ancestor
-   (`git::is_ancestor`, one `git::fetch_origin` per tick when git cannot answer), newest first, cap
-   `DEPLOY_STAGE_READS` = 5; each is read with `Azdo::build_stage` (`GET _apis/build/builds/<id>/timeline`,
-   record `type` Stage, else Job, `name`/`identifier` = `deploy_stage` any case; one read per build
-   per tick, stops at the first green). Pure `work::deploy_verdict` decides: Pass = any containing
+   &$top=50`); `deploy_builds` = every build whose `sourceVersion` has the sha as ancestor
+   (`git::is_ancestor`, one `git::fetch_origin` per tick when git cannot answer), newest first, no
+   cap; stages are read oldest (own) build first with `Azdo::build_stage` (`GET
+   _apis/build/builds/<id>/timeline`, first record type with a match in order Stage, Phase, Job,
+   Task — a CD step is usually a Task — `name`/`identifier` = `deploy_stage` trimmed, any case; one
+   read per build per tick, stops at the first green, at most `DEPLOY_STAGE_READS` = 5 uncached
+   reads per sha per tick; a build not read counts as running). A build whose stage or run is
+   `completed` is cached on the worker (`deploy_stages`, keyed by its listed `status/result` so a
+   re-run reads again; dropped when the build leaves the list). Stage not in the timeline: WARN
+   `work: deploy stage not found build= stage= records=<type:name,..>` once per build (check
+   `[azdo] deploy_stage`). Pure `work::deploy_verdict` decides: Pass = any containing
    build's stage `succeeded`; Wait = any not ended, or canceled/skipped only, or none yet; Fail =
    all ended, none green, one failed (a build without the stage record counts when the build
    result is `failed`); blame = oldest failed: own (oldest containing) build = `this card`, else

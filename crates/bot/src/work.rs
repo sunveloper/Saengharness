@@ -446,7 +446,8 @@ fn parse_window(raw: &str) -> Option<(NaiveTime, NaiveTime)> {
     Some((t(a)?, t(b)?))
 }
 
-/// Stage (timeline) reads per sha per tick: the newest containing builds only.
+/// Uncached stage (timeline) reads per sha per tick, oldest (own) containing build first; a
+/// build whose stage or run completed is read once and cached ([`Work::deploy_tick`]).
 pub const DEPLOY_STAGE_READS: usize = 5;
 
 /// Who broke a failed deploy ([`deploy_verdict`]).
@@ -1488,6 +1489,13 @@ pub struct Work {
     /// Deploy gate: commit sha -> the last `build/stage` state logged, so `work: deploy wait`
     /// logs once per change, not every poll. In memory only (a restart logs once more).
     deploy_seen: Mutex<HashMap<String, String>>,
+    /// Deploy gate: build id -> (the build's listed `status/result`, its stage record) once final
+    /// (stage or build completed), so later ticks skip the read. Used only while the listed
+    /// `status/result` is unchanged: a re-run keeps the build id but flips its status. Entries
+    /// leave with the build from the builds list. In memory only.
+    deploy_stages: Mutex<HashMap<i64, (String, Option<azdo::StageState>)>>,
+    /// Deploy gate: builds whose timeline lacked the configured stage, already warned once.
+    deploy_unfound: Mutex<HashSet<i64>>,
     /// One deploy check at a time ([`Work::deploy_tick`]); never `poll_lock`, so a long card or
     /// batch never starves the watcher (docs/designs/work-deploy-decouple.md D1).
     deploy_lock: tokio::sync::Mutex<()>,
@@ -1637,6 +1645,8 @@ impl Work {
             board: std::sync::OnceLock::new(),
             approval_titles: Mutex::new(HashMap::new()),
             deploy_seen: Mutex::new(HashMap::new()),
+            deploy_stages: Mutex::new(HashMap::new()),
+            deploy_unfound: Mutex::new(HashSet::new()),
             deploy_lock: tokio::sync::Mutex::new(()),
         })
     }
@@ -2164,8 +2174,10 @@ impl Work {
 
     /// Deploy gate (docs/designs/work-deploy-gate.md, v2 work-deploy-decouple.md D2/D3): every
     /// [`DEPLOYING`] row, grouped by commit sha (a group's children move together). One builds
-    /// list per tick; every base-branch build whose `sourceVersion` contains the sha (newest
-    /// first, at most [`DEPLOY_STAGE_READS`]) goes to [`deploy_verdict`]. One build moving more
+    /// list per tick; every base-branch build whose `sourceVersion` contains the sha goes to
+    /// [`deploy_verdict`] (newest first). Stages are read oldest (own) build first, at most
+    /// [`DEPLOY_STAGE_READS`] uncached reads per sha, stopping at the first green one; a build
+    /// not read this tick counts as running (`unread`). One build moving more
     /// than one card posts one summary line in the main channel. Gate off with rows still
     /// `deploying` (the owner turned it off): they go to Code Review at once.
     async fn watch_deploys(&self) {
@@ -2213,7 +2225,19 @@ impl Work {
             )
             .await
         {
-            Ok(b) => b,
+            Ok(b) => {
+                // Builds gone from the list are no longer read: drop their cache entries.
+                let live: HashSet<i64> = b.iter().map(|b| b.id).collect();
+                self.deploy_stages
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .retain(|id, _| live.contains(id));
+                self.deploy_unfound
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .retain(|id| live.contains(id));
+                b
+            }
             Err(e) => {
                 if let AzdoError::Auth(msg) = &e {
                     self.report_auth(msg).await;
@@ -2230,13 +2254,47 @@ impl Work {
         let mut moved: Vec<(i64, Vec<i64>)> = Vec::new();
         for (sha, rows) in by_sha {
             let ids: Vec<i64> = rows.iter().map(|r| r.work_item_id).collect();
-            let mut containing: Vec<(azdo::Build, Option<azdo::StageState>)> = Vec::new();
-            for b in self.deploy_builds(&sha, &builds, &mut fetched).await {
-                let stage = if let Some(s) = stages.get(&b.id) {
-                    s.clone()
+            let found = self.deploy_builds(&sha, &builds, &mut fetched).await;
+            let mut read: HashMap<i64, Option<azdo::StageState>> = HashMap::new();
+            let mut fresh = 0;
+            // Oldest (the sha's own build) first: a green own build passes before any newer one
+            // is read, and the read cap never drops it.
+            for b in found.iter().rev() {
+                let listed = format!("{}/{}", b.status, b.result);
+                let cached = stages.get(&b.id).cloned().or_else(|| {
+                    self.deploy_stages
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get(&b.id)
+                        .filter(|(seen, _)| *seen == listed)
+                        .map(|(_, s)| s.clone())
+                });
+                let stage = if let Some(s) = cached {
+                    s
+                } else if fresh >= DEPLOY_STAGE_READS {
+                    continue;
                 } else {
+                    fresh += 1;
                     match self.azdo.build_stage(b.id, &self.cfg.deploy_stage).await {
-                        Ok(s) => {
+                        Ok((s, names)) => {
+                            if s.is_none() && !names.is_empty() {
+                                let first = self
+                                    .deploy_unfound
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .insert(b.id);
+                                if first {
+                                    tracing::warn!(ids = ?ids, sha = %sha, build = b.id, stage = %self.cfg.deploy_stage, records = %names, next = "check [azdo] deploy_stage against these record names; the row waits until timeout", "work: deploy stage not found");
+                                }
+                            }
+                            let done = b.status.eq_ignore_ascii_case("completed")
+                                || s.as_ref().is_some_and(azdo::StageState::completed);
+                            if done {
+                                self.deploy_stages
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .insert(b.id, (listed, s.clone()));
+                            }
                             stages.insert(b.id, s.clone());
                             s
                         }
@@ -2254,12 +2312,26 @@ impl Work {
                     }
                 };
                 let green = stage.as_ref().is_some_and(azdo::StageState::succeeded);
-                containing.push((b.clone(), stage));
+                read.insert(b.id, stage);
                 if green {
-                    // Pass already decided: older builds need no timeline read.
+                    // Pass already decided: newer builds need no timeline read.
                     break;
                 }
             }
+            // deploy_verdict's contract: every containing build, newest first.
+            let containing: Vec<(azdo::Build, Option<azdo::StageState>)> = found
+                .iter()
+                .map(|b| {
+                    let stage = read.remove(&b.id).unwrap_or_else(|| {
+                        // silent-ok: not read this tick (cap or a green older build); counts as running
+                        Some(azdo::StageState {
+                            state: "unread".into(),
+                            result: String::new(),
+                        })
+                    });
+                    ((*b).clone(), stage)
+                })
+                .collect();
             let armed_at = ids
                 .iter()
                 .filter_map(|id| armed.get(id))
@@ -2378,7 +2450,7 @@ impl Work {
     }
 
     /// The `builds` whose `sourceVersion` has `sha` as an ancestor, in the list's order (newest
-    /// first), at most [`DEPLOY_STAGE_READS`]. A commit git does not know yet gets one
+    /// first; the last is the sha's own build). A commit git does not know yet gets one
     /// `git fetch origin` per tick (`fetched`; remote refs only, never the work tree).
     async fn deploy_builds<'b>(
         &self,
@@ -2386,11 +2458,10 @@ impl Work {
         builds: &'b [azdo::Build],
         fetched: &mut bool,
     ) -> Vec<&'b azdo::Build> {
+        // ponytail: one ancestor check per listed build (<= 50) per sha per tick; cache the
+        // answers per (sha, build) if a big batch makes the tick slow.
         let mut found = Vec::new();
         for b in builds {
-            if found.len() >= DEPLOY_STAGE_READS {
-                break;
-            }
             if b.source_version.is_empty() {
                 continue;
             }
