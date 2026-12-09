@@ -456,7 +456,7 @@ pub fn build(env: Env) -> Result<Wiring, super::BootError> {
                 app.merge(crate::chatgpt_api::routes(Arc::new(
                     crate::chatgpt_api::Api::new(
                         port,
-                        reqwest::Client::new(),
+                        crate::chatgpt_api::http_client(),
                         auth,
                         &chatgpt_api_config.client_version,
                     ),
