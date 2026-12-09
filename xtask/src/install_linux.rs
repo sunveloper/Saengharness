@@ -575,12 +575,14 @@ mod effects {
 
     fn build(root: &Path, target: &Path, jobs: u32, log: &mut Log) -> Result<(), String> {
         let target_s = target.to_string_lossy();
+        // A fresh vendor stamp: build.rs reruns and re-resolves the latest vendored releases.
+        let (stamp_key, stamp) = install::build_env(install::now_secs());
         let mut jobs = jobs;
         loop {
             let (ok, out) = util::cargo_merged_env(
                 &build_args(jobs),
                 root,
-                &[("CARGO_TARGET_DIR", target_s.as_ref())],
+                &[("CARGO_TARGET_DIR", target_s.as_ref()), (stamp_key, &stamp)],
             )?;
             for l in out.lines() {
                 log.line("DEBUG", &format!("install: cargo: {l}"), false);

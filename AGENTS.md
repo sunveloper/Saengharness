@@ -70,6 +70,20 @@ line endings, hook output, coverage seams); add a lesson there when one bites yo
 - Never read, open, grep or quote the content of `assets/system-prompts/*.md` (owner, 2026-12-07):
   the owner's per-model system prompts. File names may be listed. Code and tests use a temp dir
   with made-up files; only the running bot reads the real ones.
+- Vendored upstream tools follow their latest release (owner, 2026-12-09;
+  [release policy](docs/craft.md#vendored-tools)): rea-agents, cua-driver and rust-anything resolve
+  the newest upstream version on every `cargo xtask install`; a pin is a fallback
+  (`SAENGHARNESS_VENDOR_CHANNEL=pinned` forces it). Never add a new pinned-only vendored upstream
+  tool. Exception: craft-anything stays our patched fork in `vendors/craft-anything-patched/`
+  (upstream 0.6.1 + AES-key / decrypt patches), updated by hand only; never replace it with upstream.
+- Repo memory = upstream claude-mem over MCP (owner, 2026-12-09;
+  [claude-mem-mcp](docs/designs/claude-mem-mcp.md)): every memory capture, search and context
+  index goes through the claude-mem worker and its MCP server with no extra LLM call (no observer,
+  no summary session; the working model's same-turn `SAENGHARNESS_OBS` marker, else a raw record,
+  sent via `POST /api/memory/save` only). The native claude-mem-equivalent memory (observer, `memory_queue`,
+  native store/search, `mem_search`) is outdated: never extend or fix it, never add a fallback to
+  it; it is removed by that design. Old memory data need not survive a rebuild + install.
+  Curated memory, preferences, goals, continuity and `outline`/`unfold` stay native.
 - `spikes/` is throwaway (gitignored). Results go to [docs/spikes.md](docs/spikes.md); recorded
   CLI output goes to `tests/fixtures/` after redaction (emails, account ids, tokens).
 - Blocked or unsure: ask the owner (a gate question), do not guess.

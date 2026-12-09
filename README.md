@@ -48,7 +48,9 @@ build tools and Node, offers to install whatever is missing through winget after
 asks for the Discord token and owner id, builds the release binary, installs it to
 `%LOCALAPPDATA%\Saengharness`, and repairs `config.toml` from `config.example.toml` every run.
 Re-running it is safe: saved answers and settings are kept, and so is the build cache (`target\`), so only
-what changed is rebuilt. `saengharness-clean.cmd` frees that disk space.
+what changed is rebuilt. [Vendored tools](docs/craft.md#vendored-tools) covers release resolution,
+`SAENGHARNESS_VENDOR_CHANNEL=pinned`, and the patched craft-anything exception.
+`saengharness-clean.cmd` frees that disk space.
 
 Start `saengharness.exe` (optionally as a logon startup task). Everything after that happens in
 Discord.
