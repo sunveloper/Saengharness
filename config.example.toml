@@ -488,6 +488,13 @@ deploy_poll_seconds = 60
 # build of the card's merge commit), cancel the rest of that build once (Prf/Prd stages). Needs
 # PAT scope `Build (Read & execute)`; a failed cancel is logged and the card stays in Code Review.
 deploy_cancel_after_pass = false
+# docs/designs/work-deploy-retry.md: a failed containing build whose every failed Task record has
+# an error containing one of `deploy_retry_patterns` (plain substring, any case; no commas, the
+# list is read comma-separated) gets its failed jobs re-run (same build id) while the highest
+# failed `attempt` <= `deploy_retry_max`; rows stay `deploying` meanwhile. 0 = off. Needs PAT
+# scope `Build (Read & execute)`.
+deploy_retry_max = 3
+deploy_retry_patterns = ["SonarQube Server: Error while executing task Analyze"]
 # `ref=value;..` written with the Code Review state on bug children only. Empty = state only.
 review_fields = "Custom.Fixedstatus=2-Ready to test;Custom.RootCauseValue=Coding Issue"
 # ROADMAP3 M1: when the target repo's git hook rejects the bot's commit or push, one fix turn per

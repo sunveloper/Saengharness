@@ -345,8 +345,23 @@ leaves it alone (owner 2026-11-20).
    `{"status":"cancelling"}`; ok: INFO `work: deploy build cancelled` + thread `🛑 build <id>
    cancelled after <deploy_stage> passed`; error: WARN `work: deploy cancel failed` (`next=`), no
    retry, 401/403 posts the 🔑 notice; not own/completed: INFO `work: deploy cancel skipped`.
+   Retry ([retry design](designs/work-deploy-retry.md)), before `deploy_verdict`, only when no
+   read build is green: `Work::deploy_retry` per containing build read this tick that is
+   `completed`/`failed`; `Azdo::build_stage` returns `azdo::Timeline { stage, failed, names }`
+   (`azdo::failed_records`: every `result=failed` record, `attempt` (absent = 1), `issues[]`
+   of type `error`); `work::transient` = every failed `Task` record has an error message
+   containing (any case) one of `deploy_retry_patterns`, no Task or no message = not transient.
+   Highest failed `attempt` <= `deploy_retry_max` (0 = off): `Azdo::retry_build` = `PATCH
+   _apis/build/builds/<id>?retry=true` body `{}` once per `(build, attempt)` (`deploy_retried`
+   set, in memory), stage cache entry dropped, INFO `work: deploy build retried build= attempt=
+   max= reason=<pattern>`, thread `🔁 build <id> failed on <record>: <message cut to 200>;
+   re-running failed jobs (<n>/<max>)`; the build goes to `deploy_verdict` as running (status and
+   stage `retrying`) so the verdict is Wait. Over the limit: INFO `work: deploy retry limit
+   reached`, the Fail note adds ` · transient error, retried <max> times`. Re-run error: WARN
+   `work: deploy retry failed` (`next=`; 401/403 posts the 🔑 notice), the Fail note adds
+   ` · retry failed: <error cut to 200>`. Tests `daily_work::deploy_retry_*`.
    Fail: rows `failed` note
-   `deploy: <result|timeout|queue timeout> build <id|none>[ · <blame>]`,
+   `deploy: <result|timeout|queue timeout>[ · <retry note>] build <id|none>[ · <blame>]`,
    ERROR `work: deploy gate failed` (`blame=`), thread `❌ CI stage ... ไม่ผ่าน` + build URL
    (`{org}/{project}/_build/results?buildId=<id>`) + `!work deploy <id>` hint; cards untouched.
    Wait: INFO `work: deploy wait` only when the `builds=<id>/<status>/<state:result>,..` string
@@ -468,7 +483,10 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   `deploy_poll_seconds` 60 (watcher interval, 10..86400), `review_fields`
   `Custom.Fixedstatus=2-Ready to test;Custom.RootCauseValue=Coding Issue` (`ref=value;..`, bug
   children only, empty = state only), `deploy_cancel_after_pass` false (cancel the card's own
-  build after the gate passes; PAT needs `Build (Read & execute)`). Gate on: the PAT needs
+  build after the gate passes; PAT needs `Build (Read & execute)`), `deploy_retry_max` 3 (0..100,
+  0 = off; re-runs of a build's failed jobs on a transient error), `deploy_retry_patterns`
+  `["SonarQube Server: Error while executing task Analyze"]` (plain substrings, any case; the
+  list is read comma-separated, so a pattern holds no comma). Gate on: the PAT needs
   `Build (Read)` too.
 - `backend` default `anvil:opencode_glm53flash` (owner 2026-11-20: Anvil, provider `OpenCode Go
   (Subscription)`, model `GLM-5.3-Flash`; that provider declares no `efforts`, so there is no effort
@@ -629,7 +647,8 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
 - INFO: `work: thread opened` (id, thread, workspace).
 - Deploy gate: INFO `work: deploy armed` (id, ids, sha, merge, pipeline, stage), `work: deploy wait`
   (ids, sha, build, stage_state, once per change), `work: deploy passed` (ids, sha, build),
-  `work: deploy re-armed`; WARN `work: builds read failed`, `work: deploy fetch failed`,
+  `work: deploy re-armed`, `work: deploy build retried`, `work: deploy retry limit reached`; WARN
+  `work: deploy retry failed`, `work: builds read failed`, `work: deploy fetch failed`,
   `work: deploy ancestor check failed`, `work: deploy re-arm refused`; ERROR `work: deploy gate
   failed` (ids, sha, build, result, stage, pipeline).
 - ERROR: `work: AzDO auth failed`, `work: AzDO read failed`, `work: state write failed`,

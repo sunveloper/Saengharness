@@ -6573,6 +6573,215 @@ async fn deploy_cancel_403_warns_keeps_code_review_and_never_retries() {
     assert!(!r.texts().contains("🛑"), "{}", r.texts());
 }
 
+// ── Deploy retry (docs/designs/work-deploy-retry.md) ──
+
+const SONAR: &str = "SonarQube Server: Error while executing task Analyze";
+
+/// Build 501 on `sha`, completed and failed, with `records` as its timeline.
+fn failed_pipeline(sha: &str, records: Vec<Value>) -> azdo_fake::Pipeline {
+    azdo_fake::Pipeline {
+        builds: vec![azdo_fake::build_json(501, "completed", "failed", sha)],
+        timelines: vec![(501, records)],
+    }
+}
+
+/// The SonarQube Task failure of run `attempt` (its Job fails with it, no issue of its own).
+fn sonar_records(attempt: i64) -> Vec<Value> {
+    vec![
+        azdo_fake::failed_record_json("Job", "Build", attempt, &[]),
+        azdo_fake::failed_record_json(
+            "Task",
+            "SonarQubeAnalyze",
+            attempt,
+            // Any case matches the pattern.
+            &["[ERROR] SONARQUBE SERVER: error while executing task analyze: 502"],
+        ),
+    ]
+}
+
+/// A server answering the swappable `pipeline` and every re-run call with HTTP `status`.
+fn retry_server(
+    pipeline: azdo_fake::Pipeline,
+    status: u16,
+) -> (FakeAzdo, Arc<Mutex<azdo_fake::Pipeline>>) {
+    let shared = Arc::new(Mutex::new(pipeline));
+    let read = shared.clone();
+    let handler = Board::default().handler();
+    let fake = FakeAzdo::start(move |req: &Request| {
+        let pipeline = read.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        azdo_fake::retry_reply(req, status)
+            .or_else(|| pipeline.reply(req))
+            .unwrap_or_else(|| handler(req))
+    });
+    (fake, shared)
+}
+
+/// One deploy tick on row 60 deploying on HEAD with build 501 failing with `records`.
+async fn retry_tick(
+    records: Vec<Value>,
+    status: u16,
+    more: &[(&str, &str)],
+) -> (
+    Rig,
+    FakeAzdo,
+    Arc<Mutex<azdo_fake::Pipeline>>,
+    tempfile::TempDir,
+    String,
+) {
+    let (tmp_repo, clone) = repo();
+    let head = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+    let (fake, shared) = retry_server(failed_pipeline(&head, records), status);
+    let (tmp, store) = store();
+    deploying_row(&store, 60, &head);
+    let r = rig_on(gate_cfg(&fake.url, &clone, more), Host::plans(), store, tmp);
+    r.work.deploy_tick().await;
+    // The repo dir lives as long as the caller holds it (later ticks read it).
+    (r, fake, shared, tmp_repo, head)
+}
+
+#[test]
+fn deploy_retry_transient_needs_every_failed_task_to_match() {
+    let failed = azdo::failed_records(&json!({"records": sonar_records(2)}));
+    assert_eq!(failed.len(), 2);
+    assert_eq!((failed[1].kind.as_str(), failed[1].attempt), ("Task", 2));
+    let patterns = vec![SONAR.to_owned()];
+    assert_eq!(work::transient(&failed, &patterns).as_deref(), Some(SONAR));
+    let mut more = failed.clone();
+    more.push(azdo::FailedRecord {
+        name: "Unit tests".into(),
+        kind: "Task".into(),
+        attempt: 1,
+        errors: vec!["1 test failed".into()],
+    });
+    assert!(work::transient(&more, &patterns).is_none());
+    assert!(work::transient(&failed, &[]).is_none(), "no pattern");
+    assert!(work::transient(&[], &patterns).is_none(), "no failed Task");
+}
+
+#[tokio::test]
+async fn deploy_retry_sonar_failure_is_rerun_and_the_row_stays_deploying() {
+    let log = fake::captured();
+    let (r, fake, _, _, _) = retry_tick(sonar_records(1), 200, &[]).await;
+    assert_eq!(r.store.get(60).unwrap().status, work::DEPLOYING);
+    let reqs = fake.requests();
+    assert_eq!(azdo_fake::retries(&reqs), [501]);
+    assert!(azdo_fake::cancels(&reqs).is_empty());
+    let call = reqs
+        .iter()
+        .find(|q| azdo_fake::retry_id(q).is_some())
+        .unwrap();
+    assert_eq!(call.body.trim(), "{}");
+    assert!(call.query("api-version").is_some(), "{}", call.target);
+    let texts = r.texts();
+    assert!(
+        texts.contains("🔁") && texts.contains("SonarQubeAnalyze") && texts.contains("(1/3)"),
+        "{texts}"
+    );
+    assert!(
+        log.borrow()
+            .iter()
+            .any(|l| l.contains("work: deploy build retried")),
+        "{:?}",
+        log.borrow()
+    );
+}
+
+#[tokio::test]
+async fn deploy_retry_rerun_build_goes_green_and_moves_to_code_review() {
+    let (r, fake, shared, _repo, head) = retry_tick(sonar_records(1), 200, &[]).await;
+    assert_eq!(r.store.get(60).unwrap().status, work::DEPLOYING);
+    // AzDO re-runs the failed jobs under the same build id, which then passes.
+    *shared.lock().unwrap() = azdo_fake::Pipeline {
+        builds: vec![azdo_fake::build_json(501, "completed", "succeeded", &head)],
+        timelines: vec![green_timeline(501)],
+    };
+    r.work.deploy_tick().await;
+    assert_eq!(r.store.get(60).unwrap().status, work::CODES_REVIEW);
+    assert_eq!(azdo_fake::retries(&fake.requests()), [501]);
+}
+
+#[tokio::test]
+async fn deploy_retry_limit_reached_fails_the_row_with_the_note() {
+    let (r, fake, _, _, _) = retry_tick(sonar_records(4), 200, &[]).await;
+    let row = r.store.get(60).unwrap();
+    assert_eq!(row.status, work::FAILED, "{row:?}");
+    assert!(
+        row.note
+            .as_deref()
+            .is_some_and(|n| n.contains("transient error, retried 3 times")),
+        "{row:?}"
+    );
+    assert!(azdo_fake::retries(&fake.requests()).is_empty());
+}
+
+#[tokio::test]
+async fn deploy_retry_sonar_next_to_a_failed_test_is_not_rerun() {
+    let mut records = sonar_records(1);
+    records.push(azdo_fake::failed_record_json(
+        "Task",
+        "Unit tests",
+        1,
+        &["Error: 1 test(s) failed"],
+    ));
+    let (r, fake, _, _, _) = retry_tick(records, 200, &[]).await;
+    assert_eq!(r.store.get(60).unwrap().status, work::FAILED);
+    assert!(azdo_fake::retries(&fake.requests()).is_empty());
+}
+
+#[tokio::test]
+async fn deploy_retry_failure_without_an_error_message_is_not_rerun() {
+    let records = vec![azdo_fake::failed_record_json("Task", "Build", 1, &[])];
+    let (r, fake, _, _, _) = retry_tick(records, 200, &[]).await;
+    assert_eq!(r.store.get(60).unwrap().status, work::FAILED);
+    assert!(azdo_fake::retries(&fake.requests()).is_empty());
+}
+
+#[tokio::test]
+async fn deploy_retry_403_warns_and_fails_the_row() {
+    let log = fake::captured();
+    let (r, fake, _, _, _) = retry_tick(sonar_records(1), 403, &[]).await;
+    let row = r.store.get(60).unwrap();
+    assert_eq!(row.status, work::FAILED, "{row:?}");
+    assert!(
+        row.note
+            .as_deref()
+            .is_some_and(|n| n.contains("retry failed")),
+        "{row:?}"
+    );
+    assert_eq!(azdo_fake::retries(&fake.requests()), [501]);
+    assert!(
+        log.borrow()
+            .iter()
+            .any(|l| l.contains("work: deploy retry failed")),
+        "{:?}",
+        log.borrow()
+    );
+    assert!(!r.texts().contains("🔁"), "{}", r.texts());
+}
+
+#[tokio::test]
+async fn deploy_retry_max_zero_turns_it_off() {
+    let (r, fake, _, _, _) =
+        retry_tick(sonar_records(1), 200, &[("AZDO_DEPLOY_RETRY_MAX", "0")]).await;
+    assert_eq!(r.store.get(60).unwrap().status, work::FAILED);
+    assert!(azdo_fake::retries(&fake.requests()).is_empty());
+}
+
+#[tokio::test]
+async fn deploy_retry_sends_one_patch_per_attempt_across_ticks() {
+    // AzDO still lists the build failed at attempt 1 on the next tick (re-run not visible yet).
+    let (r, fake, _, _repo, _) = retry_tick(sonar_records(1), 200, &[]).await;
+    r.work.deploy_tick().await;
+    assert_eq!(r.store.get(60).unwrap().status, work::DEPLOYING);
+    let reqs = fake.requests();
+    assert_eq!(azdo_fake::retries(&reqs), [501]);
+    let reads = reqs
+        .iter()
+        .filter(|q| q.path().ends_with("/builds/501/timeline"))
+        .count();
+    assert_eq!(reads, 2, "a retrying build is read again every tick");
+}
+
 #[tokio::test]
 async fn deploy_v2_one_green_build_moves_three_shas_in_one_tick() {
     let (_tmp, clone) = repo();

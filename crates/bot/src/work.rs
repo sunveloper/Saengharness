@@ -196,6 +196,11 @@ pub struct Config {
     pub deploy_poll_seconds: u64,
     /// Cancel the card's own build once the gate passes it (docs/designs/work-deploy-cancel.md).
     pub deploy_cancel_after_pass: bool,
+    /// Re-runs of a build's failed jobs on a transient error (docs/designs/work-deploy-retry.md);
+    /// 0 = off.
+    pub deploy_retry_max: i64,
+    /// Substrings (any case) of a transient error message ([`transient`]).
+    pub deploy_retry_patterns: Vec<String>,
     /// `(field ref name, value)` written with the Code Review state on bug children (gate on).
     pub review_fields: Vec<(String, String)>,
     pub done_state: String,
@@ -315,6 +320,9 @@ impl Config {
             deploy_queue_timeout: secs(keys::AZDO_DEPLOY_QUEUE_TIMEOUT_S, 0.0),
             deploy_poll_seconds: int(keys::AZDO_DEPLOY_POLL_SECONDS, 10, 86_400) as u64,
             deploy_cancel_after_pass: s.bool(keys::AZDO_DEPLOY_CANCEL_AFTER_PASS),
+            deploy_retry_max: int(keys::AZDO_DEPLOY_RETRY_MAX, 0, 100),
+            // Set-but-empty stays empty: no error counts as transient.
+            deploy_retry_patterns: list(keys::AZDO_DEPLOY_RETRY_PATTERNS),
             // Set-but-empty stays empty: the documented "state only".
             review_fields: parse_fields(&s.str(keys::AZDO_REVIEW_FIELDS)),
             done_state: text(keys::AZDO_DONE_STATE),
@@ -452,6 +460,45 @@ fn parse_window(raw: &str) -> Option<(NaiveTime, NaiveTime)> {
 /// Uncached stage (timeline) reads per sha per tick, oldest (own) containing build first; a
 /// build whose stage or run completed is read once and cached ([`Work::deploy_tick`]).
 pub const DEPLOY_STAGE_READS: usize = 5;
+
+/// One build's timeline as the deploy gate keeps it: the stage record and the failed records.
+type StageRead = (Option<azdo::StageState>, Vec<azdo::FailedRecord>);
+
+/// The pattern that makes a build's failure transient (docs/designs/work-deploy-retry.md): every
+/// failed `Task` record has an error message containing (any case) one of `patterns`; the first
+/// Task's first matching pattern is returned. No failed Task record, a Task without error
+/// message or no pattern = None (not transient).
+pub fn transient(failed: &[azdo::FailedRecord], patterns: &[String]) -> Option<String> {
+    let tasks: Vec<&azdo::FailedRecord> = failed
+        .iter()
+        .filter(|r| r.kind.eq_ignore_ascii_case("Task"))
+        .collect();
+    let hit = |r: &azdo::FailedRecord| {
+        patterns
+            .iter()
+            .filter(|p| !p.trim().is_empty())
+            .find(|p| {
+                let p = p.trim().to_lowercase();
+                r.errors.iter().any(|m| m.to_lowercase().contains(&p))
+            })
+            .cloned()
+    };
+    let first = hit(tasks.first()?)?;
+    tasks.iter().all(|r| hit(r).is_some()).then_some(first)
+}
+
+/// What the retry step did with one containing build this tick ([`Work::deploy_retry`]).
+#[derive(Clone, Debug, PartialEq)]
+enum Retry {
+    /// Not a failed build, not transient, or the feature is off.
+    No,
+    /// Re-run sent (this tick or earlier for this attempt): the build counts as running.
+    Retrying,
+    /// Transient, but the attempt limit is reached.
+    Limit,
+    /// The re-run call failed; the error text.
+    Failed(String),
+}
 
 /// Who broke a failed deploy ([`deploy_verdict`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -1508,7 +1555,10 @@ pub struct Work {
     /// (stage or build completed), so later ticks skip the read. Used only while the listed
     /// `status/result` is unchanged: a re-run keeps the build id but flips its status. Entries
     /// leave with the build from the builds list. In memory only.
-    deploy_stages: Mutex<HashMap<i64, (String, Option<azdo::StageState>)>>,
+    deploy_stages: Mutex<HashMap<i64, (String, StageRead)>>,
+    /// Deploy gate: `(build id, attempt)` a re-run was sent for, so a build AzDO still lists as
+    /// failed is not re-run twice for one attempt (docs/designs/work-deploy-retry.md). In memory.
+    deploy_retried: Mutex<HashSet<(i64, i64)>>,
     /// Deploy gate: builds whose timeline lacked the configured stage, already warned once.
     deploy_unfound: Mutex<HashSet<i64>>,
     /// Deploy gate: build ids a cancel was sent for (ok or not), so each is tried once per
@@ -1664,6 +1714,7 @@ impl Work {
             approval_titles: Mutex::new(HashMap::new()),
             deploy_seen: Mutex::new(HashMap::new()),
             deploy_stages: Mutex::new(HashMap::new()),
+            deploy_retried: Mutex::new(HashSet::new()),
             deploy_unfound: Mutex::new(HashSet::new()),
             deploy_cancelled: Mutex::new(HashSet::new()),
             deploy_lock: tokio::sync::Mutex::new(()),
@@ -2268,13 +2319,13 @@ impl Work {
         };
         let mut fetched = false;
         // One timeline read per build per tick: a green build containing many shas is read once.
-        let mut stages: HashMap<i64, Option<azdo::StageState>> = HashMap::new();
+        let mut stages: HashMap<i64, StageRead> = HashMap::new();
         // Build id -> cards it moved to Code Review this tick (D3 summary line).
         let mut moved: Vec<(i64, Vec<i64>)> = Vec::new();
         for (sha, rows) in by_sha {
             let ids: Vec<i64> = rows.iter().map(|r| r.work_item_id).collect();
             let found = self.deploy_builds(&sha, &builds, &mut fetched).await;
-            let mut read: HashMap<i64, Option<azdo::StageState>> = HashMap::new();
+            let mut read: HashMap<i64, StageRead> = HashMap::new();
             let mut fresh = 0;
             // Oldest (the sha's own build) first: a green own build passes before any newer one
             // is read, and the read cap never drops it.
@@ -2288,14 +2339,18 @@ impl Work {
                         .filter(|(seen, _)| *seen == listed)
                         .map(|(_, s)| s.clone())
                 });
-                let stage = if let Some(s) = cached {
+                let stage: StageRead = if let Some(s) = cached {
                     s
                 } else if fresh >= DEPLOY_STAGE_READS {
                     continue;
                 } else {
                     fresh += 1;
                     match self.azdo.build_stage(b.id, &self.cfg.deploy_stage).await {
-                        Ok((s, names)) => {
+                        Ok(azdo::Timeline {
+                            stage: s,
+                            failed,
+                            names,
+                        }) => {
                             if s.is_none() && !names.is_empty() {
                                 let first = self
                                     .deploy_unfound
@@ -2308,14 +2363,15 @@ impl Work {
                             }
                             let done = b.status.eq_ignore_ascii_case("completed")
                                 || s.as_ref().is_some_and(azdo::StageState::completed);
+                            let read = (s, failed);
                             if done {
                                 self.deploy_stages
                                     .lock()
                                     .unwrap_or_else(PoisonError::into_inner)
-                                    .insert(b.id, (listed, s.clone()));
+                                    .insert(b.id, (listed, read.clone()));
                             }
-                            stages.insert(b.id, s.clone());
-                            s
+                            stages.insert(b.id, read.clone());
+                            read
                         }
                         Err(e) => {
                             if let AzdoError::Auth(msg) = &e {
@@ -2323,31 +2379,62 @@ impl Work {
                             }
                             tracing::warn!(ids = ?ids, sha = %sha, build = b.id, error = %e, next = "build counts as running, next tick retries", "work: builds read failed");
                             // Unknown = still running: a read error never passes nor fails a row.
-                            Some(azdo::StageState {
-                                state: "unknown".into(),
-                                result: String::new(),
-                            })
+                            (
+                                Some(azdo::StageState {
+                                    state: "unknown".into(),
+                                    result: String::new(),
+                                }),
+                                Vec::new(),
+                            )
                         }
                     }
                 };
-                let green = stage.as_ref().is_some_and(azdo::StageState::succeeded);
+                let green = stage.0.as_ref().is_some_and(azdo::StageState::succeeded);
                 read.insert(b.id, stage);
                 if green {
                     // Pass already decided: newer builds need no timeline read.
                     break;
                 }
             }
+            // Retry step (docs/designs/work-deploy-retry.md): a failed build re-run now (or for
+            // this attempt already) counts as running, so the verdict waits for it.
+            let mut retries: HashMap<i64, Retry> = HashMap::new();
+            // A green build already passes the rows: nothing to re-run.
+            let green = read
+                .values()
+                .any(|(s, _)| s.as_ref().is_some_and(azdo::StageState::succeeded));
+            for b in found.iter().filter(|_| !green) {
+                if let Some((_, failed)) = read.get(&b.id) {
+                    let retry = self.deploy_retry(b, failed, &rows, &ids, &sha).await;
+                    retries.insert(b.id, retry);
+                }
+            }
             // deploy_verdict's contract: every containing build, newest first.
             let containing: Vec<(azdo::Build, Option<azdo::StageState>)> = found
                 .iter()
                 .map(|b| {
-                    let stage = read.remove(&b.id).unwrap_or_else(|| {
-                        // silent-ok: not read this tick (cap or a green older build); counts as running
-                        Some(azdo::StageState {
-                            state: "unread".into(),
+                    if retries.get(&b.id) == Some(&Retry::Retrying) {
+                        let running = azdo::StageState {
+                            state: "retrying".into(),
                             result: String::new(),
-                        })
-                    });
+                        };
+                        let build = azdo::Build {
+                            status: "retrying".into(),
+                            result: String::new(),
+                            ..(*b).clone()
+                        };
+                        return (build, Some(running));
+                    }
+                    let stage = read.remove(&b.id).map_or_else(
+                        || {
+                            // silent-ok: not read this tick (cap or a green older build); counts as running
+                            Some(azdo::StageState {
+                                state: "unread".into(),
+                                result: String::new(),
+                            })
+                        },
+                        |(s, _)| s,
+                    );
                     ((*b).clone(), stage)
                 })
                 .collect();
@@ -2375,9 +2462,22 @@ impl Work {
                 }
                 DeployVerdict::Fail {
                     build,
-                    result,
+                    mut result,
                     culprit,
                 } => {
+                    match build.and_then(|b| retries.get(&b)) {
+                        Some(Retry::Limit) => result.push_str(&format!(
+                            " · transient error, retried {} times",
+                            self.cfg.deploy_retry_max
+                        )),
+                        Some(Retry::Failed(e)) => {
+                            result.push_str(&format!(
+                                " · retry failed: {}",
+                                common::text::clip_fit(e, 200)
+                            ));
+                        }
+                        _ => {}
+                    }
                     let blame = match culprit {
                         Culprit::None => None,
                         Culprit::Own => Some("this card".to_owned()),
@@ -2516,6 +2616,89 @@ impl Work {
                     self.report_auth(msg).await;
                 }
                 tracing::warn!(build, ids = ?ids, sha = %sha, error = %e, next = "needs Build (Read & execute) on the PAT; card already in Code Review", "work: deploy cancel failed");
+            }
+        }
+    }
+
+    /// Retry step of one containing build (docs/designs/work-deploy-retry.md): a `completed`,
+    /// `failed` build whose failure is [`transient`] gets its failed jobs re-run once per
+    /// attempt while the highest failed `attempt` <= `deploy_retry_max`. A re-run drops the
+    /// build's stage cache, so the next tick reads its timeline again.
+    async fn deploy_retry(
+        &self,
+        b: &azdo::Build,
+        failed: &[azdo::FailedRecord],
+        rows: &[Row],
+        ids: &[i64],
+        sha: &str,
+    ) -> Retry {
+        let max = self.cfg.deploy_retry_max;
+        let failed_build =
+            b.status.eq_ignore_ascii_case("completed") && b.result.eq_ignore_ascii_case("failed");
+        if max <= 0 || !failed_build {
+            return Retry::No;
+        }
+        let Some(pattern) = transient(failed, &self.cfg.deploy_retry_patterns) else {
+            return Retry::No;
+        };
+        let attempt = failed.iter().map(|r| r.attempt).max().unwrap_or(1); // silent-ok: transient implies a failed record
+        if attempt > max {
+            tracing::info!(build = b.id, ids = ?ids, sha, attempt, max, reason = %pattern, "work: deploy retry limit reached");
+            return Retry::Limit;
+        }
+        let forget = || {
+            self.deploy_stages
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&b.id);
+        };
+        let sent = self
+            .deploy_retried
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&(b.id, attempt));
+        if sent {
+            forget();
+            return Retry::Retrying;
+        }
+        match self.azdo.retry_build(b.id).await {
+            Ok(()) => {
+                self.deploy_retried
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert((b.id, attempt));
+                forget();
+                tracing::info!(build = b.id, attempt, max, ids = ?ids, sha, reason = %pattern, "work: deploy build retried");
+                let lower = pattern.trim().to_lowercase();
+                let (record, message) = failed
+                    .iter()
+                    .filter(|r| r.kind.eq_ignore_ascii_case("Task"))
+                    .find_map(|r| {
+                        r.errors
+                            .iter()
+                            .find(|m| m.to_lowercase().contains(&lower))
+                            .map(|m| (r.name.clone(), common::text::clip_fit(m, 200)))
+                    })
+                    .unwrap_or_default(); // silent-ok: transient guarantees a match
+                if let Some(thread) = rows.iter().find_map(|r| r.thread_id).or(self.main) {
+                    let id = b.id;
+                    self.say(
+                        thread,
+                        &t!(
+                            th: format!("🔁 build {id} พังที่ {record}: {message}; สั่งรันงานที่พังใหม่ ({attempt}/{max})"),
+                            en: format!("🔁 build {id} failed on {record}: {message}; re-running failed jobs ({attempt}/{max})")
+                        ),
+                    )
+                    .await;
+                }
+                Retry::Retrying
+            }
+            Err(e) => {
+                if let AzdoError::Auth(msg) = &e {
+                    self.report_auth(msg).await;
+                }
+                tracing::warn!(build = b.id, attempt, max, ids = ?ids, sha, error = %e, next = "rows fail with the error in the note; needs Build (Read & execute) on the PAT; `!work deploy <id>` re-checks", "work: deploy retry failed");
+                Retry::Failed(e.to_string())
             }
         }
     }
