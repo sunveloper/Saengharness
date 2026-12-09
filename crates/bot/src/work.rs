@@ -211,6 +211,8 @@ pub struct Config {
     pub commit_fix_rounds: i64,
     /// W12: one `sync_docs::PROMPT` turn after the implementation, before the commit.
     pub sync_docs_turn: bool,
+    /// W13: delete a card's thread once `watch_reviews` sees it Done (a group: its last child).
+    pub delete_thread_on_done: bool,
     /// ROADMAP3 M4: fetch + ff-only pull of every workspace repo before a card ([`git::sync_workspace`]).
     pub sync_wrapper_repos: bool,
     pub work_hours: String,
@@ -324,6 +326,7 @@ impl Config {
             commit_subject_format: text(keys::AZDO_COMMIT_SUBJECT_FORMAT),
             commit_fix_rounds: int(keys::AZDO_COMMIT_FIX_ROUNDS, 0, 3),
             sync_docs_turn: s.bool(keys::AZDO_SYNC_DOCS_TURN),
+            delete_thread_on_done: s.bool(keys::AZDO_DELETE_THREAD_ON_DONE),
             work_hours: text(keys::AZDO_WORK_HOURS),
             work_days,
             utc_offset: s
@@ -2829,15 +2832,18 @@ impl Work {
                     }
                     continue;
                 }
-                if let Some(channel) = self.channel_of(id) {
-                    self.say(
-                        channel,
-                        &t!(
-                            th: format!("✅ WI #{id} ถูกปิดเป็น `{}` แล้ว — จบงานนี้", self.cfg.done_state),
-                            en: format!("✅ WI #{id} was closed as `{}` — this card is done", self.cfg.done_state)
-                        ),
-                    )
-                    .await;
+                let text = t!(
+                    th: format!("✅ WI #{id} ถูกปิดเป็น `{}` แล้ว — จบงานนี้", self.cfg.done_state),
+                    en: format!("✅ WI #{id} was closed as `{}` — this card is done", self.cfg.done_state)
+                );
+                // W13: the thread goes away with the card; the Done line moves to main.
+                let channel = if self.delete_done_thread(&[id], row.thread_id).await {
+                    self.main
+                } else {
+                    self.channel_of(id)
+                };
+                if let Some(channel) = channel {
+                    self.say(channel, &text).await;
                 }
                 continue;
             }
@@ -2981,8 +2987,73 @@ impl Work {
                 en: format!("⚠️ WI #{group}: the other children are Done — failed: {names} (a human has to look at them)")
             )
         };
-        if let Some(channel) = rows.iter().find_map(|r| r.thread_id).or(self.main) {
+        // W13: delete only a thread every child shares, and only when every child is `done` (a
+        // failed/stale child keeps its context there); a deleted thread sends the notice to main.
+        let first = rows.first().and_then(|r| r.thread_id);
+        let shared = first.filter(|t| rows.iter().all(|r| r.thread_id == Some(*t)));
+        let ids: Vec<i64> = rows.iter().map(|r| r.work_item_id).collect();
+        let deleted = if !failed.is_empty() {
+            tracing::info!(
+                ids = ?ids,
+                thread = ?shared,
+                failed = ?failed,
+                reason = "group has failed/stale children",
+                "work: thread delete skipped"
+            );
+            false
+        } else {
+            shared.is_some() && self.delete_done_thread(&ids, shared).await
+        };
+        let channel = if deleted {
+            self.main
+        } else {
+            rows.iter().find_map(|r| r.thread_id).or(self.main)
+        };
+        if let Some(channel) = channel {
             self.say(channel, &text).await;
+        }
+    }
+
+    /// W13 (`delete_thread_on_done`): deletes the thread of Done cards `ids`. Only a real card
+    /// thread (Some, not main); a failure warns and leaves the thread. True = deleted. The row's
+    /// `thread_id` stays: `Patch` cannot clear a column (it refuses 0).
+    /// ponytail: no running-job check (WorkHost has no is_running hook); a Done card runs no
+    /// Work turn, but an owner chat job in that thread would lose its thread. Add a hook if it bites.
+    async fn delete_done_thread(&self, ids: &[i64], thread: Option<u64>) -> bool {
+        let reason = if !self.cfg.delete_thread_on_done {
+            Some("key off")
+        } else if thread.is_none() {
+            Some("no thread")
+        } else if thread == self.main {
+            Some("main channel")
+        } else {
+            None
+        };
+        let target = thread.and_then(Id::<ChannelMarker>::new_checked);
+        let (None, Some(target)) = (reason, target) else {
+            tracing::info!(
+                ids = ?ids,
+                thread = ?thread,
+                reason = reason.unwrap_or("bad id"),
+                "work: thread delete skipped"
+            );
+            return false;
+        };
+        match self.queue.out().delete_channel(target).await {
+            Ok(()) => {
+                tracing::info!(ids = ?ids, thread = target.get(), "work: thread deleted");
+                true
+            }
+            Err(e) => {
+                tracing::warn!(
+                    ids = ?ids,
+                    thread = target.get(),
+                    error = %e,
+                    next = "thread left in place",
+                    "work: thread delete failed"
+                );
+                false
+            }
         }
     }
 

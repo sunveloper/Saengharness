@@ -2183,6 +2183,95 @@ async fn a_done_card_stops_the_loop() {
     assert!(!summary.contains("Impediment"), "{summary}");
 }
 
+/// W13: a Code Review card in thread 555 turning Done.
+async fn done_in_thread(extra: &[(&str, &str)], fail: bool) -> Rig {
+    let (tmp, store) = store();
+    let fake = server(auto_board("Done", CREATOR));
+    store.upsert(&card(42), work::CODES_REVIEW);
+    store
+        .update(
+            42,
+            &Patch {
+                thread_id: Some(555),
+                ..Patch::default()
+            },
+        )
+        .unwrap();
+    let host = Host::new(|_, _| panic!("a done card must not run a turn"));
+    let r = rig_on(cfg_with(&fake.url, extra), host, store, tmp);
+    if fail {
+        r.discord
+            .lock()
+            .delete_channel_fail
+            .insert(555, fake::http(403));
+    }
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    assert_eq!(r.store.get(42).unwrap().status, work::DONE);
+    r
+}
+
+/// W13: a single Done card deletes its thread; the Done line goes to main.
+#[tokio::test]
+async fn a_done_card_deletes_its_thread() {
+    let r = done_in_thread(&[], false).await;
+    assert_eq!(r.discord.lock().deleted_channels, [555]);
+    let done: Vec<(u64, String)> = r
+        .sent()
+        .into_iter()
+        .filter(|(_, t)| t.contains("ถูกปิดเป็น"))
+        .collect();
+    assert_eq!(done.len(), 1, "{done:?}");
+    assert_eq!(done[0].0, MAIN);
+}
+
+/// W13: `delete_thread_on_done = false` keeps the thread and posts the Done line there.
+#[tokio::test]
+async fn the_delete_key_off_keeps_the_thread() {
+    let r = done_in_thread(&[("AZDO_DELETE_THREAD_ON_DONE", "false")], false).await;
+    assert!(r.discord.lock().deleted_channels.is_empty());
+    assert!(
+        r.sent()
+            .iter()
+            .any(|(c, t)| *c == 555 && t.contains("ถูกปิดเป็น")),
+        "{}",
+        r.texts()
+    );
+}
+
+/// W13: a failed delete warns, leaves the thread (the Done line goes there) and the row is done.
+#[tokio::test]
+async fn a_failed_thread_delete_still_closes_the_card() {
+    let log = fake::captured();
+    let r = done_in_thread(&[], true).await;
+    assert!(r.discord.lock().deleted_channels.is_empty());
+    assert!(
+        r.sent()
+            .iter()
+            .any(|(c, t)| *c == 555 && t.contains("ถูกปิดเป็น")),
+        "{}",
+        r.texts()
+    );
+    assert!(
+        log.borrow()
+            .iter()
+            .any(|l| l.contains("work: thread delete failed")),
+        "{:?}",
+        log.borrow()
+    );
+}
+
+/// W13: an Impediment fix round keeps the card's thread.
+#[tokio::test]
+async fn an_impediment_fix_round_keeps_the_thread() {
+    let (_tmp, clone) = repo();
+    let (_fake, board, host, r) = approved_group(&clone).await;
+    set_state(&board, 43, "Impediment", 9);
+    add_comment(&board, 43, 30, "<p>fix it</p>");
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    assert_eq!(host.calls().len(), 2, "one fix round");
+    assert!(r.discord.lock().deleted_channels.is_empty());
+}
+
 #[tokio::test]
 async fn an_impediment_card_runs_the_loop_again() {
     let (_tmp, clone) = repo();
@@ -5091,12 +5180,18 @@ async fn the_last_child_done_posts_one_group_notice() {
     r.work.poll_at(true, work::mono_now(), thu()).await;
     assert_eq!(r.store.get(42).unwrap().status, work::DONE);
     assert_eq!(notices(&r), 0, "no per-child notice");
+    assert!(
+        r.discord.lock().deleted_channels.is_empty(),
+        "W13: the thread outlives the first Done child"
+    );
     set_state(&board, 43, "Done", 9);
     r.work.poll_at(true, work::mono_now(), thu()).await;
     assert_eq!(r.store.get(43).unwrap().status, work::DONE);
     assert_eq!(notices(&r), 1);
     assert!(r.texts().contains("✅ WI #7: child ทุกใบ Done แล้ว — จบงานนี้"));
     assert_eq!(host.calls().len(), 1);
+    let thread = r.store.get(43).unwrap().thread_id.unwrap();
+    assert_eq!(r.discord.lock().deleted_channels, [thread], "W13");
 }
 
 /// A board server that answers 400 to a state PATCH of `id` carrying `state`.
@@ -5506,6 +5601,42 @@ async fn a_failed_child_does_not_block_the_group_notice() {
     );
 }
 
+/// W13: a finished group with a failed child keeps its thread; the notice lands there.
+#[tokio::test]
+async fn a_group_with_a_failed_child_keeps_its_thread() {
+    let (_tmp, clone) = repo();
+    let (_fake, board, _host, r) = approved_group(&clone).await;
+    let thread = r.store.get(43).unwrap().thread_id.unwrap();
+    r.store
+        .update(
+            42,
+            &Patch {
+                status: Some(work::FAILED.into()),
+                ..Patch::default()
+            },
+        )
+        .unwrap();
+    let log = fake::captured();
+    set_state(&board, 43, "Done", 9);
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    assert_eq!(r.store.get(43).unwrap().status, work::DONE);
+    assert!(r.discord.lock().deleted_channels.is_empty());
+    let notices: Vec<u64> = r
+        .sent()
+        .into_iter()
+        .filter(|(_, t)| t.starts_with("⚠️ WI #7:"))
+        .map(|(c, _)| c)
+        .collect();
+    assert_eq!(notices, [thread]);
+    assert!(
+        log.borrow()
+            .iter()
+            .any(|l| l.contains("work: thread delete skipped")),
+        "{:?}",
+        log.borrow()
+    );
+}
+
 /// A parked group whose child turned Done meanwhile: that row closes `done` with no AzDO write and
 /// the owner's reply resumes only the other child.
 #[tokio::test]
@@ -5585,10 +5716,12 @@ async fn a_parked_group_with_every_child_done_posts_one_group_notice() {
         .into_iter()
         .filter(|(_, t)| t.starts_with("✅ WI #7:") || t.starts_with("⚠️ WI #7:"))
         .collect();
+    // W13: the shared thread is deleted, so the notice lands in main.
     assert_eq!(
         notices,
-        [(thread, "✅ WI #7: child ทุกใบ Done แล้ว — จบงานนี้".to_owned())]
+        [(MAIN, "✅ WI #7: child ทุกใบ Done แล้ว — จบงานนี้".to_owned())]
     );
+    assert_eq!(r.discord.lock().deleted_channels, [thread]);
     let after: Vec<Request> = fake.requests().split_off(before);
     for id in [7, 42, 43] {
         assert!(writes_on(&after, id).is_empty(), "WI #{id}");

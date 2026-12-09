@@ -398,6 +398,21 @@ leaves it alone (owner 2026-11-20).
    `a_group_fix_round_skips_the_child_at_its_attempts_cap` (a child past `max_attempts` is `failed`
    with note `impediment attempts exhausted` and the thread notice; the round targets the rest),
    `a_group_fix_round_posts_no_comment_text_inline` (D7: the new comment reaches the prompt only).
+   Thread delete (W13, owner 2026-12-09; `[azdo] delete_thread_on_done` /
+   `AZDO_DELETE_THREAD_ON_DONE`, default true): `Work::delete_done_thread` runs `Out::delete_channel`
+   on a single card's `row.thread_id` once it turns Done, and on a group's thread only when the
+   group notice fires, every row shares that thread and every row is `done` (a `failed`/`stale`
+   child keeps the thread and the `⚠️` notice there: INFO skipped `reason="group has failed/stale
+   children"`, test `a_group_with_a_failed_child_keeps_its_thread`). Never main, never a row with no thread;
+   skip = INFO `work: thread delete skipped` (`reason` `key off` | `no thread` | `main channel`).
+   Deleted = INFO `work: thread deleted` (ids, thread) and the Done line / group notice goes to the
+   main channel instead; failed = WARN `work: thread delete failed` (`next="thread left in place"`),
+   the line goes to the thread, the row stays `done`. Code Review and every Impediment fix round
+   keep the thread (fix turns keep the session). Known gaps: `thread_id` stays on the row (`Patch`
+   cannot clear a column); no running-job check (`WorkHost` has no such hook); no
+   `end_memory_session` (Work has no jobs handle). Tests `a_done_card_deletes_its_thread`,
+   `the_delete_key_off_keeps_the_thread`, `a_failed_thread_delete_still_closes_the_card`,
+   `an_impediment_fix_round_keeps_the_thread`, `the_last_child_done_posts_one_group_notice`.
 9b. `watch_waits` (every poll, right after `watch_reviews`): a `waiting_details` card starts the
    loop again as soon as a comment newer than `last_comment_id` lands (an edited description comes
    as a new `rev` and a new day's poll); a `waiting_answer` card reads the card's thread
@@ -501,6 +516,8 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   before each card (step 0); false = no git call and no `🔄 sync:` line.
 - `sync_docs_turn` default true (W12): one `sync_docs::PROMPT` turn after the implementation,
   before the commit (step 7d); false = no extra turn.
+- `delete_thread_on_done` default true (W13): delete the card's thread once it is Done (step 9);
+  false = the thread stays and gets the Done line.
 - `poll_seconds` 300 (60..86400); `max_cards_per_poll` 2 (1..20); `settle_seconds` 600
   (0..3600); `settle_max_seconds` 1800 (60..7200); `autostart` true.
 - `work_hours` `08:30-18:00` (wrapping midnight allowed: after midnight counts as the previous day;

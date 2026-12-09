@@ -492,6 +492,10 @@ commit_fix_rounds = 1
 # feature -> feat) {type} {ticket} {id} {title} (title cut at 72 chars). The pre-ROADMAP3 subject
 # was "WI #{id} {title}".
 commit_subject_format = "{cc_type}({ticket}): {title}"
+# W13 (owner 2026-12-09): once a Code Review card turns `done_state`, delete its Discord thread
+# (a group: once its last child is Done, only when every child shares the thread). The thread
+# stays through Code Review and every Impediment fix round; the Done line goes to the main channel.
+delete_thread_on_done = true
 done_state = "Done"
 # Owner 2026-11-20: the project's own documents live in the wrapper repo, outside the repo the bot
 # edits. When set, every implementation turn reads them first and is told they are read-only.
