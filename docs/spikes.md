@@ -1004,6 +1004,19 @@ write missing, as it once was for `Claude (Subscription)`?
   when non-zero; a write would show up in `turn_usage.cache_write_5m` and the bot log. Smoke S11.198
   (two `Ping` turns, one thread key, 14.8k input each): `cache_hit 0 / 0`, `cache_write 0 / 0` - the
   backend writes nothing for a short turn, so the question moves to real bot jobs.
+- **Update 2026-12-09 (root cause confirmed & fixed, [chatgpt](chatgpt.md)):** live `saengharness.db`
+  showed `gpt-6.2-sol` at **15.9 %** cache hit (35/49 calls = `0`, 70.7k fresh/call) with
+  `prefix_break = None` and oscillating hits (`82k -> 0 -> 48k -> 0 -> 86k -> 0`), proving replica
+  bounce rather than prefix mutation. Two missing sticky-routing pieces caused the bounce:
+  (1) `chatgpt_api` sent non-UUID `prompt_cache_key` in body only, omitting the `session_id` header
+  and never capturing/echoing server-issued first-write-only `x-codex-turn-state`;
+  (2) contrary to the 2026-11-20 note above, WebSocket `wss://chatgpt.com/backend-api/codex/responses`
+  (`OpenAI-Beta: responses_websockets=2026-02-06`) **does** accept `previous_response_id` with
+  `store: false` and delivers `x-codex-turn-state` inside `codex.response.metadata.headers`.
+  Fixed with owner gate approval (A+B: WS primary + HTTP/2 sticky fallback + UUIDv5 per-agent
+  `session_id` + `x-codex-turn-state` + `reasoning.encrypted_content` replay); live 4-step smoke
+  (`smoke_chatgpt::multi_step_tool_loop_hits_prompt_cache_over_ws_and_http_fallback`, ~20k input)
+  hit **91.3% / 91.0% / 92.2%** on steps 2-4 over both WS and HTTP/2 (6/6 hits, 0 drops).
 
 ## Deleting a thread's starter message (2026-11-20, owner request: the path message clutters the main channel)
 - Question: the main channel opens a thread from the owner's folder-path message

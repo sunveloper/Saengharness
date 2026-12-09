@@ -34,16 +34,20 @@ fn auth() -> PathBuf {
     path
 }
 
-async fn serve() -> u16 {
+async fn serve_with(ws_enabled: bool) -> u16 {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let api = Api::new(port, reqwest::Client::new(), auth(), VERSION);
+    let api = Api::new(port, chatgpt_api::http_client(), auth(), VERSION).with_ws(ws_enabled);
     let app = chatgpt_api::routes(Arc::new(api));
     tokio::spawn(async move {
         // silent-ok: the smoke server dies with the test runtime
         let _ = axum::serve(listener, app).await;
     });
     port
+}
+
+async fn serve() -> u16 {
+    serve_with(true).await
 }
 
 /// The shipped chatgpt profiles (model, effort, window) and the provider's efforts.
@@ -319,5 +323,222 @@ async fn the_real_cache_counters_reach_the_usage_marker() {
         seen[1].input,
         seen[0].cache_write,
         seen[1].cache_write
+    );
+}
+
+#[derive(Debug)]
+struct StepResult {
+    text: String,
+    call: Option<(String, String, String)>,
+    prompt_tokens: u64,
+    cached_tokens: u64,
+    output_tokens: u64,
+    secs: f64,
+}
+
+async fn run_sse_step(
+    client: &reqwest::Client,
+    url: &str,
+    thread_key: &str,
+    turn_id: &str,
+    body: &serde_json::Value,
+) -> StepResult {
+    let started = std::time::Instant::now();
+    let resp = client
+        .post(url)
+        .bearer_auth(thread_key)
+        .header(chatgpt_api::AGENT_HEADER, "main")
+        .header(chatgpt_api::TURN_HEADER, turn_id)
+        .json(body)
+        .send()
+        .await
+        .expect("smoke request sent");
+    let status = resp.status();
+    let raw = resp.text().await.expect("smoke sse body");
+    assert_eq!(status, 200, "status {status}: {raw}");
+    let mut text = String::new();
+    let mut call_id = String::new();
+    let mut call_name = String::new();
+    let mut call_args = String::new();
+    let mut prompt_tokens = 0u64;
+    let mut cached_tokens = 0u64;
+    let mut output_tokens = 0u64;
+    for line in raw.lines() {
+        let Some(data) = line.strip_prefix("data: ") else {
+            continue;
+        };
+        if data == "[DONE]" {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(data) else {
+            continue;
+        };
+        if let Some(err) = v.get("error") {
+            panic!("upstream error chunk: {err}");
+        }
+        if let Some(delta) = v.pointer("/choices/0/delta") {
+            if let Some(c) = delta.get("content").and_then(serde_json::Value::as_str) {
+                text.push_str(c);
+            }
+            if let Some(tc) = delta.pointer("/tool_calls/0") {
+                if let Some(id) = tc.get("id").and_then(serde_json::Value::as_str) {
+                    call_id = id.to_owned();
+                }
+                if let Some(n) = tc
+                    .pointer("/function/name")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    call_name = n.to_owned();
+                }
+                if let Some(a) = tc
+                    .pointer("/function/arguments")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    call_args.push_str(a);
+                }
+            }
+        }
+        if let Some(u) = v.get("usage") {
+            prompt_tokens = u
+                .get("prompt_tokens")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(prompt_tokens);
+            cached_tokens = u
+                .pointer("/prompt_tokens_details/cached_tokens")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(cached_tokens);
+            output_tokens = u
+                .get("completion_tokens")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(output_tokens);
+        }
+    }
+    let call = (!call_id.is_empty()).then_some((call_id, call_name, call_args));
+    StepResult {
+        text,
+        call,
+        prompt_tokens,
+        cached_tokens,
+        output_tokens,
+        secs: started.elapsed().as_secs_f64(),
+    }
+}
+
+async fn run_four_step_cache_loop(label: &str, ws_enabled: bool, effort: &str, seed: u64) -> f64 {
+    let port = serve_with(ws_enabled).await;
+    let url = format!("http://127.0.0.1:{port}/chatgpt/v1/chat/completions");
+    let client = reqwest::Client::new();
+    let thread_key = bot::cc_api::thread_key(seed);
+    let turn_id = format!("smoke-{label}-{seed}");
+
+    let sys_pad: String = (1..=80)
+        .map(|i| {
+            format!(
+                "System rule {i:03}: answer concisely and call tools when requested ({}).\n",
+                i * 3
+            )
+        })
+        .collect();
+    let user_pad: String = (1..=550)
+        .map(|i| format!("File src/mod_{}.rs line {i:04}: pub fn metric_{i}(x: u64) -> u64 {{ x.wrapping_mul({}) }}\n", i % 20, i + 7))
+        .collect();
+    let tools = serde_json::json!([{
+        "type": "function",
+        "function": {
+            "name": "get_note",
+            "description": "Retrieve a stored test note by key.",
+            "parameters": {
+                "type": "object",
+                "properties": {"key": {"type": "string"}},
+                "required": ["key"]
+            }
+        }
+    }]);
+    let mut messages = vec![
+        serde_json::json!({"role": "system", "content": format!("You are a concise coding test assistant.\n{sys_pad}")}),
+        serde_json::json!({"role": "user", "content": format!("{user_pad}\nCompute (17 * 23) + (19 * 29), then call get_note with key 'smoke_k'.")}),
+    ];
+
+    let mut peak_pct = 0.0f64;
+    for step in 1..=4 {
+        let body = serde_json::json!({
+            "model": "gpt-6.2-sol",
+            "stream": true,
+            "reasoning_effort": effort,
+            "tools": tools,
+            "tool_choice": "auto",
+            "parallel_tool_calls": true,
+            "messages": messages,
+        });
+        let res = run_sse_step(&client, &url, &thread_key, &turn_id, &body).await;
+        let pct = if res.prompt_tokens > 0 {
+            (res.cached_tokens as f64 / res.prompt_tokens as f64) * 100.0
+        } else {
+            0.0
+        };
+        if step >= 2 && pct > peak_pct {
+            peak_pct = pct;
+        }
+        println!(
+            "[{label}] step {step} {:4.2}s in={} cached={} ({pct:5.1}%) out={} call={:?} text={:?}",
+            res.secs,
+            res.prompt_tokens,
+            res.cached_tokens,
+            res.output_tokens,
+            res.call
+                .as_ref()
+                .map(|(id, n, _)| (id.as_str(), n.as_str())),
+            res.text.chars().take(50).collect::<String>(),
+        );
+        assert!(
+            res.prompt_tokens > 20_000,
+            "{label} step {step}: prompt_tokens={}",
+            res.prompt_tokens
+        );
+        if let Some((call_id, name, arguments)) = res.call {
+            messages.push(serde_json::json!({
+                "role": "assistant",
+                "content": res.text,
+                "tool_calls": [{
+                    "id": call_id,
+                    "type": "function",
+                    "function": {"name": name, "arguments": arguments}
+                }]
+            }));
+            messages.push(serde_json::json!({
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": "smoke_k=7331"
+            }));
+        } else {
+            messages.push(serde_json::json!({"role": "assistant", "content": res.text}));
+            let next_prompt = if step == 2 {
+                "What value did get_note return for smoke_k? Reply just the number."
+            } else {
+                "Reply just OK."
+            };
+            messages.push(serde_json::json!({"role": "user", "content": next_prompt}));
+        }
+    }
+    peak_pct
+}
+
+#[tokio::test]
+#[ignore = "live: multi-step ChatGPT subscription prompt cache over WS primary and HTTP/2 fallback"]
+async fn multi_step_tool_loop_hits_prompt_cache_over_ws_and_http_fallback() {
+    let base_seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let ws_peak = run_four_step_cache_loop("ws", true, "medium", base_seed).await;
+    let http_peak = run_four_step_cache_loop("http", false, "high", base_seed + 1).await;
+    println!("peak cache hit (step 2+): ws={ws_peak:.1}% http={http_peak:.1}%");
+    assert!(
+        ws_peak >= 80.0,
+        "WS primary expected >= 80% cache hit by step 2+, got {ws_peak:.1}%"
+    );
+    assert!(
+        http_peak >= 80.0,
+        "HTTP/2 sticky fallback expected >= 80% cache hit by step 2+, got {http_peak:.1}%"
     );
 }

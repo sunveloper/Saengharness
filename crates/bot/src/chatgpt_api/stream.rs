@@ -81,23 +81,188 @@ fn error_text(data: &Value) -> String {
         .to_owned()
 }
 
+/// Extracts a replayable `reasoning` item (only when `encrypted_content` is non-empty).
+pub fn clean_reasoning_item(item: &Value) -> Option<Value> {
+    if item.get("type").and_then(Value::as_str) != Some("reasoning") {
+        return None;
+    }
+    let encrypted = item
+        .get("encrypted_content")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?;
+    let mut out = Map::new();
+    out.insert("type".into(), json!("reasoning"));
+    if let Some(id) = item
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        out.insert("id".into(), json!(id));
+    }
+    let summary = item
+        .get("summary")
+        .and_then(Value::as_array)
+        .cloned()
+        // silent-ok: Option, missing summary replays as empty array
+        .unwrap_or_default();
+    out.insert("summary".into(), Value::Array(summary));
+    out.insert("encrypted_content".into(), json!(encrypted));
+    Some(Value::Object(out))
+}
+
+fn canonical_function_call(item: &Value) -> Option<(String, Value)> {
+    if item.get("type").and_then(Value::as_str) != Some("function_call") {
+        return None;
+    }
+    let call_id = item
+        .get("call_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    let val = json!({
+        "type": "function_call",
+        "call_id": call_id,
+        "name": item.get("name").cloned().unwrap_or(json!("")),
+        "arguments": item.get("arguments").and_then(Value::as_str).unwrap_or("{}"),
+    });
+    Some((call_id, val))
+}
+
+fn message_output_text(item: &Value) -> String {
+    item.get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|part| part.get("text").and_then(Value::as_str))
+        .collect()
+}
+
 /// Accumulates one streamed turn and emits OpenAI chunks.
 #[derive(Debug)]
 pub struct Translator {
     id: String,
+    /// Raw upstream `response.id` (without `chatcmpl-`), used by WebSocket `previous_response_id`.
+    response_id: Option<String>,
     model: String,
     /// Upstream `item_id` → the OpenAI tool-call index it was assigned.
     tools: HashMap<String, u64>,
     next_tool: u64,
+    /// Encrypted reasoning items seen since the last `function_call`.
+    pending_reasoning: Vec<Value>,
+    /// Pairs `(call_id, reasoning_items)` ready to cache for replay.
+    captured_reasoning: Vec<(String, Vec<Value>)>,
+    /// Canonical text and function calls accumulated from `output_item.done` / `response.output`.
+    done_text: String,
+    done_calls: Vec<(String, Value)>,
+    /// Copy of captured reasoning keyed by `call_id` for `canonical_output_items`.
+    reasoning_by_call: HashMap<String, Vec<Value>>,
 }
 
 impl Translator {
     pub fn new(model: &str) -> Self {
         Self {
             id: "chatcmpl".into(),
+            response_id: None,
             model: model.to_owned(),
             tools: HashMap::new(),
             next_tool: 0,
+            pending_reasoning: Vec::new(),
+            captured_reasoning: Vec::new(),
+            done_text: String::new(),
+            done_calls: Vec::new(),
+            reasoning_by_call: HashMap::new(),
+        }
+    }
+
+    pub fn response_id(&self) -> Option<&str> {
+        self.response_id.as_deref()
+    }
+
+    /// Drains newly paired `(call_id, reasoning_items)` entries for persistence in the proxy cache.
+    pub fn take_captured_reasoning(&mut self) -> Vec<(String, Vec<Value>)> {
+        std::mem::take(&mut self.captured_reasoning)
+    }
+
+    /// Reconstructs the assistant output items in the exact shape [`super::request::build_with_reasoning`]
+    /// will replay on the next step (used by WebSocket incremental prefix matching).
+    pub fn canonical_output_items(&self) -> Vec<Value> {
+        let mut out = Vec::new();
+        let mut first_emitted = false;
+        if !self.done_text.is_empty() {
+            if let Some((first_id, _)) = self.done_calls.first()
+                && let Some(items) = self.reasoning_by_call.get(first_id)
+            {
+                out.extend(items.iter().cloned());
+                first_emitted = true;
+            }
+            out.push(json!({
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": self.done_text}],
+            }));
+        }
+        for (idx, (call_id, call_val)) in self.done_calls.iter().enumerate() {
+            if !(idx == 0 && first_emitted)
+                && let Some(items) = self.reasoning_by_call.get(call_id)
+            {
+                out.extend(items.iter().cloned());
+            }
+            out.push(call_val.clone());
+        }
+        out
+    }
+
+    fn record_output_item(&mut self, item: &Value) {
+        if let Some(reasoning) = clean_reasoning_item(item) {
+            self.pending_reasoning.push(reasoning);
+            return;
+        }
+        if let Some((call_id, call_val)) = canonical_function_call(item) {
+            if !self.pending_reasoning.is_empty() {
+                let items = std::mem::take(&mut self.pending_reasoning);
+                self.reasoning_by_call
+                    .entry(call_id.clone())
+                    .or_insert_with(|| items.clone());
+                self.captured_reasoning.push((call_id.clone(), items));
+            }
+            if !self.done_calls.iter().any(|(id, _)| id == &call_id) {
+                self.done_calls.push((call_id, call_val));
+            }
+            return;
+        }
+        if item.get("type").and_then(Value::as_str) == Some("message") {
+            let text = message_output_text(item);
+            if !text.is_empty() {
+                self.done_text.push_str(&text);
+            }
+        }
+    }
+
+    fn harvest_response_output(&mut self, response: &Value) {
+        self.adopt(response);
+        let Some(items) = response.get("output").and_then(Value::as_array) else {
+            return;
+        };
+        let had_text = !self.done_text.is_empty();
+        let mut pending: Vec<Value> = Vec::new();
+        for item in items {
+            if let Some(reasoning) = clean_reasoning_item(item) {
+                pending.push(reasoning);
+            } else if let Some((call_id, call_val)) = canonical_function_call(item) {
+                if !pending.is_empty() && !self.reasoning_by_call.contains_key(&call_id) {
+                    let taken = std::mem::take(&mut pending);
+                    self.reasoning_by_call
+                        .insert(call_id.clone(), taken.clone());
+                    self.captured_reasoning.push((call_id.clone(), taken));
+                } else {
+                    pending.clear();
+                }
+                if !self.done_calls.iter().any(|(id, _)| id == &call_id) {
+                    self.done_calls.push((call_id, call_val));
+                }
+            } else if !had_text && item.get("type").and_then(Value::as_str) == Some("message") {
+                self.done_text.push_str(&message_output_text(item));
+            }
         }
     }
 
@@ -106,7 +271,12 @@ impl Translator {
     }
 
     fn adopt(&mut self, response: &Value) {
-        if let Some(id) = response.get("id").and_then(Value::as_str) {
+        if let Some(id) = response
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+        {
+            self.response_id = Some(id.to_owned());
             self.id = format!("chatcmpl-{id}");
         }
         if let Some(model) = response.get("model").and_then(Value::as_str) {
@@ -173,8 +343,15 @@ impl Translator {
                     _ => Vec::new(),
                 }
             }
+            "response.output_item.done" => {
+                if let Some(item) = data.get("item") {
+                    self.record_output_item(item);
+                }
+                Vec::new()
+            }
             "response.completed" | "response.incomplete" => {
                 let response = data.get("response").unwrap_or(&Value::Null);
+                self.harvest_response_output(response);
                 let finish = finish_of(response, self.next_tool > 0);
                 let mut chunk = self.chunk(json!({}), Some(finish));
                 chunk["usage"] = usage_of(response.get("usage").unwrap_or(&Value::Null));
@@ -190,7 +367,7 @@ impl Translator {
 
     /// A finished `response` object → one OpenAI completion.
     pub fn completion(&mut self, response: &Value) -> Value {
-        self.adopt(response);
+        self.harvest_response_output(response);
         let (mut text, mut reasoning, mut calls) = (String::new(), String::new(), Vec::new());
         for item in response
             .get("output")
@@ -473,6 +650,47 @@ mod tests {
             read_only["prompt_tokens_details"]
                 .get("cache_creation_tokens")
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn translator_captures_encrypted_reasoning_paired_with_function_calls() {
+        let mut t = Translator::new("gpt-6.2-sol");
+        t.event(
+            "",
+            &json!({"type": "response.created", "response": {"id": "resp_42", "model": "gpt-6.2-sol"}}),
+        );
+        t.event(
+            "",
+            &json!({"type": "response.output_item.done", "item": {
+                "type": "reasoning", "id": "rs_1", "summary": [{"type": "summary_text", "text": "s"}],
+                "content": null, "encrypted_content": "ENC1"
+            }}),
+        );
+        t.event(
+            "",
+            &json!({"type": "response.output_item.done", "item": {
+                "type": "function_call", "call_id": "call_1", "name": "read", "arguments": "{\"a\":1}"
+            }}),
+        );
+        assert_eq!(t.response_id(), Some("resp_42"));
+        let captured = t.take_captured_reasoning();
+        assert_eq!(captured.len(), 1);
+        assert_eq!(captured[0].0, "call_1");
+        assert_eq!(
+            captured[0].1,
+            vec![json!({
+                "type": "reasoning", "id": "rs_1",
+                "summary": [{"type": "summary_text", "text": "s"}],
+                "encrypted_content": "ENC1"
+            })]
+        );
+        assert_eq!(
+            t.canonical_output_items(),
+            vec![
+                json!({"type": "reasoning", "id": "rs_1", "summary": [{"type": "summary_text", "text": "s"}], "encrypted_content": "ENC1"}),
+                json!({"type": "function_call", "call_id": "call_1", "name": "read", "arguments": "{\"a\":1}"}),
+            ]
         );
     }
 }

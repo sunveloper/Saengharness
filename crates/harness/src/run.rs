@@ -204,6 +204,57 @@ pub const EFFORT_ENV: &str = "SAENGHARNESS_LLM_EFFORT";
 /// or `{}` = none.
 pub const HEADERS_ENV: &str = "SAENGHARNESS_LLM_HEADERS";
 
+/// Loopback-only header naming the logical agent (`main` or a child's `SAENGHARNESS_AGENT_NAME`)
+/// when calling a bot-owned local proxy (`saengharness-thread-*` bearer).
+pub const AGENT_HEADER: &str = "x-saengharness-agent";
+
+/// Loopback-only per-run header identifying one logical harness turn when calling a bot-owned
+/// local proxy (lets `chatgpt_api` scope `x-codex-turn-state` to one turn).
+pub const TURN_HEADER: &str = "x-saengharness-turn";
+
+const THREAD_KEY_PREFIX: &str = "saengharness-thread-";
+
+/// Whether `base` is an HTTP(S) URL whose host is loopback (`127.0.0.1`, `localhost`, or `[::1]`).
+fn is_loopback_base_url(base: &str) -> bool {
+    let trimmed = base.trim();
+    let Some(rest) = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let hostport = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, after)| after);
+    if let Some(after_open) = hostport.strip_prefix('[') {
+        return after_open
+            .split_once(']')
+            .is_some_and(|(host, _)| host == "::1");
+    }
+    let host = hostport.split_once(':').map_or(hostport, |(h, _)| h);
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1"
+}
+
+fn random_turn_id() -> String {
+    let mut b = [0u8; 16];
+    if getrandom::fill(&mut b).is_err() {
+        // ponytail: no OS randomness; clock nanos + monotonic counter keep turn ids distinct per run.
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            // silent-ok: clock before epoch falls back to zero + atomic counter
+            .unwrap_or_default();
+        b[..8].copy_from_slice(&(nanos as u64).to_le_bytes());
+        b[8..].copy_from_slice(
+            &SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                .to_le_bytes(),
+        );
+    }
+    b.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// Client for a model id at the profile endpoint: [`BASE_URL_ENV`] (required, a hard error naming
 /// it when missing) + [`API_KEY_ENV`] (optional) + [`EFFORT_ENV`] (optional) + [`HEADERS_ENV`]
 /// (optional). The model id goes to the API as is.
@@ -219,6 +270,32 @@ pub fn client_config(
         .map_err(|e| e.to_string())?;
     if let Some(headers) = set(HEADERS_ENV) {
         config.headers = headers_from(&headers)?;
+    }
+    if is_loopback_base_url(&base)
+        && config
+            .api_key
+            .as_deref()
+            .is_some_and(|k| k.trim().starts_with(THREAD_KEY_PREFIX))
+    {
+        let has_agent = config
+            .headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case(AGENT_HEADER));
+        let has_turn = config
+            .headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case(TURN_HEADER));
+        if !has_agent {
+            let agent = set(crate::tools::agents::NAME_ENV)
+                .map(|v| v.trim().to_owned())
+                .unwrap_or_else(|| "main".to_owned());
+            config.headers.push((AGENT_HEADER.to_owned(), agent));
+        }
+        if !has_turn {
+            config
+                .headers
+                .push((TURN_HEADER.to_owned(), random_turn_id()));
+        }
     }
     if let Some(effort) = set(EFFORT_ENV) {
         let mut body = serde_json::Map::new();
@@ -2129,5 +2206,74 @@ mod tests {
         assert!(with(Some("1")));
         assert!(!with(None));
         assert!(!with(Some("0")));
+    }
+
+    #[test]
+    fn local_thread_proxy_gets_agent_and_turn_headers_only_on_loopback_thread_key() {
+        let env_main = |k: &str| match k {
+            BASE_URL_ENV => Some("http://127.0.0.1:8766/chatgpt/v1".to_owned()),
+            API_KEY_ENV => Some("saengharness-thread-42".to_owned()),
+            _ => None,
+        };
+        let cfg1 = client_config("gpt-6.2-sol", &env_main).unwrap();
+        let cfg2 = client_config("gpt-6.2-sol", &env_main).unwrap();
+        let hdr = |c: &common::llm::ClientConfig, name: &str| {
+            c.headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(hdr(&cfg1, "x-saengharness-agent").as_deref(), Some("main"));
+        let turn1 = hdr(&cfg1, "x-saengharness-turn").expect("turn header present");
+        let turn2 = hdr(&cfg2, "x-saengharness-turn").expect("turn header present");
+        assert!(!turn1.is_empty() && turn1 != turn2, "{turn1} vs {turn2}");
+
+        // Sub-agent env overrides agent name on localhost / [::1].
+        let sub = client_config("gpt-6.2-sol", &|k| match k {
+            BASE_URL_ENV => Some("http://localhost:8766/chatgpt/v1".to_owned()),
+            API_KEY_ENV => Some("saengharness-thread-42".to_owned()),
+            "SAENGHARNESS_AGENT_NAME" => Some("coder-w1".to_owned()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(
+            hdr(&sub, "x-saengharness-agent").as_deref(),
+            Some("coder-w1")
+        );
+        let ipv6 = client_config("gpt-6.2-sol", &|k| match k {
+            BASE_URL_ENV => Some("http://[::1]:8766/chatgpt/v1".to_owned()),
+            API_KEY_ENV => Some("saengharness-thread-42".to_owned()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(hdr(&ipv6, "x-saengharness-agent").as_deref(), Some("main"));
+
+        // External host (even with thread-shaped key) and non-thread loopback (llama.cpp) get neither.
+        for (url, key) in [
+            (
+                "https://api.deepseek.com/v1",
+                Some("saengharness-thread-42"),
+            ),
+            (
+                "https://127.0.0.1.evil.example/v1",
+                Some("saengharness-thread-42"),
+            ),
+            ("http://127.0.0.1:8080/v1", Some("sk-local")),
+            ("http://127.0.0.1:8080/v1", None),
+        ] {
+            let cfg = client_config("m", &|k| match k {
+                BASE_URL_ENV => Some(url.to_owned()),
+                API_KEY_ENV => key.map(str::to_owned),
+                "SAENGHARNESS_AGENT_NAME" => Some("coder-w1".to_owned()),
+                _ => None,
+            })
+            .unwrap();
+            assert!(
+                hdr(&cfg, "x-saengharness-agent").is_none()
+                    && hdr(&cfg, "x-saengharness-turn").is_none(),
+                "leaked internal headers to {url} / {key:?}: {:?}",
+                cfg.headers
+            );
+        }
     }
 }

@@ -1,13 +1,14 @@
 //! OpenAI chat-completions body (what the harness sends) → the Codex Responses body
-//! (`POST https://chatgpt.com/backend-api/codex/responses`, measured 2026-11-19, CLI 0.170.0).
+//! (`POST https://chatgpt.com/backend-api/codex/responses` and `wss://.../codex/responses`).
 //!
 //! Upstream rules (probed live, and the reference client's `codex.ts` executor): `stream` must be
-//! `true` (a one-shot caller is answered from the collected stream), `store` must be `false`,
-//! `instructions` must be non-empty and hold every system message (a `system` item in `input` is
-//! refused), tools are `{type: function, name, description, parameters}` flat, the effort goes
-//! in `reasoning.effort`, and `max_tokens` / `temperature` / sampling keys are not accepted.
-//! Reasoning is never replayed: upstream returns it encrypted only, so an assistant turn goes
-//! back as its text and its calls.
+//! `true` on HTTP (a one-shot caller is answered from the collected stream; WS `response.create`
+//! omits `stream`), `store` must be `false`, `instructions` must be non-empty and hold every
+//! system message (a `system` item in `input` is refused), tools are `{type: function, name,
+//! description, parameters}` flat, the effort goes in `reasoning.effort`, and `max_tokens` /
+//! `temperature` / sampling keys are not accepted. When `reasoning` is enabled, `include` carries
+//! `["reasoning.encrypted_content"]` and cached encrypted reasoning items are replayed right
+//! before their `function_call` items.
 
 use serde_json::{Map, Value, json};
 
@@ -17,12 +18,18 @@ pub const DEFAULT_INSTRUCTIONS: &str = "You are a helpful assistant.";
 /// What [`build`] hands the route.
 #[derive(Debug)]
 pub struct Prepared {
+    /// Serialized HTTP POST body (carries `"stream": true`).
     pub body: Vec<u8>,
+    /// Responses payload object without `"stream"` (reused by the WebSocket transport).
+    pub payload: Map<String, Value>,
     pub model: String,
     /// The caller asked for SSE (`stream: true`); upstream always streams.
     pub stream: bool,
     /// The effort sent upstream, after [`super::clamp_effort`].
     pub effort: Option<String>,
+    /// Whether the last non-system message has `role == "user"` (fallback turn boundary when the
+    /// caller sent no `x-saengharness-turn` header).
+    pub last_is_user: bool,
 }
 
 /// A message `content` (string, or an array of `{type: text|image_url}` parts) as plain text.
@@ -61,10 +68,14 @@ fn user_parts(content: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// `messages` → (`instructions`, `input` items).
-fn convert_messages(messages: &[Value]) -> (String, Vec<Value>) {
+/// `messages` → (`instructions`, `input` items, `last_is_user`).
+fn convert_messages(
+    messages: &[Value],
+    reasoning_for: &dyn Fn(&str) -> Option<Vec<Value>>,
+) -> (String, Vec<Value>, bool) {
     let mut system: Vec<String> = Vec::new();
     let mut input: Vec<Value> = Vec::new();
+    let mut last_is_user = false;
     for message in messages {
         let content = message.get("content").unwrap_or(&Value::Null);
         match message.get("role").and_then(Value::as_str) {
@@ -74,26 +85,46 @@ fn convert_messages(messages: &[Value]) -> (String, Vec<Value>) {
                     system.push(text);
                 }
             }
-            Some("user") => input.push(json!({
-                "type": "message",
-                "role": "user",
-                "content": user_parts(content),
-            })),
+            Some("user") => {
+                last_is_user = true;
+                input.push(json!({
+                    "type": "message",
+                    "role": "user",
+                    "content": user_parts(content),
+                }));
+            }
             Some("assistant") => {
+                last_is_user = false;
                 let text = text_of(content);
+                let calls: &[Value] = message
+                    .get("tool_calls")
+                    .and_then(Value::as_array)
+                    .map_or(&[][..], Vec::as_slice);
+                let mut first_reasoning_emitted = false;
                 if !text.is_empty() {
+                    if let Some(first_id) = calls
+                        .first()
+                        .and_then(|c| c.get("id"))
+                        .and_then(Value::as_str)
+                        && let Some(items) = reasoning_for(first_id)
+                    {
+                        input.extend(items);
+                        first_reasoning_emitted = true;
+                    }
                     input.push(json!({
                         "type": "message",
                         "role": "assistant",
                         "content": [{"type": "output_text", "text": text}],
                     }));
                 }
-                for call in message
-                    .get("tool_calls")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
+                for (idx, call) in calls.iter().enumerate() {
+                    let call_id = call.get("id").and_then(Value::as_str).unwrap_or("");
+                    if !(idx == 0 && first_reasoning_emitted)
+                        && !call_id.is_empty()
+                        && let Some(items) = reasoning_for(call_id)
+                    {
+                        input.extend(items);
+                    }
                     input.push(json!({
                         "type": "function_call",
                         "call_id": call.get("id").cloned().unwrap_or(json!("")),
@@ -105,11 +136,14 @@ fn convert_messages(messages: &[Value]) -> (String, Vec<Value>) {
                     }));
                 }
             }
-            Some("tool") => input.push(json!({
-                "type": "function_call_output",
-                "call_id": message.get("tool_call_id").cloned().unwrap_or(json!("")),
-                "output": text_of(content),
-            })),
+            Some("tool") => {
+                last_is_user = false;
+                input.push(json!({
+                    "type": "function_call_output",
+                    "call_id": message.get("tool_call_id").cloned().unwrap_or(json!("")),
+                    "output": text_of(content),
+                }));
+            }
             // An unknown role carries nothing upstream can take.
             _ => {}
         }
@@ -119,7 +153,7 @@ fn convert_messages(messages: &[Value]) -> (String, Vec<Value>) {
     } else {
         system.join("\n\n")
     };
-    (instructions, input)
+    (instructions, input, last_is_user)
 }
 
 /// OpenAI `tools` → Responses function tools (nameless ones dropped: upstream refuses them).
@@ -159,9 +193,19 @@ fn convert_tool_choice(choice: &Value) -> Value {
     }
 }
 
-/// Builds the upstream body. `cache_key` = the thread key (`prompt_cache_key`: one thread's
-/// turns share the upstream prompt cache). `Err` = the 400 text.
+/// Builds the upstream body without replayed reasoning items.
 pub fn build(body: &[u8], cache_key: Option<&str>) -> Result<Prepared, String> {
+    build_with_reasoning(body, cache_key, &|_| None)
+}
+
+/// Builds the upstream body. `cache_key` = the session UUID (`prompt_cache_key`: one agent
+/// session shares the upstream prompt cache); `reasoning_for` supplies cached encrypted reasoning
+/// items to replay before their `function_call`. `Err` = the 400 text.
+pub fn build_with_reasoning(
+    body: &[u8],
+    cache_key: Option<&str>,
+    reasoning_for: &dyn Fn(&str) -> Option<Vec<Value>>,
+) -> Result<Prepared, String> {
     let openai: Value = serde_json::from_slice(body).map_err(|err| format!("body: {err}"))?;
     let model = openai["model"]
         .as_str()
@@ -172,7 +216,7 @@ pub fn build(body: &[u8], cache_key: Option<&str>) -> Result<Prepared, String> {
     let messages = openai["messages"]
         .as_array()
         .ok_or_else(|| "body: messages must be an array".to_string())?;
-    let (instructions, input) = convert_messages(messages);
+    let (instructions, input, last_is_user) = convert_messages(messages, reasoning_for);
     let mut out = Map::new();
     out.insert("model".into(), json!(model));
     out.insert("instructions".into(), json!(instructions));
@@ -203,19 +247,23 @@ pub fn build(body: &[u8], cache_key: Option<&str>) -> Result<Prepared, String> {
             "reasoning".into(),
             json!({"effort": effort, "summary": "auto"}),
         );
+        out.insert("include".into(), json!(["reasoning.encrypted_content"]));
     }
     out.insert("store".into(), json!(false));
-    out.insert("stream".into(), json!(true));
     if let Some(key) = cache_key {
         out.insert("prompt_cache_key".into(), json!(key));
     }
+    let payload = out.clone();
+    out.insert("stream".into(), json!(true));
     let stream = openai["stream"].as_bool().unwrap_or(false);
     let body = serde_json::to_vec(&Value::Object(out)).map_err(|err| format!("body: {err}"))?;
     Ok(Prepared {
         body,
+        payload,
         model,
         stream,
         effort,
+        last_is_user,
     })
 }
 
@@ -283,11 +331,52 @@ mod tests {
                 "tool_choice": {"type": "function", "name": "read"},
                 "parallel_tool_calls": true,
                 "reasoning": {"effort": "high", "summary": "auto"},
+                "include": ["reasoning.encrypted_content"],
                 "store": false,
-                "stream": true,
-                "prompt_cache_key": "saengharness-thread-7"
+                "prompt_cache_key": "saengharness-thread-7",
+                "stream": true
             })
         );
+        assert!(prepared.last_is_user);
+        assert!(prepared.payload.get("stream").is_none());
+    }
+
+    #[test]
+    fn reasoning_replay_injects_cached_items_before_tool_calls() {
+        let req = json!({
+            "model": "gpt-6.2-sol",
+            "reasoning_effort": "high",
+            "messages": [
+                {"role": "user", "content": "Go"},
+                {"role": "assistant", "content": "Checking", "tool_calls": [
+                    {"id": "call_1", "type": "function", "function": {"name": "a", "arguments": "{}"}},
+                    {"id": "call_2", "type": "function", "function": {"name": "b", "arguments": "{}"}}
+                ]},
+                {"role": "tool", "tool_call_id": "call_1", "content": "r1"},
+                {"role": "tool", "tool_call_id": "call_2", "content": "r2"}
+            ]
+        });
+        let cached = |id: &str| match id {
+            "call_1" => Some(vec![
+                json!({"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "E1"}),
+            ]),
+            "call_2" => Some(vec![
+                json!({"type": "reasoning", "id": "rs_2", "summary": [], "encrypted_content": "E2"}),
+            ]),
+            _ => None,
+        };
+        let prepared =
+            build_with_reasoning(req.to_string().as_bytes(), Some("u-1"), &cached).unwrap();
+        assert!(!prepared.last_is_user);
+        let body: Value = serde_json::from_slice(&prepared.body).unwrap();
+        let input = body["input"].as_array().unwrap();
+        assert_eq!(input[1]["type"], "reasoning");
+        assert_eq!(input[1]["id"], "rs_1");
+        assert_eq!(input[2]["type"], "message");
+        assert_eq!(input[3]["call_id"], "call_1");
+        assert_eq!(input[4]["type"], "reasoning");
+        assert_eq!(input[4]["id"], "rs_2");
+        assert_eq!(input[5]["call_id"], "call_2");
     }
 
     #[test]

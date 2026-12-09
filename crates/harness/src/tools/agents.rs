@@ -34,6 +34,9 @@ pub const PROFILES_ENV: &str = "SAENGHARNESS_AGENT_PROFILES";
 pub const PARENT_PROFILE_ENV: &str = "SAENGHARNESS_AGENT_PARENT_PROFILE";
 /// Env set on every child: a child gets no agent tools (no nesting).
 pub const DEPTH_ENV: &str = "SAENGHARNESS_AGENT_DEPTH";
+/// Env set on every child: the child's own agent name (used by local bot proxies such as
+/// `chatgpt_api` to isolate prompt-cache keys between the parent and sub-agents).
+pub const NAME_ENV: &str = "SAENGHARNESS_AGENT_NAME";
 /// Sub-folder of the session dir holding one folder per agent.
 pub const AGENTS_DIR: &str = "agents";
 /// Session id of an agent inside its folder.
@@ -1170,6 +1173,7 @@ fn spawn(
     // The bot retries only its own harness run; a sub-agent's idle trip stays ERROR.
     cmd.env_remove(common::llm::GuardLimits::BOT_IDLE_RETRY_ENV);
     cmd.env(DEPTH_ENV, "1")
+        .env(NAME_ENV, name)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
