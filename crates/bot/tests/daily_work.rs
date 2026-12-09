@@ -2035,8 +2035,8 @@ async fn a_new_card_goes_from_new_to_code_review_in_one_poll() {
     assert!(url.contains("/_git/DemoProject/commit/"), "{url}");
     assert!(url.ends_with(row.sha.as_deref().unwrap()), "{url}");
     assert!(
-        git(&clone, &["log", "--oneline", "origin/main"]).contains("feat(WI-42): Add the endpoint"),
-        "the merge reached origin/main"
+        git(&clone, &["log", "--oneline", "origin/main"]).contains("feat(WI-7): Feature"),
+        "the merge reached origin/main (W17: a parent run, named after the parent)"
     );
     assert!(git(&clone, &["branch", "-r"]).contains("origin/feature/"));
     assert_eq!(
@@ -2557,10 +2557,7 @@ async fn a_rejecting_hook_gets_one_fix_turn_and_the_card_still_reaches_code_revi
     assert_eq!(row.status, work::CODES_REVIEW, "{row:?}");
     assert_eq!(host.calls().len(), 2, "implement + one fix turn");
     let log = git(&clone, &["log", "-1", "--format=%s%n%b", "origin/main^2"]);
-    assert!(
-        log.starts_with("feat(WI-42): Add the endpoint\n#7 #42\n"),
-        "{log}"
-    );
+    assert!(log.starts_with("feat(WI-7): Feature\n#7 #42\n"), "{log}");
     assert!(log.contains("/_workitems/edit/42"), "{log}");
     let sent = r.discord.lock().sent_contents().join("\n");
     assert!(sent.contains("🔁 hook ปฏิเสธ `git commit`"), "{sent}");
@@ -2649,10 +2646,7 @@ async fn a_card_with_a_parent_mentions_and_links_both_on_the_merge_commit() {
     let row = r.store.get(42).expect("row stored");
     assert_eq!(row.status, work::CODES_REVIEW, "{row:?}");
     let body = git(&clone, &["log", "-1", "--format=%s%n%b", "origin/main^2"]);
-    assert!(
-        body.starts_with("feat(WI-42): Add the endpoint\n#7 #42\n"),
-        "{body}"
-    );
+    assert!(body.starts_with("feat(WI-7): Feature\n#7 #42\n"), "{body}");
     let merge = git(&clone, &["rev-parse", "origin/main"]).trim().to_owned();
     let message = git(&clone, &["log", "-1", "--format=%B", "origin/main"]);
     assert!(message.trim_end().ends_with("'\n\n#7 #42"), "{message}");
@@ -2826,9 +2820,9 @@ async fn a_huge_diff_goes_out_as_a_file_instead_of_inline() {
         files,
         vec![
             "prompt.md".to_string(),
-            "WI-42-details.txt".to_string(),
+            "WI-7-details.txt".to_string(),
             "prompt.md".to_string(),
-            "WI-42.diff".to_string()
+            "WI-7.diff".to_string()
         ],
         "each echo (instruction, implement) carries prompt.md, the round-0 head its details \
          file (D7), then the diff rides along too"
@@ -3023,7 +3017,7 @@ fn assess_prompt_carries_the_card_and_asks_for_one_line() {
         description: "do it".into(),
         ..card(42)
     };
-    let prompt = work::prompt::assess_prompt(&item, None, &[], &[]);
+    let prompt = work::prompt::assess_prompt(&item, None, &[], &[], &[]);
     assert!(prompt.contains("Reply with exactly one line"), "{prompt}");
     assert!(prompt.contains("NOT_READY: <what is missing"), "{prompt}");
     assert!(
@@ -3570,9 +3564,9 @@ async fn a_parent_card_is_worked_on_its_child() {
     let cfg = auto_cfg(&fake.url, &clone);
     let turn_clone = clone.clone();
     let host = Host::new(move |prompt, _| {
-        assert!(prompt.contains("<work_item>\nId: 42"), "{prompt}");
-        assert!(prompt.contains("<parent_work_item>\nId: 7"), "{prompt}");
-        assert!(prompt.contains("never on the parent"), "{prompt}");
+        assert!(prompt.contains("<work_item>\nId: 7"), "{prompt}");
+        assert!(prompt.contains("<child id=\"42\">"), "{prompt}");
+        assert!(prompt.contains("never on a parent"), "{prompt}");
         std::fs::write(turn_clone.join("apps/api/child.txt"), "code\n").unwrap();
         "ทำแล้ว".into()
     });
@@ -3614,6 +3608,187 @@ async fn a_parent_whose_children_are_all_closed_is_left_alone() {
     r.work.poll_at(true, work::mono_now(), thu()).await;
     assert!(r.store.all_rows().is_empty(), "no row is stored");
     assert!(patch_bodies(&fake).is_empty(), "Azure DevOps is untouched");
+}
+
+// ── W17 (docs/designs/work-auto-batch.md D1-D3): the automatic loop runs per parent ──
+
+/// My auto cards `(id, parent, state)` under feature parents `(id, title)`; every card is
+/// created by `CREATOR` and carries a description.
+fn parents_board(parents: &[(i64, &str)], kids: &[(i64, i64, &str)]) -> Board {
+    let mut items: Vec<Value> = Vec::new();
+    for (id, title) in parents {
+        let mut p = item_json(*id, title, "Feature", None);
+        p["fields"]["System.Description"] = json!(format!("<p>feature {id}</p>"));
+        items.push(p);
+    }
+    for (id, parent, state) in kids {
+        let mut c = auto_item(*id, state, CREATOR);
+        c["fields"]["System.Parent"] = json!(parent);
+        c["fields"]["System.Title"] = json!(format!("Child {id}"));
+        items.push(c);
+    }
+    let ids: Vec<i64> = kids.iter().map(|k| k.0).collect();
+    Board {
+        assigned: ids.clone(),
+        children: ids,
+        items,
+        comments: Vec::new(),
+    }
+}
+
+/// The implementation prompts, in call order.
+fn impl_prompts(host: &Host) -> Vec<String> {
+    host.calls()
+        .into_iter()
+        .map(|c| c.1)
+        .filter(|p| p.starts_with("Implement this"))
+        .collect()
+}
+
+#[tokio::test]
+async fn two_auto_children_under_one_parent_run_in_one_run() {
+    let (_tmp, clone) = repo();
+    let board = parents_board(&[(7, "Feature")], &[(42, 7, "New"), (43, 7, "New")]);
+    let (fake, _) = deploy_server(board, azdo_fake::Pipeline::default());
+    let host = coding_host(&clone);
+    let r = rig(gate_cfg(&fake.url, &clone, &[]), host.clone());
+    let summary = r.work.poll_at(true, work::mono_now(), thu()).await;
+    assert!(summary.contains("เริ่มทำการ์ด 1 ใบ"), "{summary}");
+    assert_eq!(host.calls().len(), 1, "one implementation turn");
+    let prompt = &host.calls()[0].1;
+    assert!(
+        prompt.contains("<child id=\"42\">") && prompt.contains("<child id=\"43\">"),
+        "{prompt}"
+    );
+    assert_eq!(r.discord.lock().opened_threads.len(), 1, "one thread");
+    let (a, b) = (r.store.get(42).unwrap(), r.store.get(43).unwrap());
+    for row in [&a, &b] {
+        assert_eq!(row.status, work::DEPLOYING, "{row:?}");
+        assert_eq!(row.group_id, Some(7), "{row:?}");
+    }
+    assert!(a.sha.as_deref().is_some_and(|s| !s.is_empty()));
+    assert_eq!(a.sha, b.sha, "one commit");
+    assert_eq!(a.thread_id, b.thread_id, "one thread");
+    let commits = git(
+        &clone,
+        &["rev-list", "--count", "origin/main^1..origin/main^2"],
+    );
+    assert_eq!(commits.trim(), "1", "one commit on the branch");
+    let body = git(&clone, &["log", "-1", "--format=%b", "origin/main^2"]);
+    assert!(body.starts_with("#7 #42 #43\n"), "{body}");
+    assert!(
+        writes_on(&fake.requests(), 7).is_empty(),
+        "the parent is never written"
+    );
+}
+
+#[tokio::test]
+async fn a_child_outside_the_auto_states_is_skipped_while_its_sibling_runs() {
+    let (_tmp, clone) = repo();
+    let fake = server(parents_board(
+        &[(7, "Feature")],
+        &[(42, 7, "New"), (43, 7, "Active")],
+    ));
+    let host = coding_host(&clone);
+    let r = rig(auto_cfg(&fake.url, &clone), host.clone());
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    assert_eq!(r.store.get(42).unwrap().status, work::CODES_REVIEW);
+    assert!(r.store.get(43).is_none(), "43 is not in auto_states");
+    let prompt = &host.calls()[0].1;
+    assert!(
+        prompt.contains("<child id=\"42\">") && !prompt.contains("<child id=\"43\">"),
+        "{prompt}"
+    );
+    assert!(writes_on(&fake.requests(), 43).is_empty());
+}
+
+#[tokio::test]
+async fn a_not_ready_assessment_parks_every_child_of_the_parent() {
+    let (_tmp, clone) = repo();
+    let fake = server(parents_board(
+        &[(7, "Feature")],
+        &[(42, 7, "New"), (43, 7, "New")],
+    ));
+    let host = Host::new(|prompt, _| {
+        assert!(
+            prompt.contains("Reply with exactly one line"),
+            "only the triage turn runs: {prompt}"
+        );
+        "NOT_READY: no acceptance criteria".into()
+    });
+    let r = rig(auto_cfg_assess(&fake.url, &clone), host.clone());
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    let calls = host.calls();
+    assert_eq!(calls.len(), 1, "one assessment for the parent");
+    assert!(
+        calls[0].1.contains("<work_item>\nId: 7")
+            && calls[0].1.contains("<child id=\"42\">")
+            && calls[0].1.contains("<child id=\"43\">"),
+        "{}",
+        calls[0].1
+    );
+    for id in [42, 43] {
+        let row = r.store.get(id).unwrap();
+        assert_eq!(row.status, work::WAITING_DETAILS, "{row:?}");
+        assert_eq!(row.note.as_deref(), Some("no acceptance criteria"));
+    }
+    assert!(patch_bodies(&fake).is_empty(), "nothing written to AzDO");
+    let texts = r.texts();
+    assert!(
+        texts.contains("WI #42 ยังไม่เริ่มแก้โค้ด") && texts.contains("WI #43 ยังไม่เริ่มแก้โค้ด"),
+        "{texts}"
+    );
+}
+
+#[tokio::test]
+async fn max_cards_per_poll_caps_the_parents() {
+    let (_tmp, clone) = repo();
+    let fake = server(parents_board(
+        &[(7, "Feature A"), (8, "Feature B")],
+        &[(42, 7, "New"), (43, 7, "New"), (52, 8, "New")],
+    ));
+    let host = coding_host(&clone);
+    let r = rig(auto_cfg(&fake.url, &clone), host.clone());
+    let summary = r.work.poll_at(true, work::mono_now(), thu()).await;
+    assert!(summary.contains("เหลือ 1 ใบ"), "{summary}");
+    assert_eq!(host.calls().len(), 1);
+    for id in [42, 43] {
+        assert_eq!(r.store.get(id).unwrap().status, work::CODES_REVIEW);
+    }
+    assert!(r.store.get(52).is_none(), "the second parent waits");
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    assert_eq!(r.store.get(52).unwrap().status, work::CODES_REVIEW);
+}
+
+#[tokio::test]
+async fn the_rank_turn_orders_the_parents() {
+    let (_tmp, clone) = repo();
+    let fake = server(parents_board(
+        &[(7, "Feature A"), (8, "Feature B")],
+        &[(42, 7, "New"), (52, 8, "New")],
+    ));
+    let dir = clone.clone();
+    let n = Arc::new(Mutex::new(0u32));
+    let host = Host::new(move |prompt, _| {
+        if prompt.contains("ORDERING") {
+            assert!(
+                prompt.contains("WI-7") && prompt.contains("WI-8"),
+                "{prompt}"
+            );
+            return "1. WI-8\n2. WI-7".into();
+        }
+        let mut n = n.lock().unwrap();
+        *n += 1;
+        std::fs::write(dir.join(format!("apps/api/rank{n}.txt")), "code\n").unwrap();
+        "done".into()
+    });
+    let cfg = auto_cfg_more(&fake.url, &clone, &[("AZDO_MAX_CARDS_PER_POLL", "2")]);
+    let r = rig(cfg, host.clone());
+    r.work.poll_at(false, work::mono_now(), thu()).await;
+    let prompts = impl_prompts(&host);
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    assert!(prompts[0].contains("(WI #8)"), "{}", prompts[0]);
+    assert!(prompts[1].contains("(WI #7)"), "{}", prompts[1]);
 }
 
 /// The card came back as `Impediment` at `rev`; `auto_board` already carries comment 10.
@@ -3742,7 +3917,10 @@ async fn the_thread_is_named_after_the_card_id_and_attaches_the_card_details() {
     let threads = r.discord.lock().opened_threads.clone();
     assert_eq!(threads.len(), 1, "one thread: {threads:?}");
     let name = &threads[0].1;
-    assert!(name.contains("WI-42"), "the name carries the id: {name}");
+    assert!(
+        name.contains("WI-7"),
+        "the name carries the parent id: {name}"
+    );
     assert!(
         !name.contains("Add the endpoint"),
         "no title in the name: {name}"
@@ -3757,7 +3935,7 @@ async fn the_thread_is_named_after_the_card_id_and_attaches_the_card_details() {
     assert_eq!(heads.len(), 1, "one head: {:?}", r.texts());
     let files: Vec<&bot::out::File> = heads[0].files.iter().collect();
     assert_eq!(files.len(), 1, "{files:?}");
-    assert_eq!(files[0].name, "WI-42-details.txt");
+    assert_eq!(files[0].name, "WI-7-details.txt");
     let text = String::from_utf8(files[0].bytes.clone()).unwrap();
     for want in [
         "open the page",
@@ -3865,7 +4043,7 @@ async fn a_work_turn_runs_as_a_job_so_the_thread_shows_the_progress_card() {
         "the jobs run in the card's thread"
     );
     assert!(
-        jobs[1].1.contains("Implement this work item"),
+        jobs[1].1.contains("Implement this feature"),
         "{}",
         jobs[1].1
     );
@@ -4008,7 +4186,7 @@ async fn a_card_thread_opens_like_my_computer_and_reads_the_workspace_rules_firs
     let prompts: Vec<String> = host.calls().into_iter().map(|c| c.1).collect();
     assert_eq!(prompts.len(), 2, "triage then implement: {prompts:?}");
     assert!(prompts[0].contains("Reply with exactly one line"));
-    assert!(prompts[1].contains("Implement this work item"));
+    assert!(prompts[1].contains("Implement this feature"));
     let sent = r.with_prompt_files();
     let instruction_echo = sent
         .iter()
@@ -4047,7 +4225,7 @@ async fn a_card_thread_opens_like_my_computer_and_reads_the_workspace_rules_firs
     );
     assert_eq!(state.opened_threads.len(), 1);
     assert!(
-        state.opened_threads[0].1.starts_with("[WI-42]"),
+        state.opened_threads[0].1.starts_with("[WI-7]"),
         "{:?}",
         state.opened_threads[0]
     );
@@ -4148,7 +4326,7 @@ async fn the_thread_shows_the_prompt_the_bot_sent_before_the_reply() {
         "no inline copy: {content}"
     );
     assert!(
-        file.contains("Implement this work item"),
+        file.contains("Implement this feature"),
         "the file carries the real prompt: {file}"
     );
     assert!(
@@ -4905,10 +5083,16 @@ async fn the_automatic_loop_skips_cards_pending_owner_approval() {
         "{:?}",
         log.borrow()
     );
-    // Rejected: no open card any more, but a failed row in the owner's group stays theirs.
+    // Rejected: no open card any more, but a failed row of an approved group stays the owner's
+    // (W17: automatic rows carry `group_id` too, so only an approved group counts).
     r.work
         .click(work_click("reject", 1, card_message(&r, 1), &[]))
         .await;
+    let approved = r.store.insert_approval(7, &[42]).unwrap();
+    assert!(
+        r.store
+            .approval_cas(approved, work::approval::OPEN, work::approval::APPROVED)
+    );
     r.store.upsert(&card(42), work::FAILED);
     r.store
         .update(
@@ -6103,7 +6287,7 @@ fn bug_parent_solo_group_and_impl_prompt() {
         !p.contains("PARENT-DESC-TEXT") && !p.contains("PARENT-COMMENT"),
         "{p}"
     );
-    let a = prompt::assess_prompt(&bug, Some(&parent), &[], &pc);
+    let a = prompt::assess_prompt(&bug, Some(&parent), &[], &pc, &[]);
     assert!(a.contains("Parent feature") && a.contains(BP_RULE), "{a}");
     assert!(
         !a.contains("PARENT-DESC-TEXT") && !a.contains("PARENT-COMMENT"),

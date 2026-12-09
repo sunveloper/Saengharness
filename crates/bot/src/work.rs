@@ -1689,10 +1689,10 @@ fn help(cfg: &Config) -> String {
     let days = work_days_text(&cfg.work_days);
     let lines = t!(
         th: format!(
-            "**`!work`** — งาน Azure DevOps ประจำวัน (ทำงานเองทั้งวงจร)\n- `!work` / `!work help` — คำสั่งทั้งหมด (ข้อความนี้)\n- `!work status` — สถานะการ์ดทั้งหมด\n- `!work now` — ส่งการ์ดขออนุมัติ 1 ใบต่อ parent เดี๋ยวนี้ (ข้ามเวลาทำงาน)\n- `!work on` / `!work off` — เปิด/ปิดรอบอัตโนมัติ (จำค่าไว้ข้าม restart) ขณะเปิด ทุก {poll}s ช่วง {hours} วัน {days} (UTC{utc:+}) รอบหนึ่ง: ตรวจการ์ด Code Review ว่าได้ Impediment ไหม, ทำการ์ดที่ค้างต่อ, แล้วเริ่มการ์ดใหม่ตามกฎด้านล่างไม่เกิน {max} ใบ (การ์ดใต้ parent เดียวกันรอให้นิ่ง {settle}s ก่อน)\n  นอกเวลานั้นข้ามทั้งรอบ; การตรวจ deploy gate ทำทุก {deploy_every}s ทุกเวลา ไม่ว่าจะเปิดหรือปิด\n- `!work sync` — ดึง Sprint Taskboard จาก Azure Boards มาที่หน้า `/work`\n- `!work deploy <id>` — ตรวจ deploy gate ของการ์ดนั้นเดี๋ยวนี้: การ์ดนั้นและการ์ดของ commit เดียวกันกลับไปรอ (`deploying`) แล้วตรวจ CI 1 รอบทันที; การ์ดไป Code Review เมื่อ build ที่มี commit นี้ผ่าน stage `{stage}` เท่านั้น — คำสั่งนี้ไม่บังคับให้ผ่าน (build พังไม่ทำให้การ์ด fail)\n- `!work deploy` / `!work deploy last` — สั่ง pipeline รันใหม่บน commit ล่าสุดของ base branch (ของใครก็ได้; แม้ผ่านแล้วก็ได้ เช่น เพื่อ restart service)"
+            "**`!work`** — งาน Azure DevOps ประจำวัน (ทำงานเองทั้งวงจร)\n- `!work` / `!work help` — คำสั่งทั้งหมด (ข้อความนี้)\n- `!work status` — สถานะการ์ดทั้งหมด\n- `!work now` — ส่งการ์ดขออนุมัติ 1 ใบต่อ parent เดี๋ยวนี้ (ข้ามเวลาทำงาน)\n- `!work on` / `!work off` — เปิด/ปิดรอบอัตโนมัติ (จำค่าไว้ข้าม restart) ขณะเปิด ทุก {poll}s ช่วง {hours} วัน {days} (UTC{utc:+}) รอบหนึ่ง: ตรวจการ์ด Code Review ว่าได้ Impediment ไหม, ทำการ์ดที่ค้างต่อ, แล้วเริ่มงานใหม่ตามกฎด้านล่างไม่เกิน {max} parent (child ที่เข้ากฎของ parent เดียวกันทำใน run เดียว; รอให้นิ่ง {settle}s ก่อน)\n  นอกเวลานั้นข้ามทั้งรอบ; การตรวจ deploy gate ทำทุก {deploy_every}s ทุกเวลา ไม่ว่าจะเปิดหรือปิด\n- `!work sync` — ดึง Sprint Taskboard จาก Azure Boards มาที่หน้า `/work`\n- `!work deploy <id>` — ตรวจ deploy gate ของการ์ดนั้นเดี๋ยวนี้: การ์ดนั้นและการ์ดของ commit เดียวกันกลับไปรอ (`deploying`) แล้วตรวจ CI 1 รอบทันที; การ์ดไป Code Review เมื่อ build ที่มี commit นี้ผ่าน stage `{stage}` เท่านั้น — คำสั่งนี้ไม่บังคับให้ผ่าน (build พังไม่ทำให้การ์ด fail)\n- `!work deploy` / `!work deploy last` — สั่ง pipeline รันใหม่บน commit ล่าสุดของ base branch (ของใครก็ได้; แม้ผ่านแล้วก็ได้ เช่น เพื่อ restart service)"
         ),
         en: format!(
-            "**`!work`** — daily Azure DevOps work (fully automatic)\n- `!work` / `!work help` — all commands (this text)\n- `!work status` — all cards' status\n- `!work now` — post one card per parent for you to confirm (ignores work hours)\n- `!work on` / `!work off` — turn the automatic loop on/off (saved across restarts). While on, every {poll}s during {hours} on {days} (UTC{utc:+}) one round checks Code Review cards for Impediment, resumes parked cards, then starts up to {max} new card(s) per the rule below (cards under one parent first wait {settle}s to settle)\n  Outside those hours the whole round is skipped; the deploy gate check runs every {deploy_every}s at any hour, on or off\n- `!work sync` — pull the Azure Boards Sprint Taskboards into the `/work` page\n- `!work deploy <id>` — check that card's deploy gate now: it and every card of the same commit go back to waiting (`deploying`) and one CI check runs at once; a card moves to Code Review only when a build containing its commit has stage `{stage}` green — the command never forces a pass (a failed build never fails a card)\n- `!work deploy` / `!work deploy last` — queue a new pipeline run of the newest base-branch commit (anyone's; also when already green, e.g. to restart the service)"
+            "**`!work`** — daily Azure DevOps work (fully automatic)\n- `!work` / `!work help` — all commands (this text)\n- `!work status` — all cards' status\n- `!work now` — post one card per parent for you to confirm (ignores work hours)\n- `!work on` / `!work off` — turn the automatic loop on/off (saved across restarts). While on, every {poll}s during {hours} on {days} (UTC{utc:+}) one round checks Code Review cards for Impediment, resumes parked cards, then starts up to {max} parent(s) per the rule below (each parent's matching children in one run; they first wait {settle}s to settle)\n  Outside those hours the whole round is skipped; the deploy gate check runs every {deploy_every}s at any hour, on or off\n- `!work sync` — pull the Azure Boards Sprint Taskboards into the `/work` page\n- `!work deploy <id>` — check that card's deploy gate now: it and every card of the same commit go back to waiting (`deploying`) and one CI check runs at once; a card moves to Code Review only when a build containing its commit has stage `{stage}` green — the command never forces a pass (a failed build never fails a card)\n- `!work deploy` / `!work deploy last` — queue a new pipeline run of the newest base-branch commit (anyone's; also when already green, e.g. to restart the service)"
         )
     );
     format!("{lines}\n{}", pick_rule_text(cfg))
@@ -3197,18 +3197,43 @@ impl Work {
         // an approval started, belongs to the owner's path; the automatic loop never runs it.
         let pending_approval = self.store.open_approval_children();
         let total: usize = groups.iter().map(|g| g.mine.len()).sum();
-        let keys: HashSet<i64> = groups
-            .iter()
-            .filter_map(|g| g.parent.as_ref().map(|p| p.id))
-            .collect();
         let mut waiting: Vec<String> = Vec::new();
-        let mut skipped_creator = 0;
-        // (group index, cards to work on in order)
-        let mut ready: Vec<(usize, Vec<WorkItem>)> = Vec::new();
-        let mut any_pending = false;
-        // Owner 2026-11-20: a card that has children is a heading; the child is what gets the
-        // state write and the commit link, and the card's own text is the child's context.
+        // Owner 2026-11-20: a card that has children is a heading; the children are what get the
+        // state write and the commit link, and the card's own text is their context.
         let children = group_children(&groups);
+        let mut skipped_creator = 0;
+        for card in groups.iter().flat_map(|g| g.mine.iter()) {
+            match pick(&self.cfg, card, false) {
+                Err(Skip::Creator) => skipped_creator += 1,
+                Err(_) => {}
+                Ok(()) => {
+                    let kids = children.get(&card.id).map_or(&[][..], Vec::as_slice);
+                    if !kids.is_empty() && kids.iter().all(|c| state_closed(&self.cfg, c)) {
+                        tracing::info!(
+                            id = card.id,
+                            children = kids.len(),
+                            "work: card skipped, every child is closed"
+                        );
+                    }
+                }
+            }
+        }
+        // W17 (docs/designs/work-auto-batch.md D1): parents shaped like `!work now` groups. A
+        // card of mine with children heads its group when it passes the auto rule (its open
+        // children follow it); any other card of mine must pass the rule itself.
+        let auto = |c: &WorkItem| pick(&self.cfg, c, false).is_ok();
+        let open = |c: &WorkItem| {
+            !state_closed(&self.cfg, c)
+                && !c
+                    .state
+                    .trim()
+                    .eq_ignore_ascii_case(self.cfg.code_review_state.trim())
+        };
+        let parents = approval::auto_parent_groups(&groups, &auto, &open, &auto);
+        let keys: HashSet<i64> = parents.iter().map(|g| g.parent.id).collect();
+        // (parent, its selected children in id order)
+        let mut ready: Vec<(WorkItem, Vec<WorkItem>)> = Vec::new();
+        let mut any_pending = false;
         let by_id: HashMap<i64, WorkItem> = groups
             .iter()
             .flat_map(|g| {
@@ -3221,30 +3246,14 @@ impl Work {
             .map(|c| (c.id, c.clone()))
             .collect();
         let mut picked_targets: HashSet<i64> = HashSet::new();
-        for (gi, g) in groups.iter().enumerate() {
+        for g in &parents {
             let mut pending: Vec<WorkItem> = Vec::new();
-            for card in &g.mine {
-                // The one pick rule (`pick`, ROADMAP §1 P3): what help and status print.
-                match pick(&self.cfg, card, false) {
-                    Ok(()) => {}
-                    Err(Skip::Creator) => {
-                        skipped_creator += 1;
-                        continue;
-                    }
-                    Err(Skip::Closed | Skip::NotAutoState) => continue,
-                }
-                let kids = children.get(&card.id).map_or(&[][..], Vec::as_slice);
-                let Some(target) = work_target(card, kids, &self.cfg.done_state) else {
+            let mut kids = g.children.clone();
+            kids.sort_by_key(|c| c.id);
+            for target in kids {
+                if target.id != g.parent.id {
                     tracing::info!(
-                        id = card.id,
-                        children = kids.len(),
-                        "work: card skipped, every child is closed"
-                    );
-                    continue;
-                };
-                if target.id != card.id {
-                    tracing::info!(
-                        id = card.id,
+                        id = g.parent.id,
                         child = target.id,
                         state = %target.state,
                         "work: card delegated to its child"
@@ -3258,11 +3267,12 @@ impl Work {
                     );
                     continue;
                 }
-                if self
-                    .store
-                    .get(target.id)
-                    .is_some_and(|row| row.group_id.is_some())
-                {
+                // Automatic rows carry `group_id` too (W17): only a row of an approved
+                // `!work now` group is the owner's.
+                if self.store.get(target.id).is_some_and(|row| {
+                    row.group_id
+                        .is_some_and(|group| self.store.approved_for(group).is_some())
+                }) {
                     tracing::info!(id = target.id, reason = "owner group", "work: card skipped");
                     continue;
                 }
@@ -3299,9 +3309,10 @@ impl Work {
                 continue;
             }
             any_pending = true;
-            let key = g.parent.as_ref().map_or(0, |p| p.id);
-            if !force && key != 0 {
-                let ids: Vec<i64> = g.mine.iter().map(|c| c.id).collect();
+            let key = g.parent.id;
+            let solo = g.children.len() == 1 && g.children[0].id == key;
+            if !force && !solo {
+                let ids: Vec<i64> = g.children.iter().map(|c| c.id).collect();
                 let (ok, left) = self.settle_ready(key, &ids, mono);
                 if !ok {
                     tracing::info!(
@@ -3317,14 +3328,7 @@ impl Work {
                     continue;
                 }
             }
-            let mut batch = pending;
-            if !force
-                && batch.len() >= 2
-                && let Some(order) = self.rank_batch(&batch, g.parent.as_ref()).await
-            {
-                batch = order;
-            }
-            ready.push((gi, batch));
+            ready.push((g.parent.clone(), pending));
         }
         if skipped_creator > 0 {
             tracing::info!(
@@ -3333,35 +3337,37 @@ impl Work {
                 "work: cards skipped, creator filter"
             );
         }
-        let flat: Vec<(usize, WorkItem)> = ready
-            .iter()
-            .flat_map(|(gi, batch)| batch.iter().map(|c| (*gi, c.clone())))
-            .collect();
-        let take = flat.len().min(self.cfg.max_cards);
-        let deferred = flat.len() - take;
+        // D2: the rank turn orders the parents; `max_cards_per_poll` caps the parents.
+        if !force && ready.len() >= 2 {
+            let heads: Vec<WorkItem> = ready.iter().map(|(p, _)| p.clone()).collect();
+            if let Some(order) = self.rank_batch(&heads, None).await {
+                let mut sorted = Vec::with_capacity(ready.len());
+                for head in order {
+                    if let Some(at) = ready.iter().position(|(p, _)| p.id == head.id) {
+                        sorted.push(ready.swap_remove(at));
+                    }
+                }
+                sorted.append(&mut ready);
+                ready = sorted;
+            }
+        }
+        let take = ready.len().min(self.cfg.max_cards);
+        let deferred = ready.len() - take;
+        ready.truncate(take);
         {
             let mut watches = self.watches.lock().unwrap_or_else(PoisonError::into_inner);
             if !any_pending {
                 watches.clear();
             } else {
-                let mut planned_per_group: HashMap<usize, usize> = HashMap::new();
-                for (gi, _) in flat.iter().take(take) {
-                    *planned_per_group.entry(*gi).or_default() += 1;
-                }
-                for (gi, batch) in &ready {
-                    if planned_per_group.get(gi).copied().unwrap_or(0) == batch.len()
-                        && let Some(p) = &groups[*gi].parent
-                    {
-                        watches.remove(&p.id);
-                    }
+                for (p, _) in &ready {
+                    watches.remove(&p.id);
                 }
                 watches.retain(|k, _| keys.contains(k));
             }
         }
         let mut worked = 0;
-        for (_, item) in flat.iter().take(take) {
-            let parent = item.parent_id.and_then(|pid| by_id.get(&pid));
-            self.work_card(item, parent).await;
+        for (parent, kids) in &ready {
+            self.work_parent(parent, kids).await;
             worked += 1;
         }
         tracing::info!(
@@ -3396,16 +3402,53 @@ impl Work {
         out
     }
 
-    /// Reads the card and runs the loop once (under the caller's `poll_lock`).
-    async fn work_card(&self, item: &WorkItem, parent: Option<&WorkItem>) {
-        let comments = self.comments_of(item.id).await;
-        let parent_comments = match parent {
-            Some(p) => self.comments_of(p.id).await,
-            None => Vec::new(),
-        };
-        let attempts = self.store.get(item.id).map_or(0, |r| r.attempts);
-        self.run_card(item, parent, &comments, &parent_comments, attempts, None)
-            .await;
+    /// W17 (docs/designs/work-auto-batch.md D1/D3): one automatic parent run (under the
+    /// caller's `poll_lock`): reads the comments, tags every child row with the parent as its
+    /// group and runs them through [`Self::run_group`] with no approval.
+    async fn work_parent(&self, parent: &WorkItem, kids: &[WorkItem]) {
+        let parent_comments = self.comments_of(parent.id).await;
+        let mut targets: Vec<Target> = Vec::new();
+        for item in kids {
+            let comments = if item.id == parent.id {
+                parent_comments.clone()
+            } else {
+                self.comments_of(item.id).await
+            };
+            let attempts = match self.store.get(item.id) {
+                Some(row) => row.attempts,
+                None => {
+                    self.store.upsert(item, IMPLEMENTING);
+                    0
+                }
+            };
+            self.patch(
+                item.id,
+                &Patch {
+                    group_id: Some(parent.id),
+                    ..Patch::default()
+                },
+            );
+            targets.push(Target {
+                item: item.clone(),
+                comments,
+                attempts,
+            });
+        }
+        tracing::info!(
+            parent = parent.id,
+            targets = ?kids.iter().map(|c| c.id).collect::<Vec<_>>(),
+            source = "auto",
+            "work: auto group picked"
+        );
+        self.run_group(
+            parent,
+            &parent_comments,
+            targets,
+            None,
+            GroupEdit::default(),
+            None,
+        )
+        .await;
     }
 
     fn card_url(&self, item: &WorkItem) -> String {
@@ -3553,7 +3596,7 @@ impl Work {
             .await;
             return false;
         }
-        let prompt = prompt::assess_prompt(item, parent, comments, parent_comments);
+        let prompt = prompt::assess_prompt(item, parent, comments, parent_comments, &[]);
         // silent-ok: a timed-out or failed triage turn must not stall the card forever, so the
         // loop implements it anyway (the old behaviour).
         let Some(reply) = self.turn(prompt, thread, self.cfg.rank_timeout).await else {
@@ -3571,6 +3614,51 @@ impl Work {
         }
         tracing::info!(id, %reason, "work: card waiting for details");
         self.park_details(id, thread, &reason, comments).await;
+        false
+    }
+
+    /// W17 (docs/designs/work-auto-batch.md D3): one assessment turn over an automatic group's
+    /// parent and all its targets. `NOT_READY` parks every target as [`WAITING_DETAILS`] with
+    /// the reason; a failed or timed-out turn implements anyway (as [`Self::details_ready`]).
+    /// The empty-card skip already ran per child in the poll.
+    async fn group_details_ready(
+        &self,
+        parent: &WorkItem,
+        parent_comments: &[Comment],
+        targets: &[Target],
+        thread: u64,
+    ) -> bool {
+        if !self.cfg.assess_details {
+            return true;
+        }
+        let id = parent.id;
+        let ids: Vec<i64> = targets.iter().map(|t| t.item.id).collect();
+        let children: Vec<(WorkItem, Vec<Comment>)> = targets
+            .iter()
+            .filter(|t| t.item.id != id)
+            .map(|t| (t.item.clone(), t.comments.clone()))
+            .collect();
+        let prompt = prompt::assess_prompt(parent, None, parent_comments, &[], &children);
+        // silent-ok: a timed-out or failed triage turn must not stall the parent forever, so the
+        // loop implements it anyway (the single-card behaviour).
+        let Some(reply) = self.turn(prompt, thread, self.cfg.rank_timeout).await else {
+            tracing::warn!(parent = id, targets = ?ids, source = "auto", next = "implementing anyway", "work: detail assessment timed out");
+            return true;
+        };
+        if crate::kill_job::is_error_result(&reply) {
+            tracing::warn!(parent = id, targets = ?ids, source = "auto", next = "implementing anyway", "work: detail assessment errored");
+            return true;
+        }
+        let (ready, reason) = prompt::parse_assess(&reply);
+        if ready {
+            tracing::info!(parent = id, targets = ?ids, source = "auto", "work: card details ready");
+            return true;
+        }
+        tracing::info!(parent = id, targets = ?ids, source = "auto", %reason, "work: card waiting for details");
+        for t in targets {
+            self.park_details(t.item.id, thread, &reason, &t.comments)
+                .await;
+        }
         false
     }
 
@@ -3964,6 +4052,11 @@ impl Work {
                     th: format!("🔁 แก้รอบที่ {round} (child {n} ใบกลับมาเป็น Impediment)"),
                     en: format!("🔁 Round {round} ({n} child card(s) came back as Impediment)")
                 )
+            } else if edit.approval == 0 {
+                t!(
+                    th: format!("เริ่มงานอัตโนมัติ: ตั้ง child {n} ใบเป็น `{}` แล้วแก้โค้ดใน {scope} ในครั้งเดียว — parent ไม่ถูกแตะ", self.cfg.in_progress_state),
+                    en: format!("Starting automatically: {n} child card(s) → `{}`, one code change in {scope} — the parent is never written", self.cfg.in_progress_state)
+                )
             } else {
                 t!(
                     th: format!("เริ่มงานที่อนุมัติ: ตั้ง child {n} ใบเป็น `{}` แล้วแก้โค้ดใน {scope} ในครั้งเดียว — parent ไม่ถูกแตะ", self.cfg.in_progress_state),
@@ -3993,6 +4086,7 @@ impl Work {
             ),
             Some(g) => tracing::info!(
                 approval = g.approval,
+                source = if g.approval == 0 { "auto" } else { "approval" },
                 parent = id,
                 targets = ?ids,
                 round,
@@ -4026,21 +4120,34 @@ impl Work {
         }
         // Owner 2026-11-20: a card that does not say enough to change code, or that says
         // nothing at all yet (still being written), is parked and looked at again later. A
-        // resumed turn already passed this check. D3: an approved group skips it.
-        if let ([only], None) = (run.targets.as_slice(), run.group.as_ref())
-            && round == 0
-            && owner_answer.is_none()
-            && !self
-                .details_ready(
-                    &only.item,
-                    run.parent,
-                    &only.comments,
-                    run.parent_comments,
-                    thread,
-                )
-                .await
-        {
-            return;
+        // resumed turn already passed this check. D3: an approved group skips it; an automatic
+        // group (W17 D3, no approval) gets one assessment over the parent and its children.
+        let fresh = round == 0 && owner_answer.is_none();
+        match (run.targets.as_slice(), run.group.as_ref()) {
+            ([only], None)
+                if fresh
+                    && !self
+                        .details_ready(
+                            &only.item,
+                            run.parent,
+                            &only.comments,
+                            run.parent_comments,
+                            thread,
+                        )
+                        .await =>
+            {
+                return;
+            }
+            (targets, Some(g))
+                if fresh
+                    && g.approval == 0
+                    && !self
+                        .group_details_ready(head, run.parent_comments, targets, thread)
+                        .await =>
+            {
+                return;
+            }
+            _ => {}
         }
         // Owner 2026-11-20: the thread shows the card's own fields and its parent's, then every
         // comment, before the first turn — the owner reads what the prompt got. D7 (2026-11-29):

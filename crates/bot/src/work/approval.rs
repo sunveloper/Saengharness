@@ -127,7 +127,7 @@ pub fn approval_groups(
     };
     let mut out: Vec<ApprovalGroup> = Vec::new();
     for (sprint, groups) in plans {
-        for group in sprint_groups(groups, sprint, &open) {
+        for group in sprint_groups(groups, sprint, &|_| true, &open, &open) {
             match out.iter_mut().find(|g| g.parent.id == group.parent.id) {
                 Some(seen) => {
                     for child in group.children {
@@ -147,9 +147,26 @@ pub fn approval_groups(
     out
 }
 
+/// W17 (docs/designs/work-auto-batch.md D1): the automatic loop's parents, grouped like
+/// [`approval_groups`] for one sprint. `head` decides a card of mine that has children (it heads
+/// its own group; its children pass `child`), `card` every other card of mine (listed under its
+/// parent, or a solo group).
+pub fn auto_parent_groups(
+    groups: &[WorkPlanGroup],
+    head: &impl Fn(&WorkItem) -> bool,
+    child: &impl Fn(&WorkItem) -> bool,
+    card: &impl Fn(&WorkItem) -> bool,
+) -> Vec<ApprovalGroup> {
+    sprint_groups(groups, &Sprint::default(), head, child, card)
+}
+
+/// One sprint's groups: `head` / `child` for a card of mine with children and those children,
+/// `open` for every other card of mine.
 fn sprint_groups(
     groups: &[WorkPlanGroup],
     sprint: &Sprint,
+    head: &impl Fn(&WorkItem) -> bool,
+    child: &impl Fn(&WorkItem) -> bool,
     open: &impl Fn(&WorkItem) -> bool,
 ) -> Vec<ApprovalGroup> {
     let kids = group_children(groups);
@@ -175,9 +192,12 @@ fn sprint_groups(
         for card in &g.mine {
             let own = kids.get(&card.id).map_or(&[][..], Vec::as_slice);
             if !own.is_empty() {
+                if !head(card) {
+                    continue;
+                }
                 add(card, None);
-                for child in own.iter().filter(|c| open(c)) {
-                    add(card, Some(child));
+                for kid in own.iter().filter(|c| child(c)) {
+                    add(card, Some(kid));
                 }
                 continue;
             }

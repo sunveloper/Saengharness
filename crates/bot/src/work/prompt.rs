@@ -523,12 +523,14 @@ hand.\n\n\
 }
 
 /// The triage turn before implementation: is the card specific enough to change code? One line
-/// `READY`, or `NOT_READY: <what is missing>`.
+/// `READY`, or `NOT_READY: <what is missing>`. `children` (W17, an automatic parent run): the
+/// parent's selected children as `<child_work_items>`, judged together with `item` (the parent).
 pub fn assess_prompt(
     item: &WorkItem,
     parent: Option<&WorkItem>,
     comments: &[Comment],
     parent_comments: &[Comment],
+    children: &[(WorkItem, Vec<Comment>)],
 ) -> String {
     let card_comments = comment_block("card_comments", comments);
     let mut parent_section = String::new();
@@ -554,13 +556,26 @@ pub fn assess_prompt(
     if !parent_comment_section.is_empty() {
         tags.push("<parent_comments>");
     }
+    let child_section = if children.is_empty() {
+        String::new()
+    } else {
+        tags.push("<child_work_items>");
+        let blocks: Vec<String> = children
+            .iter()
+            .map(|(c, comments)| child_block(c, comments))
+            .collect();
+        format!(
+            "\n\n<child_work_items>\n{}\n</child_work_items>\n\nThe <work_item> is the parent feature; the children in <child_work_items> are the tasks one change delivers. Judge them together: READY only when the parent and its children, read as a whole, say enough for that change.",
+            blocks.join("\n")
+        )
+    };
     format!(
         "You are triaging one work item before an implementation turn. Decide whether\n\
 this card states enough for a code change: the behaviour it wants, the code it\n\
 touches, and how to tell it is done. Judge only that; wording and spelling do\n\
 not matter.\n\n\
 {note}\n\n\
-{card}{card_comment_section}{parent_section}{parent_comment_section}\n\n\
+{card}{card_comment_section}{parent_section}{parent_comment_section}{child_section}\n\n\
 Reply with exactly one line, nothing else:\n\
 READY\n\
 or\n\

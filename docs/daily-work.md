@@ -201,16 +201,29 @@ leaves it alone (owner 2026-11-20).
    until a poll succeeds. Then `watch_reviews` (step 9), then the auto cards. The ids both watchers
    ran this poll go to `auto_groups(.., handled)`, which skips them (`work: card skipped`, reason
    `a watcher already ran it this poll`): a forced poll runs a card at most once (ROADMAP §1 P2).
-3. Auto card = `in_auto_state` (state in `auto_states`) + `creator_allowed` (`System.CreatedBy`
-   uniqueName = `auto_creator`, empty config = anyone), then `work_target`: a card with children is
-   worked on its oldest child whose state is not `done_state` (the child's own state is not
-   filtered, the parent's is), every write and the row use the child's id; all children closed =
-   the card is skipped. Then `needs_auto` on the target (no row, or a row `stale`/`failed` whose
-   AzDO `rev` changed); one target per poll at most.
-4. Settle: per parent group the pending id set must stay unchanged `AZDO_SETTLE_SECONDS` (or the
-   group is `AZDO_SETTLE_MAX_SECONDS` old); `0` = off. Forced polls skip it. Rank: groups with more
-   than one pending card get a rank turn (`WI-<id>` per line, exact permutation, else AzDO order).
-   At most `AZDO_MAX_CARDS_PER_POLL` cards per poll, the rest wait for the next poll.
+3. Per parent (W17, [work-auto-batch](designs/work-auto-batch.md) D1): `auto_groups` builds
+   `ApprovalGroup`s with `approval::auto_parent_groups` (same grouping as `approval_groups`): a
+   card of mine that passes the auto rule (`pick(cfg, c, false)` = `in_auto_state` (state in
+   `auto_states`) + `creator_allowed` (`System.CreatedBy` uniqueName = `auto_creator`, empty config
+   = anyone)) and has children heads a group of its children not in `done_state` /
+   `code_review_state` (the children's own state is not filtered); any other card of mine must pass
+   the rule itself and is listed under its parent, or is its own one-target group without one. All
+   children closed = the card is skipped (INFO `work: card skipped, every child is closed`). Per
+   child, in id order: skipped when on an open approval card, when its row belongs to an approved
+   `!work now` group (`row.group_id` with `store.approved_for(group)` Some; automatic rows carry
+   `group_id` too), when not `needs_auto` (no row, or a row `stale`/`failed` whose AzDO `rev`
+   changed), when a watcher ran it this poll, or by the empty-card skip (step 5b). A parent with no
+   child left is skipped. Each selected parent = one `run_group` (`Work::work_parent`: rows upserted
+   with `group_id` = the parent, `GroupEdit::default()`, approval 0, no owner edit; INFO `work: auto
+   group picked` with `source="auto"`), so its children share one thread `WI-<P>`, one turn, one
+   branch, one commit and one sha (step 5g). Code Review / Impediment rounds of those rows use
+   `rerun_group` (no approved row = `GroupEdit::default()`). Batching several parents into one
+   thread is not built yet (design D4).
+4. Settle (D2): per parent the open child id set must stay unchanged `AZDO_SETTLE_SECONDS` (or the
+   parent is `AZDO_SETTLE_MAX_SECONDS` old); `0` = off; a solo group (no parent) does not settle.
+   Forced polls skip it. Rank: 2+ ready parents get one rank turn over the parent items (`WI-<id>`
+   per line, exact permutation, else AzDO order); forced polls skip it. At most
+   `AZDO_MAX_CARDS_PER_POLL` **parents** per poll, the rest wait for the next poll.
 5. `run_card` (one card at a time: every call — `watch_reviews`, `watch_waits`, `auto_groups`
    — runs inside the poll's `poll_lock`; the separate `impl_lock` was dropped 2026-11-23, ROADMAP
    §1 P3, as it was only ever taken under `poll_lock` and never blocked anything). Step 0 (ROADMAP3
@@ -281,7 +294,7 @@ leaves it alone (owner 2026-11-20).
    `an_in_progress_write_failure_fails_every_target_before_any_turn`,
    `an_in_progress_write_failure_names_the_children_already_written`.
 5b. Detail triage (owner 2026-11-20, `AZDO_ASSESS_DETAILS`): in the automatic poll
-   (`auto_groups`, owner 2026-12-09) a target whose card and parent have no text at all (fields,
+   (`auto_groups`, owner 2026-12-09) a child whose card and parent have no text at all (fields,
    then comments, read only when every field is empty; `has_any_details`) is skipped before any
    row, thread, AzDO write or turn: INFO `work: card skipped reason="no details yet" id= parent=`;
    every later poll checks it again and runs it once any detail appears. A comment read error does
@@ -290,7 +303,13 @@ leaves it alone (owner 2026-11-20).
    `watch_waits` row, a comment read that failed in the poll). Otherwise one assessment turn asks
    whether the card says
    enough to change code (`READY` / `NOT_READY: <what is missing>`); `NOT_READY` parks it the same
-   way and posts `⏳ WI #id ยังไม่เริ่มแก้โค้ด — <reason>`, nothing is written to AzDO. A parked
+   way and posts `⏳ WI #id ยังไม่เริ่มแก้โค้ด — <reason>`, nothing is written to AzDO. An automatic
+   parent run (W17 D3, `Work::group_details_ready`, `GroupEdit.approval == 0`) runs ONE assessment
+   in its thread over the parent and all its selected children (`prompt::assess_prompt(parent,
+   None, parent comments, [], children)`: `<child_work_items>` judged together); `NOT_READY` parks
+   every child of that parent as `waiting_details` with the reason, other parents go on (test
+   `a_not_ready_assessment_parks_every_child_of_the_parent`). An approved `!work now` group skips
+   the triage (D3 of work-now-approval). A parked
    card is looked at again on a later poll (see step 9b). A resumed round (`attempts > 0`) or a
    turn answering an owner gate skips the triage.
 6. `PATCH` the state to `in_progress_state`. Working tree must be clean. Branch name picked,
@@ -550,7 +569,8 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   before the commit (step 7d); false = no extra turn.
 - `delete_thread_on_done` default true (W13): delete the card's thread once it is Done (step 9);
   false = the thread stays and gets the Done line.
-- `poll_seconds` 300 (60..86400); `max_cards_per_poll` 2 (1..20); `settle_seconds` 600
+- `poll_seconds` 300 (60..86400); `max_cards_per_poll` 2 (1..20; caps parents per automatic poll,
+  W17); `settle_seconds` 600
   (0..3600); `settle_max_seconds` 1800 (60..7200); `autostart` true.
 - `work_hours` `08:30-18:00` (wrapping midnight allowed: after midnight counts as the previous day;
   unparsable = always open, WARN); `work_days` `0,1,2,3,4` (0 = Monday); `utc_offset_hours` 7 (local
@@ -681,7 +701,8 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   `work: command`, `work: card start`, `work: approval cards posted` (cards, superseded, children,
   total), `work: approval card` (approval, parent, children), `work: approval clicked` (approval,
   verb, outcome `won`|`already`|`missing`), `work: approval edited` (approval, title_changed,
-  instructions_chars), `work: group start` (approval, parent, targets, round, resumed),
+  instructions_chars), `work: group start` (approval, source `auto` | `approval`, parent, targets,
+  round, resumed), `work: auto group picked` (parent, targets, source="auto"),
   `work: group in code review` (parent, children, sha, branch), `work: group fix round` (parent,
   targets, attempts), `work: group done` (parent, children), `work: card skipped`
   (reason `pending owner approval` | `owner group` | `a watcher already ran it this poll`), `work: cards skipped, creator
