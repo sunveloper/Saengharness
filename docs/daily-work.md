@@ -254,9 +254,15 @@ leaves it alone (owner 2026-11-20).
    `a_code_review_write_failure_fails_only_that_child` (T17, plus the sent-for-review lines),
    `an_in_progress_write_failure_fails_every_target_before_any_turn`,
    `an_in_progress_write_failure_names_the_children_already_written`.
-5b. Detail triage (owner 2026-11-20, `AZDO_ASSESS_DETAILS`): a card with no text at all in the
-   card, the parent or either comment list is parked as `waiting_details` without spending a turn
-   (the author may still be writing it). Otherwise one assessment turn asks whether the card says
+5b. Detail triage (owner 2026-11-20, `AZDO_ASSESS_DETAILS`): in the automatic poll
+   (`auto_groups`, owner 2026-12-09) a target whose card and parent have no text at all (fields,
+   then comments, read only when every field is empty; `has_any_details`) is skipped before any
+   row, thread, AzDO write or turn: INFO `work: card skipped reason="no details yet" id= parent=`;
+   every later poll checks it again and runs it once any detail appears. A comment read error does
+   not skip (WARN `work: comments unreadable` with `next=`). The run's own check (`details_ready`)
+   still parks an empty card as `waiting_details` without a turn on the other paths (a resumed
+   `watch_waits` row, a comment read that failed in the poll). Otherwise one assessment turn asks
+   whether the card says
    enough to change code (`READY` / `NOT_READY: <what is missing>`); `NOT_READY` parks it the same
    way and posts `⏳ WI #id ยังไม่เริ่มแก้โค้ด — <reason>`, nothing is written to AzDO. A parked
    card is looked at again on a later poll (see step 9b). A resumed round (`attempts > 0`) or a

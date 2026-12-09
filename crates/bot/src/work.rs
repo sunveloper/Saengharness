@@ -3067,6 +3067,33 @@ impl Work {
         }
     }
 
+    /// [`has_details`] for the poll filter: the fields first (already read), the comments only
+    /// when every field is empty. A comment read that fails counts as "has details" so the old
+    /// path (`details_ready`) decides instead of the card being skipped on a read error.
+    async fn has_any_details(&self, item: &WorkItem, parent: Option<&WorkItem>) -> bool {
+        if has_details(item, parent, &[], &[]) {
+            return true;
+        }
+        let ids = std::iter::once(item.id).chain(parent.map(|p| p.id));
+        for id in ids {
+            match self.azdo.comments(id).await {
+                Ok(comments) if comments.iter().any(|c| !c.text.trim().is_empty()) => return true,
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(
+                        id,
+                        card = item.id,
+                        error = %e,
+                        next = "card goes on to the details check in its run",
+                        "work: comments unreadable"
+                    );
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     async fn auto_groups(
         &self,
         groups: Vec<WorkPlanGroup>,
@@ -3090,6 +3117,17 @@ impl Work {
         // Owner 2026-11-20: a card that has children is a heading; the child is what gets the
         // state write and the commit link, and the card's own text is the child's context.
         let children = group_children(&groups);
+        let by_id: HashMap<i64, WorkItem> = groups
+            .iter()
+            .flat_map(|g| {
+                g.mine
+                    .iter()
+                    .chain(g.siblings.iter())
+                    .chain(g.children.iter())
+                    .chain(g.parent.iter())
+            })
+            .map(|c| (c.id, c.clone()))
+            .collect();
         let mut picked_targets: HashSet<i64> = HashSet::new();
         for (gi, g) in groups.iter().enumerate() {
             let mut pending: Vec<WorkItem> = Vec::new();
@@ -3149,6 +3187,18 @@ impl Work {
                 }
                 if !picked_targets.insert(target.id) {
                     tracing::info!(id = target.id, "work: card already picked in this poll");
+                    continue;
+                }
+                // Owner 2026-12-09: a card with nothing written on it or its parent is left
+                // alone (no row, no thread) and looked at again on every later poll.
+                let parent = target.parent_id.and_then(|pid| by_id.get(&pid));
+                if self.cfg.assess_details && !self.has_any_details(&target, parent).await {
+                    tracing::info!(
+                        id = target.id,
+                        parent = parent.map(|p| p.id),
+                        reason = "no details yet",
+                        "work: card skipped"
+                    );
                     continue;
                 }
                 pending.push(target);
@@ -3217,17 +3267,6 @@ impl Work {
             }
         }
         let mut worked = 0;
-        let by_id: HashMap<i64, WorkItem> = groups
-            .iter()
-            .flat_map(|g| {
-                g.mine
-                    .iter()
-                    .chain(g.siblings.iter())
-                    .chain(g.children.iter())
-                    .chain(g.parent.iter())
-            })
-            .map(|c| (c.id, c.clone()))
-            .collect();
         for (_, item) in flat.iter().take(take) {
             let parent = item.parent_id.and_then(|pid| by_id.get(&pid));
             self.work_card(item, parent).await;

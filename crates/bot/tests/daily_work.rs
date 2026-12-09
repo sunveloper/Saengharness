@@ -3001,18 +3001,53 @@ fn assess_prompt_carries_the_card_and_asks_for_one_line() {
     assert!(!prompt.contains("<parent_work_item>"), "{prompt}");
 }
 
+/// Owner 2026-12-09: an empty card and parent are skipped before any row, thread or write.
 #[tokio::test]
-async fn a_card_with_nothing_written_waits_for_details_without_a_turn() {
+async fn a_card_with_nothing_written_is_skipped_without_a_row_or_thread() {
     let (_tmp, clone) = repo();
     let fake = server(blank_board());
     let cfg = auto_cfg_assess(&fake.url, &clone);
     let host = Host::new(|_, _| panic!("an empty card must not cost a turn"));
     let r = rig(cfg, host.clone());
     r.work.poll_at(true, work::mono_now(), thu()).await;
-    let row = r.store.get(42).expect("row stored");
-    assert_eq!(row.status, work::WAITING_DETAILS, "{row:?}");
+    assert!(r.store.get(42).is_none(), "no row for an empty card");
     assert!(host.calls().is_empty(), "{:?}", host.calls());
-    assert!(patch_bodies(&fake).is_empty(), "no card write yet");
+    assert!(host.instructions().is_empty(), "no thread opened");
+    assert!(r.sent().is_empty(), "{:?}", r.sent());
+    assert!(patch_bodies(&fake).is_empty(), "no card write");
+}
+
+/// The skipped card is picked up by the first later poll that sees any detail.
+#[tokio::test]
+async fn a_skipped_empty_card_runs_once_details_appear() {
+    type Fill = fn(&Arc<Mutex<Board>>);
+    let fills: [(&str, Fill); 3] = [
+        ("child description", |b| {
+            b.lock().unwrap_or_else(PoisonError::into_inner).items[0]["fields"]["System.Description"] =
+                json!("fix the 404");
+        }),
+        ("parent description", |b| {
+            b.lock().unwrap_or_else(PoisonError::into_inner).items[1]["fields"]["System.Description"] =
+                json!("fix the 404");
+        }),
+        ("child comment", |b| {
+            add_comment(b, 42, 11, "<p>fix the 404</p>")
+        }),
+    ];
+    for (what, fill) in fills {
+        let (_tmp, clone) = repo();
+        let (fake, board) = live_board(blank_board());
+        let cfg = auto_cfg_assess(&fake.url, &clone);
+        let host = Host::new(|_, _| "NOT_READY: say more".into());
+        let r = rig(cfg, host.clone());
+        r.work.poll_at(true, work::mono_now(), thu()).await;
+        assert!(r.store.get(42).is_none(), "{what}: skipped first");
+        fill(&board);
+        r.work.poll_at(true, work::mono_now(), thu()).await;
+        let row = r.store.get(42).expect("row stored once details exist");
+        assert_eq!(row.note.as_deref(), Some("say more"), "{what}: {row:?}");
+        assert_eq!(host.calls().len(), 1, "{what}: triage ran");
+    }
 }
 
 #[tokio::test]
@@ -3376,6 +3411,21 @@ async fn a_very_long_triage_reason_is_cut_before_it_is_stored() {
     let row = r.store.get(42).expect("row stored");
     assert_eq!(row.status, work::WAITING_DETAILS, "{row:?}");
     assert_eq!(row.note.as_deref().map(str::len), Some(1000));
+}
+
+#[tokio::test]
+async fn an_empty_child_under_a_described_parent_runs_as_before() {
+    let (_tmp, clone) = repo();
+    let mut board = blank_board();
+    board.items[1]["fields"]["System.Description"] = json!("the feature spec");
+    let fake = server(board);
+    let cfg = auto_cfg_assess(&fake.url, &clone);
+    let host = Host::new(|_, _| "NOT_READY: child says nothing".into());
+    let r = rig(cfg, host.clone());
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    let row = r.store.get(42).expect("row stored");
+    assert_eq!(row.status, work::WAITING_DETAILS, "{row:?}");
+    assert_eq!(host.calls().len(), 1, "the triage turn ran");
 }
 
 #[test]
