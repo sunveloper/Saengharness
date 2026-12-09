@@ -3,8 +3,7 @@
 //! a thread (`thread/resume` of the saved id, else `thread/start`), one `turn/start`, collect
 //! notifications until `turn/completed` of that thread, then the caller drops the process.
 //! Generic over the writer and fed by a reader thread so tests drive it with a scripted server.
-//! Transport (spawn, kill, watchdog) is `agy::acp::{Launch, Conn, Spawn, Watchdog}`. Terms guard:
-//! this module never reads `$CODEX_HOME/auth.json` and never calls OpenAI endpoints itself.
+//! Transport (spawn, kill, watchdog) is `agy::acp::{Launch, Conn, Spawn, Watchdog}`.
 
 use serde_json::{Value, json};
 use std::fmt;

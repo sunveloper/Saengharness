@@ -14,8 +14,6 @@
 //! `[provider_grok] base_url = "http://127.0.0.1:<port>/grok/v1"`.
 //!
 //! Images and videos ([`media`], owner 2026-11-25) ride the same login to the same proxy.
-//!
-//! Risk: xAI expects this traffic from the Grok CLI; the owner accepted that (docs/grok.md).
 
 mod media;
 pub mod token;

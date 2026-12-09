@@ -67,7 +67,7 @@ Status: revision 2, approved and built 2026-12-07 (W1 harness, W2 embed/pin/env,
   - An LLM follows text precedence most of the time, not always. No prompt wording makes it certain.
   - Code-enforced guards still refuse an action whatever the file says (Non-Goals).
   - The system message survives a compaction: it is rebuilt from the stored template, not summarized. So the file and the reminder stay after a compaction, unlike user-message rules.
-- `provider_cc` profiles: the billing line and `SENTINEL` still go first as `system[0..2]` (`cc_api/request.rs`, provider terms); the header starts the next system block.
+- `provider_cc` profiles: the billing line and `SENTINEL` still go first as `system[0..2]` (`cc_api/request.rs`); the header starts the next system block.
 - INFO `op=system_prompt.prepend file=<path> chars=<n>` in the harness log.
 - Seam for tests: `build_with` gets one more argument `system_file: Option<&Path>`.
 

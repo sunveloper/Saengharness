@@ -11,10 +11,7 @@ and back, spending the **Codex CLI's ChatGPT login** (`~/.codex/auth.json`). Own
 modelled on [grok](grok.md) (bot owns route + refresh) and [cc-api](cc-api.md) (translation);
 wire facts from the reference client `open-sse/executors/codex.ts` + live probes.
 
-**Risk, accepted by the owner:** OpenAI expects this endpoint's traffic from the Codex CLI; sending
-the CLI's login and identity headers from another client may break any day (a new required header, a
-version floor) or get the account limited. Enabled by default; `[saengharness] chatgpt_api = false`
-turns the routes off.
+Enabled by default; `[saengharness] chatgpt_api = false` turns the routes off.
 
 ## The wire contract (measured 2026-11-19 CLI 0.170.0; sticky routing + WS 2026-12-09 CLI 0.174.0, plan `plus`)
 

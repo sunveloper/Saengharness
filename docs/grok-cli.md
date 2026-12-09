@@ -100,8 +100,3 @@ prompt text, device code (only `has_code`, URL host).
 - Tool trimming: `--tools` / `--disallowed-tools` do not shrink the tool schema on `agent stdio`
   (1.0.97); only `--disable-web-search` does. Tool names and the `GROK_DENY_TOOLS` default:
   [cli-tool-trimming](designs/cli-tool-trimming.md) round 2.
-
-## Runtime boundaries
-The CLI runs as itself (own login `~/.grok/auth.json`, own updater off via `--no-auto-update`);
-the bot never reads `auth.json` and only spawns the CLI. `send_feedback` denied by default (note:
-the repo's terms rule in `AGENTS.md` applies to Gemini/Antigravity only since 2026-12-09).

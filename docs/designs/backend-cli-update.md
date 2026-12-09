@@ -9,7 +9,7 @@ Status: approved 2026-12-06, built.
 
 ## Non-Goals
 - No download or install logic in the bot: each CLI's own official update command does the work.
-  This keeps the change inside each provider's terms (AGENTS.md "Backend terms").
+  This keeps the `agy` update path inside Gemini/Antigravity terms (`AGENTS.md`).
 - No version pinning or rollback. No CLI install when it is missing.
 - agy-fast keeps its own updater (`bot::agy::fast_update`).
 

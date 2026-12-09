@@ -38,14 +38,6 @@ Status: study 2026-12-06, no code. Source: scout survey S1 (read-only, docs + co
 6. M: rule hook + shell guard for codex/grok through their approval seams.
 7. L, low value: compaction for CLI backends (their built-in tools bypass it).
 
-## Terms risk found (existing code — superseded 2026-12-09)
-- `docs/cc-api.md`: `bot::cc_api` spends a Claude account's OAuth token outside the Claude Code CLI,
-  imitating its identity. Anvil profiles `cc`, `cc_haiku`, `cc_sonnet` use it.
-- `docs/chatgpt.md`: sends `tokens.access_token` + `chatgpt-account-id` (ChatGPT login) directly.
-- Originally flagged on 2026-12-06 under the broader AGENTS.md "Backend terms" rule. Superseded
-  2026-12-09: AGENTS.md terms rule is narrowed to Gemini/Antigravity (`agy`) only, so Claude,
-  ChatGPT, and Grok paths are no longer restricted by it.
-
 ## Outcome (2026-12-06)
 - The owner approved a follow-up design, backend-team: a shared prompt block, repo-memory MCP for
   agy/codex/grok, CLI sub-agents via `agent-run`, and a team MCP server.
