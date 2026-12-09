@@ -70,6 +70,12 @@ line endings, hook output, coverage seams); add a lesson there when one bites yo
 - Never read, open, grep or quote the content of `assets/system-prompts/*.md` (owner, 2026-12-07):
   the owner's per-model system prompts. File names may be listed. Code and tests use a temp dir
   with made-up files; only the running bot reads the real ones.
+- Vendored upstream tools follow their latest release (owner, 2026-12-09;
+  [release policy](docs/craft.md#vendored-tools)): rea-agents, cua-driver and rust-anything resolve
+  the newest upstream version on every `cargo xtask install`; a pin is a fallback
+  (`SAENGHARNESS_VENDOR_CHANNEL=pinned` forces it). Never add a new pinned-only vendored upstream
+  tool. Exception: craft-anything stays our patched fork in `vendors/craft-anything-patched/`
+  (upstream 0.6.1 + AES-key / decrypt patches), updated by hand only; never replace it with upstream.
 - `spikes/` is throwaway (gitignored). Results go to [docs/spikes.md](docs/spikes.md); recorded
   CLI output goes to `tests/fixtures/` after redaction (emails, account ids, tokens).
 - Blocked or unsure: ask the owner (a gate question), do not guess.

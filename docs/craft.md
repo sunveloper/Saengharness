@@ -11,11 +11,33 @@ only (owner gate C, 2026-10-24).
 ## Vendored tools
 - Owner 2026-11-03. Both tools (and, since 2026-11-10, cua-driver for [computer use](computer.md):
   `PINNED_CUA` 0.21.0 + sha256, zip ~66 MB, extracted whole to `<data>endor\cua-driver\`,
-  `[computer] command` = `<exe> mcp`; always pinned, no latest mode; since 2026-11-18 rust-anything,
-  the pinned upstream release zip `PINNED_RUST_ANYTHING` 5.1.1 since 2026-12-04, [rust-anything](rust-anything.md)) ride inside the exe: `crates/bot/build.rs` ->
+  `[computer] command` = `<exe> mcp`; since 2026-11-18 rust-anything, the upstream release zip
+  since 2026-12-04, [rust-anything](rust-anything.md)) ride inside the exe: `crates/bot/build.rs` ->
   `src/vendored_build.rs` gathers them at build time into `OUT_DIR`, and `src/vendored.rs`
-  includes the zips with `include_bytes!`. REA uses its pin `PINNED_REA` (6.8.0); no API call.
-  The exe grows ~55 MB (craft CLI ~40 MB zipped).
+  includes the zips with `include_bytes!`. The exe grows ~55 MB (craft CLI ~40 MB zipped).
+  - Latest by default (owner 2026-12-09, AGENTS.md Boundaries): rea-agents = npm registry
+    `latest` (`NPM_API`); cua-driver = newest `trycua/cua` release tagged `cua-driver-rs-v*`
+    (`releases?per_page=100`, the repo ships several products); rust-anything =
+    `erkamyaman/rust-anything/releases/latest`. `vendored_build::github_pick` takes the first
+    non-draft release with the tag prefix, the asset named like the pin's file with the version
+    swapped (`cua-driver-rs-<ver>-windows-x86_64-binary.zip`,
+    `rust-anything-v<ver>-x86_64-pc-windows-msvc.zip`) and its `digest` (`sha256:<hex>`); the
+    download must match it. Build-time env `SAENGHARNESS_VENDOR_CHANNEL` (`CHANNEL_VAR`):
+    unset/`latest` = latest, `pinned` = the pins only, no API call. Not a config key.
+  - Fallback order per tool (cua, rust-anything): latest (API error, no matching asset, no
+    digest, sha mismatch fails it) -> newest cached `<kind>-<ver>-<sha>.zip` in the cache not older
+    than the pin -> pin (`PINNED_CUA` 0.21.0, `PINNED_RUST_ANYTHING` 5.1.1). REA falls back to
+    `PINNED_REA` 6.8.0 when registry lookup fails, not when installing the selected version fails.
+    Each fallback prints `cargo:warning=vendored: <tool> latest unavailable
+    (<reason>), using <cache|pin> <ver>`; every landed tool prints `cargo:warning=vendored: <tool>
+    <ver> source=latest|cache|pin`.
+  - Freshness: build.rs reruns on `SAENGHARNESS_VENDOR_CHANNEL` and `SAENGHARNESS_VENDOR_STAMP`;
+    `cargo xtask install` sets the stamp to the unix seconds of each run
+    ([install](dev-scripts.md#install)). A plain `cargo build` does not set a new stamp; unsetting
+    a previous stamp also invalidates Cargo's fingerprint. Downloads use cache keys
+    `<kind>-<ver>-<sha>`; REA still runs one registry GET per latest-mode rerun.
+  - Exception: craft-anything never follows upstream; it stays our patched fork (below), built by
+    `cargo xtask craft-build`, untouched by the channel.
   - craft-anything = built from source in this repo (owner 2026-11-17; was the pinned upstream
     release zip 0.6.1, owner 2026-11-16): `vendors/craft-anything-patched/` (upstream 0.6.1 +
     our patches, its own cargo workspace, outside this workspace's `members`). Licence: upstream
@@ -54,8 +76,6 @@ only (owner gate C, 2026-10-24).
     decrypts with the key baked into `pyimod00_crypto_key` and was dropped in 6.x), il2cpp (no
     standard scheme: each game obfuscates its metadata its own way). Smoke S11.187 runs both
     switch states.
-  - Opt-in newest REA (developer only): build with env `SAENGHARNESS_VENDOR_LATEST=1` (build time,
-    not a config key; `cargo:rerun-if-env-changed`): rea = npm `latest`, falls back to its pin.
   - Cache: `%LOCALAPPDATA%\Saengharness\vendored-cache\` (`craft-patched\`, `cua-<ver>-<sha>.zip`,
     `rea-<ver>.zip`; `vendored_build::cache_dir`), outside `target\`, so the
     `saengharness-clean.cmd` keeps it and a reinstall downloads nothing (owner
@@ -265,9 +285,30 @@ only (owner gate C, 2026-10-24).
 - `crates/bot/src/vendored.rs` `install_points_the_config_at_the_fresh_copies_only_when_they_changed`
   also asserts every bundle kind's `command` is a runtime pick; `common` `config_picks`
   `a_reinstall_keeps_the_vendored_tool_commands`.
-- `crates/bot/src/vendored_build.rs` / `vendored.rs` unit tests: pinned mode never asks
-  `CRAFT_API` / `NPM_API`, latest mode takes the API version, cache hit / tampered cache, cache
-  dir pick; bump drops stale files, exact CLI name, locked exe = in-use error.
+- `crates/bot/src/vendored_build.rs` / `vendored.rs` unit tests: pinned mode skips release and
+  registry lookups; GitHub latest selection, missing or wrong digest, cache fallback, cache dir;
+  bump drops stale files, exact CLI name, locked exe = in-use error.
+- Latest-channel patch audit (2026-12-09, before integration): `cargo test -p bot --lib
+  vendored_build::tests` with `SAENGHARNESS_VENDOR_CHANNEL=pinned`: 22 passed;
+  `cargo test -p xtask install_build_env_carries_the_vendor_stamp`: 1 passed.
+  `cargo check -p bot -p xtask` with the pinned channel: exit 0. Resolver tests stub upstream
+  calls. Live install and Linux build not run; no approval for release build this turn.
+  `git diff --check` on the full patch flagged CRLF whitespace in `docs/rust-anything.md:47–50`;
+  updated docs and config pass that check when scoped to their paths.
+  `fetch_zip` currently trusts matching `*.version` plus an existing OUT_DIR zip; it does not
+  recheck that zip's digest. Cache and download paths do check SHA-256. Fix and test OUT_DIR reuse
+  and REA's install-failure fallback before integration.
+  Scope: rea-agents, cua-driver and rust-anything only. The owner excluded claude-mem on
+  2026-12-09; no installer, worker or MCP changes under this policy.
+  Delegation and review blocked in the resumed run: `notebook` and `set_sub_agent_models` not
+  exposed. Resume in an orchestrator session with both tools; see
+  [open work](../TODO.md#open-work--latest-upstream-tools) for scope and checks.
+- Work-branch verification (2026-12-09): `git stash apply` on `origin/main` conflicted in
+  `AGENTS.md` because the added upstream policy bordered a local-only MCP rule. Retain only the
+  vendored policy in the work branch; leave the local MCP commit untouched on `main`.
+  With `SAENGHARNESS_VENDOR_CHANNEL=pinned`: `cargo test -p bot --lib vendored` (38 passed),
+  `cargo test -p xtask install_build_env_carries_the_vendor_stamp` (1 passed), and
+  `cargo check -p bot -p xtask` (exit 0). This is a snapshot, not a completed integration.
 - `crates/bot/tests/craft.rs` (23): shipped default (`--allow-run` included) + blank = off,
   resolver (stored > config, fallback, toggle), `pick`, rules line both ways, command parse (2),
   `a_missing_vendored_program_runs_from_the_extracted_copy` (craft + REA, PATH form, no copy,

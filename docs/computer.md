@@ -13,8 +13,10 @@ the same driver ([below](#agent-desktop-ideas-owner-2026-11-15-gate-a)).
 
 ## Config (`[computer]`, `config.example.toml`)
 - `command` (`COMPUTER_COMMAND`, `keys::COMPUTER_COMMAND`) default `"cua-driver mcp"`: shell-quoted
-  (`shlex`). The build vendors `cua-driver-rs-0.21.0-windows-x86_64-binary.zip` (sha256
-  `d63f6a78…`, `PINNED_CUA` in `vendored_build.rs`); the first boot extracts it to
+  (`shlex`). The build vendors the newest `cua-driver-rs-v*` release's
+  `cua-driver-rs-<ver>-windows-x86_64-binary.zip` (sha256 from the asset `digest`; 0.73.7 on
+  2026-12-09; fallback cache, else pin `PINNED_CUA` 0.21.0 `d63f6a78…` in `vendored_build.rs`;
+  [craft](craft.md#vendored-tools)); the first boot extracts it to
   `<data>\vendor\cua-driver\` (`cua-driver.exe` + `cua-driver-uia.exe` + `cua_driver_sdk.dll`)
   and rewrites the key to `"<exe> mcp"` (runtime pick, `picks.rs`). `""` = no tool (WARN
   `computer: no command; no tool this turn`); unbalanced quote = ERROR `computer: command not parsed`.

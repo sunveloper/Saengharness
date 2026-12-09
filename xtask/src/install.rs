@@ -426,10 +426,27 @@ pub(crate) fn failure_reason(out: &str) -> String {
     }
 }
 
-/// `cargo build --release -p saengharness --jobs <jobs>`.
+/// Env var `crates/bot/build.rs` reruns on (`bot::vendored_build::STAMP_VAR`; xtask cannot
+/// depend on `bot`): a new value per install re-resolves the latest vendored tool releases.
+pub(crate) const VENDOR_STAMP_VAR: &str = "SAENGHARNESS_VENDOR_STAMP";
+
+/// The env every install's bot build gets: [`VENDOR_STAMP_VAR`] = `secs` (now, unix seconds).
+pub(crate) fn build_env(secs: u64) -> (&'static str, String) {
+    (VENDOR_STAMP_VAR, secs.to_string())
+}
+
+/// Unix seconds now (0 on a clock before 1970).
+pub(crate) fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// `SAENGHARNESS_VENDOR_STAMP=<now> cargo build --release -p saengharness --jobs <jobs>`.
 fn run_build(root: &Path, jobs: &str) -> Result<(bool, String), String> {
     let build = ["build", "--release", "-p", "saengharness", "--jobs", jobs].map(String::from);
-    util::cargo_merged(&build, root)
+    let (key, value) = build_env(now_secs());
+    util::cargo_merged_env(&build, root, &[(key, &value)])
 }
 
 /// One `cargo: ` install-log line per output line (`install.ps1` keeps `debug:` off its console).
@@ -1045,6 +1062,17 @@ mod tests {
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
+    }
+
+    /// Owner 2026-12-09: every install's bot build carries a fresh vendor stamp, so build.rs
+    /// reruns and re-resolves the latest vendored tool releases.
+    #[test]
+    fn install_build_env_carries_the_vendor_stamp() {
+        assert_eq!(
+            build_env(1_765_000_000),
+            ("SAENGHARNESS_VENDOR_STAMP", "1765000000".to_owned())
+        );
+        assert!(now_secs() > 1_700_000_000);
     }
 
     #[test]
