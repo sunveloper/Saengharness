@@ -49,7 +49,10 @@ fn cfg_with(url: &str, extra: &[(&str, &str)]) -> Config {
         ("AZDO_ITERATION_PATH", "Proj\\Sprint 1"),
         ("AZDO_REPO_PATH", "C:/repo"),
         ("AZDO_AUTO_CREATOR", CREATOR),
+        // W12: the sync-docs turn has its own tests; the rest count one turn per card.
+        ("AZDO_SYNC_DOCS_TURN", "false"),
     ];
+    // Later pairs win in `settings`, so `extra` overrides the defaults above.
     pairs.extend_from_slice(extra);
     let mut cfg = Config::from_settings(&settings(&pairs));
     cfg.azdo.retry_unit = Duration::ZERO;
@@ -2044,6 +2047,121 @@ async fn a_new_card_goes_from_new_to_code_review_in_one_poll() {
     let sent = r.discord.lock().sent_contents().join("\n");
     assert!(sent.contains("🔍 ส่งรีวิวแล้ว"), "{sent}");
     assert_eq!(host.calls().len(), 1);
+}
+
+const SYNC_ON: (&str, &str) = ("AZDO_SYNC_DOCS_TURN", "true");
+
+/// W12: the implementation turn writes code; the sync-docs turn (reply from `docs`) writes a doc.
+fn sync_docs_host(clone: &Path, docs: impl Fn() -> String + Send + Sync + 'static) -> Arc<Host> {
+    let turn_clone = clone.to_path_buf();
+    Host::new(move |prompt, _| {
+        if prompt == common::rule_hook::sync_docs::PROMPT {
+            std::fs::write(turn_clone.join("apps/api/NOTES.md"), "learned\n").unwrap();
+            return docs();
+        }
+        std::fs::write(turn_clone.join("apps/api/made.txt"), "code\n").unwrap();
+        "done".into()
+    })
+}
+
+/// W12: with `sync_docs_turn` on, the second prompt is the sync-docs prompt and the doc it
+/// writes lands in the card commit that reaches the base branch.
+#[tokio::test]
+async fn the_sync_docs_turn_runs_before_the_commit_and_its_docs_ride_in_it() {
+    let (_tmp, clone) = repo();
+    let fake = server(auto_board("New", CREATOR));
+    let cfg = auto_cfg_more(&fake.url, &clone, &[SYNC_ON]);
+    let host = sync_docs_host(&clone, || "updated NOTES.md".into());
+    let r = rig(cfg, host.clone());
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    let row = r.store.get(42).expect("row stored");
+    assert_eq!(row.status, work::CODES_REVIEW, "{row:?}");
+    let prompts: Vec<String> = host.calls().into_iter().map(|c| c.1).collect();
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    assert_eq!(prompts[1], common::rule_hook::sync_docs::PROMPT);
+    let files = git(
+        &clone,
+        &[
+            "show",
+            "--name-only",
+            "--format=",
+            row.sha.as_deref().unwrap(),
+        ],
+    );
+    assert!(files.contains("apps/api/NOTES.md"), "{files}");
+    assert!(files.contains("apps/api/made.txt"), "{files}");
+    let on_base = git(&clone, &["log", "--name-only", "--format=", "origin/main"]);
+    assert!(on_base.contains("apps/api/NOTES.md"), "{on_base}");
+    let texts = r.texts();
+    assert!(texts.contains("📚 ส่ง sync-docs"), "{texts}");
+    assert!(texts.contains("updated NOTES.md"), "{texts}");
+}
+
+/// W12: `sync_docs_turn = false` sends no sync-docs prompt.
+#[tokio::test]
+async fn the_sync_docs_turn_off_sends_no_sync_docs_prompt() {
+    let (_tmp, clone) = repo();
+    let fake = server(auto_board("New", CREATOR));
+    let cfg = auto_cfg_more(&fake.url, &clone, &[("AZDO_SYNC_DOCS_TURN", "false")]);
+    let host = sync_docs_host(&clone, || panic!("sync-docs must not run"));
+    let r = rig(cfg, host.clone());
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    assert_eq!(r.store.get(42).unwrap().status, work::CODES_REVIEW);
+    assert_eq!(host.calls().len(), 1);
+    assert!(!r.texts().contains("📚"), "{}", r.texts());
+}
+
+/// W12: a sync-docs turn that returns an error result warns; the card still commits (partial
+/// docs included) and reaches Code Review.
+#[tokio::test]
+async fn a_failed_sync_docs_turn_warns_and_the_card_still_commits() {
+    let (_tmp, clone) = repo();
+    let fake = server(auto_board("New", CREATOR));
+    let cfg = auto_cfg_more(&fake.url, &clone, &[SYNC_ON]);
+    let host = sync_docs_host(&clone, || "❌ backend crashed".into());
+    let r = rig(cfg, host.clone());
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    let row = r.store.get(42).unwrap();
+    assert_eq!(row.status, work::CODES_REVIEW, "{row:?}");
+    assert_eq!(host.calls().len(), 2, "no gate loop for sync-docs");
+    let texts = r.texts();
+    assert!(
+        texts.contains("⚠️ sync-docs ไม่สำเร็จ (error result)"),
+        "{texts}"
+    );
+    let files = git(
+        &clone,
+        &[
+            "show",
+            "--name-only",
+            "--format=",
+            row.sha.as_deref().unwrap(),
+        ],
+    );
+    assert!(files.contains("apps/api/made.txt"), "{files}");
+    assert!(
+        files.contains("apps/api/NOTES.md"),
+        "partial docs kept: {files}"
+    );
+}
+
+/// W12: an implementation that changes nothing gets no sync-docs turn and fails as before.
+#[tokio::test]
+async fn no_code_change_runs_no_sync_docs_turn() {
+    let (_tmp, clone) = repo();
+    let fake = server(auto_board("New", CREATOR));
+    let cfg = auto_cfg_more(&fake.url, &clone, &[SYNC_ON]);
+    let host = Host::new(|prompt, _| {
+        assert_ne!(prompt, common::rule_hook::sync_docs::PROMPT);
+        "nothing to do".into()
+    });
+    let r = rig(cfg, host.clone());
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    let row = r.store.get(42).unwrap();
+    assert_eq!(row.status, work::FAILED, "{row:?}");
+    assert_eq!(row.note.as_deref(), Some("no changes in working tree"));
+    assert_eq!(host.calls().len(), 1);
+    assert!(!r.texts().contains("📚"), "{}", r.texts());
 }
 
 #[tokio::test]

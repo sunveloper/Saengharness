@@ -209,6 +209,8 @@ pub struct Config {
     pub commit_subject_format: String,
     /// ROADMAP3 M1: fix turns after the target repo's hook rejects the commit or push (0..3).
     pub commit_fix_rounds: i64,
+    /// W12: one `sync_docs::PROMPT` turn after the implementation, before the commit.
+    pub sync_docs_turn: bool,
     /// ROADMAP3 M4: fetch + ff-only pull of every workspace repo before a card ([`git::sync_workspace`]).
     pub sync_wrapper_repos: bool,
     pub work_hours: String,
@@ -321,6 +323,7 @@ impl Config {
             sync_wrapper_repos: s.bool(keys::AZDO_SYNC_WRAPPER_REPOS),
             commit_subject_format: text(keys::AZDO_COMMIT_SUBJECT_FORMAT),
             commit_fix_rounds: int(keys::AZDO_COMMIT_FIX_ROUNDS, 0, 3),
+            sync_docs_turn: s.bool(keys::AZDO_SYNC_DOCS_TURN),
             work_hours: text(keys::AZDO_WORK_HOURS),
             work_days,
             utc_offset: s
@@ -1436,6 +1439,13 @@ pub fn mention_ids(parent: Option<i64>, targets: &[i64]) -> Vec<i64> {
     ids
 }
 
+/// Files a `git diff` output touches (its `diff --git` headers).
+fn diff_files(full: &str) -> usize {
+    full.lines()
+        .filter(|l| l.starts_with("diff --git "))
+        .count()
+}
+
 /// `#1 #2`: the Azure Repos work item mention line of `ids`.
 pub fn mention_line(ids: &[i64]) -> String {
     ids.iter()
@@ -1914,6 +1924,56 @@ impl Work {
     /// Where this card's messages go: its thread, else the main channel.
     fn channel_of(&self, id: i64) -> Option<u64> {
         self.store.get(id).and_then(|r| r.thread_id).or(self.main)
+    }
+
+    /// W12: the `sync_docs::PROMPT` turn of [`Self::run_card`]. Never fatal: a timeout, an error
+    /// result or a gate reply warns and the commit goes on with whatever the tree holds.
+    async fn sync_docs_turn(&self, id: i64, thread: u64, branch_name: &str) {
+        self.say(
+            thread,
+            t!(
+                th: "📚 ส่ง sync-docs ให้ LLM อัปเดต docs ก่อน commit",
+                en: "📚 Sending sync-docs so the model updates the docs before the commit"
+            ),
+        )
+        .await;
+        let reply = self
+            .turn(
+                common::rule_hook::sync_docs::PROMPT.to_owned(),
+                thread,
+                self.cfg.impl_timeout,
+            )
+            .await;
+        let reason = match &reply {
+            None => Some("timed out or ended without a result"),
+            Some(r) if crate::kill_job::is_error_result(r) => Some("error result"),
+            Some(r) if prompt::parse_gate(r).is_some() => Some("replied with a gate"),
+            Some(_) => None,
+        };
+        match (reason, reply) {
+            (None, Some(r)) => {
+                self.say(thread, prompt::strip_already_done(&r).trim())
+                    .await;
+            }
+            (reason, _) => {
+                let reason = reason.unwrap_or("no reply");
+                tracing::warn!(
+                    id,
+                    branch = %branch_name,
+                    reason,
+                    next = "commit continues with the code change",
+                    "work: sync-docs turn failed|skipped"
+                );
+                self.say(
+                    thread,
+                    &t!(
+                        th: format!("⚠️ sync-docs ไม่สำเร็จ ({reason}) — commit ต่อด้วยโค้ดที่แก้แล้ว"),
+                        en: format!("⚠️ sync-docs did not finish ({reason}) — committing the code change anyway")
+                    ),
+                )
+                .await;
+            }
+        }
     }
 
     /// One backend turn off the async runtime; None (job killed) when it outlives `limit`.
@@ -4106,7 +4166,7 @@ impl Work {
         let diff = tokio::task::spawn_blocking(move || git::diff_report(&r))
             .await
             .unwrap_or_else(|e| Err(e.to_string()));
-        let (stat, full) = match diff {
+        let (mut stat, mut full) = match diff {
             Ok(v) => v,
             Err(e) => {
                 tracing::warn!(id, error = %e, "work: diff unreadable");
@@ -4138,6 +4198,34 @@ impl Work {
             )
             .await;
             return self.fail_all(&ids, "no changes in working tree");
+        }
+        // W12 (owner 2026-12-09): one sync-docs turn on the card branch, after the code change and
+        // before the commit, so the docs it edits ride in the same commit and merge.
+        if self.cfg.sync_docs_turn {
+            self.sync_docs_turn(id, thread, &branch_name).await;
+            let r = repo.clone();
+            let again = tokio::task::spawn_blocking(move || git::diff_report(&r))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            match again {
+                Ok((s, f)) => {
+                    tracing::info!(
+                        id,
+                        branch = %branch_name,
+                        files_before = diff_files(&full),
+                        files_after = diff_files(&f),
+                        "work: sync-docs turn done"
+                    );
+                    (stat, full) = (s, f);
+                }
+                Err(e) => tracing::warn!(
+                    id,
+                    branch = %branch_name,
+                    error = %e,
+                    next = "commit continues; the posted diff predates sync-docs",
+                    "work: diff unreadable after sync-docs"
+                ),
+            }
         }
         // ROADMAP3 M1: a Conventional Commits subject (the target repo's `commit-msg` hook judges
         // it), body = the `#<parent> #<id>` mention line + card url + branch; a hook rejection

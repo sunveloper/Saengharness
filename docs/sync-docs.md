@@ -8,6 +8,9 @@ button. Nothing injects the prompt by itself any more.
 - `!sync-docs`, `!sync-doc`, `!syncdocs`, `!syncdoc` (`dispatch::COMMANDS`, `Rule::Word`, any
   case): `Commands::mark_synced(cid)`, then `Job::synthetic(channel, sync_docs::PROMPT,
   TurnKind::Bot)`.
+- `!work` runs it automatically per card (`[azdo] sync_docs_turn`, default true): one turn with
+  `PROMPT` after the implementation turn, before the commit on the card branch, so the docs ride in
+  the card's commit and merge ([daily-work](daily-work.md) step 7d). No `mark_synced` there.
 - Post-turn button `📚 sync docs` / `📚 Sync docs` (`llm_feedback::SYNC_DOCS_CUSTOM_ID` =
   `saengharness:syncdocs:run`, kind `llm_feedback::SYNC_DOCS_KIND` = `syncdocs`): shown when the
   turn changed the repo (`post_turn::check` `changed`) and `offer_feedback` is true (not a goal

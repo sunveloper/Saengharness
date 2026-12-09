@@ -280,6 +280,21 @@ leaves it alone (owner 2026-11-20).
    `clean -fd`, the local branch deleted — it was never pushed), the question is posted in the card's
    thread (`🙋 ต้องรอคำตอบจากเจ้าของ`) and the row becomes `waiting_answer` with the gate JSON in
    `note` (`msg` = the question's message id). Nothing is committed or written to AzDO then.
+7d. Sync-docs turn (W12, owner 2026-12-09; `[azdo] sync_docs_turn` / `AZDO_SYNC_DOCS_TURN`, default
+   true): after the implementation turn and its gate loop, only once the empty-diff check (7c)
+   passed, `Work::sync_docs_turn` posts `📚 ส่ง sync-docs ให้ LLM อัปเดต docs ก่อน commit` and runs
+   one `self.turn(sync_docs::PROMPT, thread, impl_timeout)` on the card branch; its reply is posted
+   (`SAENGHARNESS_ALREADY_DONE` lines stripped). Then `git::diff_report` is re-read so the commit,
+   the `stat` and the posted diff include the docs; INFO `work: sync-docs turn done` (`id`, `branch`,
+   `files_before`, `files_after`). Not fatal: a timeout / dropped job (None), an error result
+   (`kill_job::is_error_result`) or a `SAENGHARNESS_GATE` reply logs WARN `work: sync-docs turn
+   failed|skipped` (`id`, `branch`, `reason`, `next="commit continues with the code change"`), posts
+   `⚠️ sync-docs ไม่สำเร็จ (<reason>)`, no gate auto-answer, and the commit takes whatever the tree
+   holds (partial docs kept). A group run does one sync-docs turn, not one per child. Tests
+   `daily_work::the_sync_docs_turn_runs_before_the_commit_and_its_docs_ride_in_it`,
+   `the_sync_docs_turn_off_sends_no_sync_docs_prompt`,
+   `a_failed_sync_docs_turn_warns_and_the_card_still_commits`, `no_code_change_runs_no_sync_docs_turn`;
+   `cfg_with` in `crates/bot/tests/daily_work.rs` sets it false so other tests keep one turn per card.
 7c. Empty diff (design `docs/designs/work-card-scope-and-already-fixed.md` B). The reply is posted
    with every `SAENGHARNESS_ALREADY_DONE` line stripped. No file changed and no valid marker
    (`prompt::parse_already_done`: last line with a 7..40 hex `commit` wins): `⚠️ จบงานแล้วแต่ไม่มีไฟล์
@@ -484,6 +499,8 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   `commit_fix_rounds` default 1 (0..3): fix turns after a hook rejects the commit (step 7a).
 - `sync_wrapper_repos` default true (ROADMAP3 M4): fetch + ff-only pull of every workspace repo
   before each card (step 0); false = no git call and no `🔄 sync:` line.
+- `sync_docs_turn` default true (W12): one `sync_docs::PROMPT` turn after the implementation,
+  before the commit (step 7d); false = no extra turn.
 - `poll_seconds` 300 (60..86400); `max_cards_per_poll` 2 (1..20); `settle_seconds` 600
   (0..3600); `settle_max_seconds` 1800 (60..7200); `autostart` true.
 - `work_hours` `08:30-18:00` (wrapping midnight allowed: after midnight counts as the previous day;
