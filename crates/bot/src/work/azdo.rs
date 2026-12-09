@@ -122,6 +122,43 @@ pub struct WorkPlanGroup {
     pub children: Vec<WorkItem>,
 }
 
+/// One team iteration: `name` (e.g. `Sp 8`), full `path`, and the raw `startDate`/`finishDate`
+/// strings (empty when the iteration is pinned in config or AzDO has no dates).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sprint {
+    pub name: String,
+    pub path: String,
+    pub start: String,
+    pub finish: String,
+}
+
+impl Sprint {
+    /// A pinned `AZDO_ITERATION_PATH`: its last segment is the name, no dates.
+    fn pinned(path: &str) -> Self {
+        Self {
+            name: path.rsplit('\\').next().unwrap_or(path).to_owned(),
+            path: path.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    /// A `work/teamsettings/iterations` node; None without a path.
+    fn from_node(node: &Value) -> Option<Self> {
+        let path = node["path"].as_str().filter(|p| !p.is_empty())?;
+        // silent-ok: a missing date only drops the date range from the card's sprint line
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+        Some(Self {
+            name: node["name"]
+                .as_str()
+                .filter(|n| !n.is_empty())
+                .map_or_else(|| Self::pinned(path).name, str::to_owned),
+            path: path.to_owned(),
+            start: text(&node["attributes"]["startDate"]),
+            finish: text(&node["attributes"]["finishDate"]),
+        })
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum AzdoError {
     /// Bad or expired PAT.
@@ -1048,9 +1085,9 @@ impl Azdo {
         .map(|_| ())
     }
 
-    async fn current_iteration(&self) -> Result<String, AzdoError> {
+    async fn current_sprint(&self) -> Result<Sprint, AzdoError> {
         if !self.cfg.iteration_path.is_empty() {
-            return Ok(self.cfg.iteration_path.clone());
+            return Ok(Sprint::pinned(&self.cfg.iteration_path));
         }
         if self.cfg.team.is_empty() {
             return Err(other("AZDO_TEAM is required for this call but is empty"));
@@ -1067,9 +1104,7 @@ impl Azdo {
         reply["value"]
             .as_array()
             .and_then(|v| v.first())
-            .and_then(|v| v["path"].as_str())
-            .filter(|p| !p.is_empty())
-            .map(str::to_owned)
+            .and_then(Sprint::from_node)
             .ok_or_else(|| {
                 other(format!(
                     "No current iteration for team {} — set AZDO_ITERATION_PATH to pin one",
@@ -1082,20 +1117,87 @@ impl Azdo {
             })
     }
 
+    /// The team's first `future` iteration by `startDate` (the full iteration list, no
+    /// `$timeframe`); None when there is none.
+    async fn next_sprint(&self) -> Result<Option<Sprint>, AzdoError> {
+        let url = format!(
+            "{}?{}",
+            self.api_url(true, "work/teamsettings/iterations"),
+            query(&[("api-version", &self.cfg.api_version)])
+        );
+        let reply = self.call(Method::GET, &url, None).await?;
+        let future = reply["value"].as_array().into_iter().flatten().filter(|n| {
+            n["attributes"]["timeFrame"]
+                .as_str()
+                .is_some_and(|f| f.eq_ignore_ascii_case("future"))
+        });
+        // ISO-8601 dates of one API sort as text.
+        Ok(future
+            .filter_map(Sprint::from_node)
+            .min_by(|a, b| a.start.cmp(&b.start)))
+    }
+
     /// My open cards in the current (or pinned) iteration.
     pub async fn fetch_assigned(&self) -> Result<Vec<WorkItem>, AzdoError> {
         self.require()?;
-        let iteration = self.current_iteration().await?;
+        let sprint = self.current_sprint().await?;
+        self.fetch_assigned_in(&sprint.path).await
+    }
+
+    async fn fetch_assigned_in(&self, iteration: &str) -> Result<Vec<WorkItem>, AzdoError> {
         let ids = self
-            .wiql_ids(true, &build_wiql(&self.cfg, &iteration))
+            .wiql_ids(true, &build_wiql(&self.cfg, iteration))
             .await?;
         self.fetch_by_ids(&ids).await
+    }
+
+    /// `!work now`: the work plan of the current sprint, then of the next one. A pinned
+    /// `AZDO_ITERATION_PATH` = that sprint only. A next-sprint read failure logs WARN and leaves
+    /// it out; a current-sprint failure is the error.
+    pub async fn fetch_sprint_plans(&self) -> Result<Vec<(Sprint, Vec<WorkPlanGroup>)>, AzdoError> {
+        self.require()?;
+        let current = self.current_sprint().await?;
+        let mine = self.fetch_assigned_in(&current.path).await?;
+        let mut plans = vec![(current.clone(), self.plan_of(mine).await?)];
+        let next = if self.cfg.iteration_path.is_empty() {
+            match self.next_sprint().await {
+                Ok(next) => next,
+                Err(e) => {
+                    tracing::warn!(error = %e, current = %current.path, next = "current sprint only", "work: next sprint unreadable");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        tracing::info!(
+            current = %current.path,
+            next = next.as_ref().map_or("none", |s| s.path.as_str()),
+            "work: sprints resolved"
+        );
+        if let Some(next) = next {
+            let read = match self.fetch_assigned_in(&next.path).await {
+                Ok(mine) => self.plan_of(mine).await,
+                Err(e) => Err(e),
+            };
+            match read {
+                Ok(groups) => plans.push((next, groups)),
+                Err(e) => {
+                    tracing::warn!(error = %e, sprint = %next.path, next = "current sprint only", "work: next sprint cards unreadable");
+                }
+            }
+        }
+        Ok(plans)
     }
 
     /// My cards grouped by parent, each group with the parent's other children and the children
     /// of my own cards (one WIQL for all of them).
     pub async fn fetch_work_plan(&self) -> Result<Vec<WorkPlanGroup>, AzdoError> {
         let mine = self.fetch_assigned().await?;
+        self.plan_of(mine).await
+    }
+
+    async fn plan_of(&self, mine: Vec<WorkItem>) -> Result<Vec<WorkPlanGroup>, AzdoError> {
         if mine.is_empty() {
             return Ok(Vec::new());
         }

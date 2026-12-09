@@ -9,7 +9,7 @@ use twilight_model::channel::message::component::ButtonStyle;
 use twilight_model::channel::message::embed::EmbedFooter;
 use twilight_model::channel::message::{Component, Embed};
 
-use super::azdo::{WorkItem, WorkPlanGroup};
+use super::azdo::{Sprint, WorkItem, WorkPlanGroup};
 use super::{Config, KIND, group_children, pick};
 use crate::cards::PREFIX;
 use crate::out::{DeleteButton, Edit, Input, Message, Modal};
@@ -53,6 +53,11 @@ pub struct Approval {
 pub struct ApprovalGroup {
     pub parent: WorkItem,
     pub children: Vec<WorkItem>,
+    /// The sprint the children came from (default = none shown).
+    pub sprint: Sprint,
+    /// `(child id, sprint name)` of a child from a later sprint merged onto this card; its line
+    /// names that sprint.
+    pub child_sprints: Vec<(i64, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,10 +70,51 @@ pub enum Verb {
 
 /// G1: (a) my not-Done cards under their parent; (b) a card of mine with children heads its own
 /// group of not-Done children and is not listed under its parent; (c) a card with neither is a
-/// solo group. Groups with no child left post nothing. First-seen order.
-pub fn approval_groups(groups: &[WorkPlanGroup], cfg: &Config) -> Vec<ApprovalGroup> {
+/// solo group. Groups with no child left post nothing. First-seen order, sprint by sprint (the
+/// current sprint first). A child in `code_review_state` or `busy` (its row is deploying / in
+/// review) is never offered. A parent seen in an earlier sprint keeps that one card: later
+/// sprints' children join it, each tagged with its own sprint in `child_sprints`.
+pub fn approval_groups(
+    plans: &[(Sprint, Vec<WorkPlanGroup>)],
+    cfg: &Config,
+    busy: impl Fn(i64) -> bool,
+) -> Vec<ApprovalGroup> {
+    let open = |c: &WorkItem| {
+        pick(cfg, c, true).is_ok()
+            && !c
+                .state
+                .trim()
+                .eq_ignore_ascii_case(cfg.code_review_state.trim())
+            && !busy(c.id)
+    };
+    let mut out: Vec<ApprovalGroup> = Vec::new();
+    for (sprint, groups) in plans {
+        for group in sprint_groups(groups, sprint, &open) {
+            match out.iter_mut().find(|g| g.parent.id == group.parent.id) {
+                Some(seen) => {
+                    for child in group.children {
+                        if !seen.children.iter().any(|c| c.id == child.id) {
+                            if group.sprint.name != seen.sprint.name {
+                                seen.child_sprints
+                                    .push((child.id, group.sprint.name.clone()));
+                            }
+                            seen.children.push(child);
+                        }
+                    }
+                }
+                None => out.push(group),
+            }
+        }
+    }
+    out
+}
+
+fn sprint_groups(
+    groups: &[WorkPlanGroup],
+    sprint: &Sprint,
+    open: &impl Fn(&WorkItem) -> bool,
+) -> Vec<ApprovalGroup> {
     let kids = group_children(groups);
-    let open = |c: &WorkItem| pick(cfg, c, true).is_ok();
     let mut order: Vec<i64> = Vec::new();
     let mut by_parent: HashMap<i64, ApprovalGroup> = HashMap::new();
     let mut add = |parent: &WorkItem, child: Option<&WorkItem>| {
@@ -77,6 +123,8 @@ pub fn approval_groups(groups: &[WorkPlanGroup], cfg: &Config) -> Vec<ApprovalGr
             ApprovalGroup {
                 parent: parent.clone(),
                 children: Vec::new(),
+                sprint: sprint.clone(),
+                child_sprints: Vec::new(),
             }
         });
         if let Some(child) = child
@@ -143,21 +191,49 @@ fn cut(text: &str, max: usize) -> String {
     common::text::clip_fit(text.trim(), max)
 }
 
+/// `14 Dec` from an AzDO `2026-12-14T00:00:00Z`; None when unparsable.
+fn short_date(raw: &str) -> Option<String> {
+    let day = raw.get(..10)?;
+    // silent-ok: a missing or odd date just drops the date range from the sprint line
+    let date = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()?;
+    Some(date.format("%d %b").to_string())
+}
+
+/// `\nSprint: Sp 8 (14 Dec - 25 Dec)`; empty when the group has no sprint.
+pub fn sprint_line(sprint: &Sprint) -> String {
+    if sprint.name.is_empty() {
+        return String::new();
+    }
+    let dates = match (short_date(&sprint.start), short_date(&sprint.finish)) {
+        (Some(s), Some(f)) => format!(" ({s} - {f})"),
+        _ => String::new(),
+    };
+    let name = cut(&sprint.name, 80);
+    t!(
+        th: format!("\nสปรินต์: {name}{dates}"),
+        en: format!("\nSprint: {name}{dates}")
+    )
+}
+
 /// The embed: title, parent type/state, one line per child (ids, titles, states only), footer.
 fn embed(group: &ApprovalGroup, url: &str) -> Embed {
     let p = &group.parent;
     let mut description = format!("{} · `{}`", p.work_item_type, p.state);
+    description.push_str(&sprint_line(&group.sprint));
     let lines = group.children.len().clamp(1, MAX_LINES);
     // 30 long titles must still fit the description: each line gets its share of the budget.
     let title_max = TITLE_CHARS.min(DESCRIPTION_CHARS / lines - 40);
     let mut shown = 0;
     for child in group.children.iter().take(MAX_LINES) {
-        let line = format!(
+        let mut line = format!(
             "\n• WI #{} {} · `{}`",
             child.id,
             cut(&child.title, title_max),
             cut(&child.state, 20)
         );
+        if let Some((_, name)) = group.child_sprints.iter().find(|(id, _)| *id == child.id) {
+            line.push_str(&format!(" · {}", cut(name, 30)));
+        }
         if description.chars().count() + line.chars().count() > DESCRIPTION_CHARS {
             break;
         }

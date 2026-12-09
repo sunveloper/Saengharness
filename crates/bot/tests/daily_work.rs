@@ -4008,7 +4008,12 @@ fn a_forty_child_card_fits_the_embed_limits() {
             ..card(id)
         })
         .collect();
-    let group = work::approval::ApprovalGroup { parent, children };
+    let group = work::approval::ApprovalGroup {
+        parent,
+        children,
+        sprint: Default::default(),
+        child_sprints: Vec::new(),
+    };
     let row = work::approval::Approval {
         id: 1,
         parent_id: 7,
@@ -4032,6 +4037,204 @@ fn a_forty_child_card_fits_the_embed_limits() {
         "{total}"
     );
     assert!(embed.title.as_ref().unwrap().chars().count() <= 256);
+}
+
+// ── `!work now`: next sprint and skipped review cards ──
+
+const CUR: &str = "Proj\\Sp 7";
+const NEXT: &str = "Proj\\Sp 8";
+
+/// Sp 6 past, Sp 7 current, Sp 9 and Sp 8 future (listed out of order: Sp 8 starts first).
+fn team_sprints() -> Vec<Value> {
+    use azdo_fake::iteration_json as it;
+    vec![
+        it("Sp 6", "Proj\\Sp 6", "past", "2026-11-16", "2026-11-27"),
+        it("Sp 7", CUR, "current", "2026-11-30", "2026-12-11"),
+        it("Sp 9", "Proj\\Sp 9", "future", "2026-12-28", "2027-01-08"),
+        it("Sp 8", NEXT, "future", "2026-12-14", "2026-12-25"),
+    ]
+}
+
+/// Current sprint: my 42 under parent 7. Next sprint: my 80 under parent 8 and my 81 under 7.
+fn sprint_server(fail_full_list: bool, assigned: Vec<(String, Vec<i64>)>) -> FakeAzdo {
+    let sprints = azdo_fake::Sprints {
+        iterations: team_sprints(),
+        assigned,
+        fail_full_list,
+    };
+    let board = Board {
+        children: vec![42, 80, 81],
+        items: vec![
+            wi(42, "Now task", "New", Some(7)),
+            wi(7, "Feature", "Active", None),
+            wi(80, "Next task", "New", Some(8)),
+            wi(8, "Next feature", "Active", None),
+            wi(81, "Later step", "New", Some(7)),
+        ],
+        ..Board::default()
+    }
+    .handler();
+    FakeAzdo::start(move |req: &Request| sprints.reply(req).unwrap_or_else(|| board(req)))
+}
+
+fn both_sprints() -> Vec<(String, Vec<i64>)> {
+    vec![(CUR.into(), vec![42]), (NEXT.into(), vec![80, 81])]
+}
+
+fn team_cfg(url: &str) -> Config {
+    cfg_with(url, &[("AZDO_ITERATION_PATH", ""), ("AZDO_TEAM", "Team A")])
+}
+
+fn card_embeds(r: &Rig) -> Vec<Value> {
+    approval_cards(r)
+        .iter()
+        .map(|(_, e, _, _)| serde_json::from_str::<Value>(e).unwrap()[0].clone())
+        .collect()
+}
+
+fn assigned_wiql(fake: &FakeAzdo) -> Vec<String> {
+    fake.requests()
+        .iter()
+        .map(Request::wiql)
+        .filter(|q| q.contains("[System.AssignedTo]"))
+        .collect()
+}
+
+/// The current sprint's group comes first; the next sprint's own parent gets its own card with
+/// the sprint name and dates; a parent already carded in the current sprint takes the next-sprint
+/// child onto that one card.
+#[tokio::test]
+async fn work_now_next_sprint_cards_follow_the_current_sprint() {
+    let fake = sprint_server(false, both_sprints());
+    let r = rig(team_cfg(&fake.url), Host::new(|_, _| panic!("no turn")));
+    work_now(&r).await;
+    let embeds = card_embeds(&r);
+    let titles: Vec<&str> = embeds
+        .iter()
+        .map(|e| e["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        titles,
+        ["📋 WI #7 Feature", "📋 WI #8 Next feature"],
+        "{}",
+        r.texts()
+    );
+    let first = embeds[0]["description"].as_str().unwrap();
+    assert!(
+        first.contains("Sp 7 (30 Nov - 11 Dec)")
+            && first.contains("WI #42 Now task · `New`\n")
+            && first.contains("WI #81 Later step · `New` · Sp 8"),
+        "the merged next-sprint child names its sprint: {first}"
+    );
+    let second = embeds[1]["description"].as_str().unwrap();
+    assert!(second.contains("Sp 8 (14 Dec - 25 Dec)"), "{second}");
+    assert!(!second.contains("Sp 9"), "{second}");
+    let open: Vec<(i64, Vec<i64>)> = r
+        .store
+        .open_approvals()
+        .into_iter()
+        .map(|a| (a.parent_id, a.child_ids))
+        .collect();
+    assert_eq!(open, [(7, vec![42, 81]), (8, vec![80])]);
+}
+
+/// A pinned `AZDO_ITERATION_PATH` = that sprint only: no iteration list read, no next sprint.
+#[tokio::test]
+async fn work_now_next_sprint_is_skipped_when_the_iteration_is_pinned() {
+    let fake = sprint_server(false, both_sprints());
+    let r = rig(
+        cfg_with(&fake.url, &[("AZDO_ITERATION_PATH", CUR)]),
+        Host::new(|_, _| panic!("no turn")),
+    );
+    work_now(&r).await;
+    let embeds = card_embeds(&r);
+    assert_eq!(embeds.len(), 1, "{}", r.texts());
+    let text = embeds[0]["description"].as_str().unwrap();
+    assert!(
+        text.contains("Sp 7") && text.contains("WI #42") && !text.contains("WI #81"),
+        "{text}"
+    );
+    assert!(
+        !fake
+            .requests()
+            .iter()
+            .any(|q| q.path().ends_with("/teamsettings/iterations")),
+        "pinned: no iteration read"
+    );
+    assert_eq!(assigned_wiql(&fake).len(), 1);
+}
+
+/// The full iteration list failing (500) still posts the current sprint's card.
+#[tokio::test]
+async fn work_now_next_sprint_read_error_still_posts_the_current_sprint() {
+    let fake = sprint_server(true, both_sprints());
+    let r = rig(team_cfg(&fake.url), Host::new(|_, _| panic!("no turn")));
+    work_now(&r).await;
+    let embeds = card_embeds(&r);
+    assert_eq!(embeds.len(), 1, "{}", r.texts());
+    let text = embeds[0]["description"].as_str().unwrap();
+    assert!(
+        text.contains("WI #42") && !text.contains("WI #81"),
+        "{text}"
+    );
+}
+
+/// The automatic poll reads the current sprint only: no full iteration list, no next-sprint WIQL.
+#[tokio::test]
+async fn auto_poll_never_reads_next_sprint_cards() {
+    let fake = sprint_server(false, vec![(NEXT.into(), vec![80])]);
+    let r = rig(team_cfg(&fake.url), Host::plans());
+    r.work.poll_at(true, 0.0, thu()).await;
+    let wiql = assigned_wiql(&fake);
+    assert!(
+        !wiql.is_empty() && wiql.iter().all(|q| q.contains("UNDER 'Proj\\Sp 7'")),
+        "{wiql:?}"
+    );
+    assert!(
+        fake.requests()
+            .iter()
+            .filter(|q| q.path().ends_with("/teamsettings/iterations"))
+            .all(|q| q.query("$timeframe").as_deref() == Some("current")),
+        "no full iteration list"
+    );
+    assert!(r.store.get(80).is_none());
+}
+
+/// A child in `code_review_state` (any case) and a child whose row is `deploying` or
+/// `codes_review` are never offered; a group left empty posts nothing.
+#[tokio::test]
+async fn work_now_code_review_skip_drops_review_and_deploying_children() {
+    let fake = server(Board {
+        assigned: vec![42, 43, 44, 45, 60],
+        children: vec![42, 43, 44, 45],
+        items: vec![
+            wi(7, "Feature", "Active", None),
+            wi(42, "Open task", "New", Some(7)),
+            wi(43, "In review", "code review", Some(7)),
+            wi(44, "Deploying", "In Progress", Some(7)),
+            wi(45, "Bot reviewed", "In Progress", Some(7)),
+            wi(60, "Solo in review", "Code Review", None),
+        ],
+        ..Board::default()
+    });
+    let r = rig(cfg(&fake.url), Host::new(|_, _| panic!("no turn")));
+    r.store.upsert(&card(44), work::DEPLOYING);
+    r.store.upsert(&card(45), work::CODES_REVIEW);
+    work_now(&r).await;
+    let open: Vec<(i64, Vec<i64>)> = r
+        .store
+        .open_approvals()
+        .into_iter()
+        .map(|a| (a.parent_id, a.child_ids))
+        .collect();
+    assert_eq!(open, [(7, vec![42])], "{}", r.texts());
+    let text = card_embeds(&r)[0]["description"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for gone in ["WI #43", "WI #44", "WI #45", "WI #60"] {
+        assert!(!text.contains(gone), "{gone}: {text}");
+    }
 }
 
 #[test]

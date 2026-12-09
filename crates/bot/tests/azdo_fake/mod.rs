@@ -234,7 +234,7 @@ impl Taskboard {
             return ok_json(json!({"workItemRelations": rel}));
         }
         if path.ends_with("/work/teamsettings/iterations") {
-            return ok_json(json!({"value": self.iterations}));
+            return iterations_reply(req, &self.iterations);
         }
         if path.ends_with("/work/taskboardcolumns") {
             return ok_json(json!({"columns": self.columns}));
@@ -357,6 +357,63 @@ pub fn build_json(id: i64, status: &str, result: &str, source_version: &str) -> 
 /// One timeline record (`type` `Stage` or `Job`).
 pub fn record_json(kind: &str, name: &str, state: &str, result: Option<&str>) -> Value {
     json!({"type": kind, "name": name, "identifier": null, "state": state, "result": result})
+}
+
+/// `work/teamsettings/iterations`: `$timeframe=<frame>` keeps the nodes whose
+/// `attributes.timeFrame` matches; no `$timeframe` = every node.
+pub fn iterations_reply(req: &Request, iterations: &[Value]) -> Reply {
+    let value: Vec<&Value> = match req.query("$timeframe") {
+        Some(frame) => iterations
+            .iter()
+            .filter(|n| n["attributes"]["timeFrame"].as_str() == Some(frame.as_str()))
+            .collect(),
+        None => iterations.iter().collect(),
+    };
+    ok_json(json!({ "value": value }))
+}
+
+/// One team iteration node.
+pub fn iteration_json(name: &str, path: &str, frame: &str, start: &str, finish: &str) -> Value {
+    json!({"id": name, "name": name, "path": path, "attributes": {
+        "startDate": format!("{start}T00:00:00Z"),
+        "finishDate": format!("{finish}T00:00:00Z"),
+        "timeFrame": frame,
+    }})
+}
+
+/// Team sprints in front of a [`Board`]: answers the iteration list (both forms) and the
+/// assigned WIQL per sprint (`UNDER '<path>'`); everything else is `None` (the board answers).
+/// `fail_full_list` = the list without `$timeframe` answers 500.
+#[derive(Clone, Default)]
+pub struct Sprints {
+    pub iterations: Vec<Value>,
+    /// `(iteration path, assigned ids)`.
+    pub assigned: Vec<(String, Vec<i64>)>,
+    pub fail_full_list: bool,
+}
+
+impl Sprints {
+    pub fn reply(&self, req: &Request) -> Option<Reply> {
+        let path = req.path();
+        if path.ends_with("/work/teamsettings/iterations") {
+            if self.fail_full_list && req.query("$timeframe").is_none() {
+                return Some((500, "application/json".to_owned(), "{}".to_owned()));
+            }
+            return Some(iterations_reply(req, &self.iterations));
+        }
+        let wiql = req.wiql();
+        if path.ends_with("/_apis/wit/wiql") && !wiql.contains("[System.Parent] IN") {
+            let ids = self
+                .assigned
+                .iter()
+                .find(|(p, _)| wiql.contains(&format!("UNDER '{p}'")))
+                .map(|(_, ids)| ids.clone())
+                .unwrap_or_default();
+            let list: Vec<Value> = ids.iter().map(|id| json!({"id": id})).collect();
+            return Some(ok_json(json!({"workItems": list})));
+        }
+        None
+    }
 }
 
 /// A board: `assigned` ids come back from the assigned WIQL, `children` from the parent WIQL,

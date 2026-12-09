@@ -76,14 +76,27 @@ leaves it alone (owner 2026-11-20).
   thread, no turn. Groups (`approval::approval_groups`, G1): (a) parent P with my not-Done cards
   under it; (b) a card of mine with children heads its own group of not-Done children (anyone's)
   and is not listed under its own parent; (c) a card with neither = solo group (it is its own
-  child). A group with every child Done posts nothing. Reply `` `!work now`: ส่งการ์ดขออนุมัติ N
+  child). A group with every child Done posts nothing.
+  Sprints (2026-12-09): `Azdo::fetch_sprint_plans` reads the current sprint (`$timeframe=current`)
+  and the next one = first `attributes.timeFrame` `future` node by `startDate` of
+  `GET work/teamsettings/iterations` (no `$timeframe`); one WIQL per sprint. Cards of the current
+  sprint come first, then the next sprint's. A parent already carded in the current sprint takes
+  its next-sprint children onto that one card (no second card); such a child line ends
+  ` · <its sprint name>` (`ApprovalGroup::child_sprints`). Pinned `AZDO_ITERATION_PATH` = that
+  path only, no next sprint. Next-sprint read failure: WARN `work: next sprint unreadable` /
+  `work: next sprint cards unreadable`, current cards still post. INFO `work: sprints resolved
+  current=<path> next=<path|none>`. The auto loop (`poll_at`, `fetch_work_plan`) stays on the current
+  sprint only.
+  Never offered (2026-12-09): a child whose state = `code_review_state` (case-insensitive) or whose
+  store row is `deploying`/`codes_review`. Reply `` `!work now`: ส่งการ์ดขออนุมัติ N
   ใบ (ต่อ parent) — กด ✅ เพื่อเริ่ม `` or `` `!work now`: ไม่มีงานที่ยังไม่ Done `` (no group at all). Groups present but
   no card posted (every send or row write failed): `` ❌ `!work now`: ส่งการ์ดขออนุมัติไม่สำเร็จ N ใบ
   — ยังไม่มีงานเริ่ม ลอง `!work now` ใหม่ ``. Each unposted card logs WARN `work: approval card not posted`
   (approval, parent); any unposted card adds one ERROR with the same message (`failed`, `posted`,
   `parents`). Test `work_now_with_every_card_send_failed_says_so`.
-  - Card (D7): embed title `📋 WI #P <title>` (links to P), description = P type/state + one line
-    per child `• WI #c <title> · <state>` (ids, titles, states only; titles cut at 120 and shorter
+  - Card (D7): embed title `📋 WI #P <title>` (links to P), description = P type/state, then
+    `Sprint: <iteration name> (14 Dec - 25 Dec)` (`approval::sprint_line`; name falls back to the
+    path's last segment; dates omitted when missing), then one line per child `• WI #c <title> · <state>` (ids, titles, states only; titles cut at 120 and shorter
     when many; at most 30 lines, then `และอีก N ใบ: #..`), footer `อนุมัติแล้วเปิด 1 thread · … ·
     รายละเอียดทั้งหมดอยู่ในไฟล์แนบ`; attached `WI-<P>-details.txt` = `prompt::details_file(P, P comments,
     children + comments)` (comments read failure = WARN, the file says `(comments unreadable)`).

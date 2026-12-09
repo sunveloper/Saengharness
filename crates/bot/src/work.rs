@@ -1733,12 +1733,21 @@ impl Work {
         None
     }
 
-    /// `fetch_work_plan`, with the auth notice posted once; Err = the summary line.
+    /// `fetch_work_plan` (current sprint only: the auto loop), with the auth notice posted once;
+    /// Err = the summary line.
     async fn work_plan(&self) -> Result<Vec<WorkPlanGroup>, String> {
-        match self.azdo.fetch_work_plan().await {
-            Ok(groups) => {
+        self.azdo_read(self.azdo.fetch_work_plan()).await
+    }
+
+    /// One AzDO read with the auth notice posted once; Err = the summary line.
+    async fn azdo_read<T>(
+        &self,
+        read: impl Future<Output = Result<T, AzdoError>>,
+    ) -> Result<T, String> {
+        match read.await {
+            Ok(value) => {
                 self.auth_reported.store(false, Ordering::SeqCst);
-                Ok(groups)
+                Ok(value)
             }
             Err(AzdoError::Auth(e)) => {
                 self.report_auth(&e).await;
@@ -4204,12 +4213,22 @@ impl Work {
         if let Some(reason) = self.not_ready() {
             return reason;
         }
-        let groups = match self.work_plan().await {
-            Ok(groups) => groups,
+        // Current sprint first, then the next one (`!work now` only; the auto loop never sees it).
+        let plans = match self.azdo_read(self.azdo.fetch_sprint_plans()).await {
+            Ok(plans) => plans,
             Err(summary) => return summary,
         };
-        let total: usize = groups.iter().map(|g| g.mine.len()).sum();
-        let cards = approval::approval_groups(&groups, &self.cfg);
+        let total: usize = plans
+            .iter()
+            .flat_map(|(_, groups)| groups)
+            .map(|g| g.mine.len())
+            .sum();
+        let busy = |id: i64| {
+            self.store
+                .get(id)
+                .is_some_and(|row| row.status == DEPLOYING || row.status == CODES_REVIEW)
+        };
+        let cards = approval::approval_groups(&plans, &self.cfg, busy);
         let Some(main) = self.main else {
             tracing::warn!(
                 cards = cards.len(),
