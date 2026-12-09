@@ -75,8 +75,11 @@ Status: proposed. Feature doc: [daily-work](../daily-work.md). Related:
   `group_id`.
 - Session growth: one batch is several long turns in one session; the backend's autocompact
   handles it. `impl_timeout` is per turn, not per batch. `poll_lock` is held for the whole batch.
-- Deploy gate: all rows of a batch share one sha, so `!work deploy` re-arms the whole batch
-  (existing same-sha rule).
+- Deploy gate: all rows of a batch share one sha, so `!work deploy <id>` re-arms the whole batch
+  (existing same-sha rule). Bare `!work deploy` queues a new pipeline build of the base branch
+  head (commit 1726d12) and needs no change.
+- Thread settings: the batch thread is a card thread (`card_job::bind`), so it is locked to
+  Direct and in-place (commit 6107d20); one session across parents needs no extra setting.
 
 ## Implementation plan
 1. W17 (item 1, D1-D3, D6 off-path): `crates/bot/src/work.rs` `auto_groups` builds per-parent
