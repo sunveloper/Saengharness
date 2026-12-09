@@ -1095,6 +1095,12 @@ this page is only for what bites every task. Append; correct a fact only with "(
   test reads the id from `MODELS`. Lesson: tests name models from the live table, never a literal.
 - Brief gotcha: root-package tests aggregate under `--test all` (`tests/diag_cli.rs` is a module);
   the `agent` tool refuses `--test diag_cli`.
+- 2026-12-09, same pattern: `rollover::should_rollover_tokens`, `rollover::should_rollover_size_wins_over_pushed`
+  (`left: None right: Some(Tokens)`) and `backends::claude_sdk_argv_carries_autocompact_flags_add_dir_and_mcp_config`
+  (`left: Some("300000") right: Some("160000")`). Root cause (confirmed): the 2026-12-08 agy-rollover
+  change raised `ROLLOVER_TOKENS_DEFAULT` 120k to 256k and `autocompact` 160000 to 300000 without
+  touching the tests. Fix: tests use `ROLLOVER_TOKENS_DEFAULT` / `"300000"`. Lesson: a default change
+  greps `crates/*/tests` for the old literal; assert against the exported constant.
 
 ## In-place commit on main refused: the harness shell scrubs `SAENGHARNESS_WORKSPACE` (2026-12-07)
 - Symptom: in an in-place thread the orchestrator's `git commit` on `main` failed
@@ -1177,6 +1183,13 @@ this page is only for what bites every task. Append; correct a fact only with "(
   snapshotted, so the call (not `turn_end`) judged it. The command now waits on a gate file in the session dir
   that the test writes after `after_call`. A gate file in the repo root is itself struck at turn end: keep it
   outside the tree. Lesson: a background-command test orders events with a gate file, never a poll loop.
+
+## Coder child died on a Claude account session limit mid-edit (2026-12-09)
+- `agent` returned `status: error` with `Claude account ... session limit (5 h)`; partial edits stayed
+  uncommitted in the in-place tree. Fix: `send_message {to, kind: "resume"}` to the same agent; it read
+  `git diff`, finished the brief. Lesson: never re-brief a new coder over half-done edits; resume.
+- A child's full `cargo test -p <pkg>` red can be pre-existing: run the failing filter on clean `HEAD` in a
+  throwaway `git worktree add ../saengharness-wt/<name> HEAD` (then `git worktree remove`) before blaming the change.
 
 ## Push to `main` prints `Changes must be made through a pull request.` (2026-12-08)
 - `git push origin main` from an in-place thread prints that remote line, yet the push lands

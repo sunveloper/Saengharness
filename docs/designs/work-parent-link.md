@@ -1,6 +1,8 @@
 # Link the parent and child cards to the card commit and the merge commit
 
-Owner 2026-12-09. Status: implemented. The work repo is on Azure Repos (owner answer). Touches the
+Owner 2026-12-09. Status: implemented 2026-12-09 (commit 984c7f8). Unverified against the real org:
+the `vstfs:///Git/Commit/...` URI and the 400 `already exists` text; check `work: merge link added`
+in the log and the parent card's Development section after the first merge. The work repo is on Azure Repos (owner answer). Touches the
 merge flow of [daily-work](../daily-work.md) (`Work::run`, after `git::merge_into_base`).
 
 ## Goals

@@ -90,7 +90,7 @@ is split by parent: 1 parent card = 1 approval card = 1 thread.
        ticket = `ticket_for(P)`, title slug = the edited or P title).
     7. One implementation turn (`group_prompt`).
     8. Commit. Subject = `commit_subject` with the edited or P title. Body = `AB#c` for each
-       child (one line), each child URL, then `branch … · backend …`. Hook fix rounds as today.
+       child (one line; since 2026-12-09 `#<P> #<c1> ...`, see [work-parent-link](work-parent-link.md)), each child URL, then `branch … · backend …`. Hook fix rounds as today.
     9. Push and merge as today.
     10. Commit link on every child, then the code-review state on every child.
     11. Every child row becomes `codes_review` with the same thread, branch and sha, and its own
