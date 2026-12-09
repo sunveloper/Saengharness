@@ -66,6 +66,18 @@ leaves it alone (owner 2026-11-20).
   `deploy_lock`, never `poll_lock`) in the background. Refused (gate off, bad id, row not a
   deploy row): `❌ <reason>` + WARN
   `work: deploy re-arm refused`. Test `daily_work::deploy_command_rearms_a_failed_row`.
+  INFO `work: deploy re-armed` carries `via="id"|"last"`.
+- `!work deploy` / `!work deploy last` (case-insensitive): same re-arm (`Work::rearm_row`) for
+  `work::newest_deploy_row(store.all_rows())` = the first deploy row (`deploying`, or `failed`
+  with note `deploy:`) with a non-empty `sha` in `updated_at DESC, work_item_id DESC` order.
+  Only deploy rows compete: a later write to an older card (Code Review, Done) bumps its
+  `updated_at` and must never hide a newer waiting commit. None: `❌ No card commit is waiting
+  on the deploy gate (newest commit `<sha7>` WI #id is `<status>`)` (the tail only when a sha row
+  exists; INFO `work: deploy last skipped, ...`). Tests
+  `daily_work::deploy_command_bare_and_last_rearm_the_newest_commit`,
+  `deploy_command_last_without_a_merged_commit_says_so`,
+  `deploy_command_bare_ignores_a_later_write_on_an_older_card`,
+  `newest_deploy_row_skips_rows_outside_the_gate`.
 - Pick rule = one resolver (ROADMAP §1 P3, 2026-11-23): `work::pick(cfg, card, forced) ->
   Result<(), Skip>` is what `auto_groups` applies (auto loop: `AZDO_AUTO_STATES` +
   `AZDO_AUTO_CREATOR`; forced: any card not `AZDO_DONE_STATE`), and `work::pick_rule_text(cfg)`

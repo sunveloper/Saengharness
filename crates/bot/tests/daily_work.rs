@@ -6633,6 +6633,145 @@ async fn deploy_command_rearms_a_failed_row() {
     );
 }
 
+#[tokio::test]
+async fn deploy_command_bare_and_last_rearm_the_newest_commit() {
+    for cmd in ["deploy", "deploy LAST"] {
+        let (_tmp, clone) = repo();
+        let head = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+        let (fake, shared) = deploy_server(
+            Board::default(),
+            pipeline(&head, "completed", Some("failed")),
+        );
+        let (tmp, store) = store();
+        deploying_rows(&store, &head);
+        let r = rig_on(
+            gate_cfg(&fake.url, &clone, &[]),
+            Host::plans(),
+            store.clone(),
+            tmp,
+        );
+        r.work.deploy_tick().await;
+        assert_eq!(store.get(42).unwrap().status, work::DEPLOYING);
+        *shared.lock().unwrap() = pipeline(&head, "completed", Some("succeeded"));
+        r.work.handle_command(Id::new(MAIN), cmd).await;
+        r.work.join_background().await;
+        for id in [42, 43] {
+            assert_eq!(store.get(id).unwrap().status, work::CODES_REVIEW, "{cmd}");
+        }
+        assert!(r.texts().contains("WI #42, WI #43"), "{cmd}: {}", r.texts());
+        // No commit waits now: a second `last` re-arms nothing and names the newest one.
+        r.work.handle_command(Id::new(MAIN), "deploy last").await;
+        let sha7: String = head.chars().take(7).collect();
+        let texts = r.texts();
+        assert!(
+            texts.contains(&format!("`{sha7}`")) && texts.contains("`codes_review`"),
+            "{cmd}: {texts}"
+        );
+        assert_eq!(texts.matches("ตรวจ CI ใหม่").count(), 1, "{cmd}: {texts}");
+        assert_eq!(store.get(42).unwrap().status, work::CODES_REVIEW);
+    }
+}
+
+#[tokio::test]
+async fn deploy_command_last_without_a_merged_commit_says_so() {
+    let (_tmp, clone) = repo();
+    let (fake, _) = deploy_server(Board::default(), pipeline("0", "completed", None));
+    let (tmp, store) = store();
+    store.upsert(&card(42), work::CODES_REVIEW);
+    let r = rig_on(
+        gate_cfg(&fake.url, &clone, &[]),
+        Host::plans(),
+        store.clone(),
+        tmp,
+    );
+    r.work.handle_command(Id::new(MAIN), "deploy").await;
+    assert!(
+        r.texts().contains("ไม่มี commit ของการ์ดที่รอ deploy gate"),
+        "{}",
+        r.texts()
+    );
+    assert!(!r.texts().contains("ตรวจ CI ใหม่"));
+}
+
+/// D1: an older card written Done after a newer card merged has the newest `updated_at`; bare
+/// `!work deploy` still re-arms the newer deploying commit.
+#[tokio::test]
+async fn deploy_command_bare_ignores_a_later_write_on_an_older_card() {
+    let (_tmp, clone) = repo();
+    let head = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+    let (fake, _) = deploy_server(
+        Board::default(),
+        pipeline(&head, "completed", Some("failed")),
+    );
+    let (tmp, store) = store();
+    store.upsert(&card(10), work::DEPLOYING);
+    let old = Patch {
+        sha: Some("0ldc0de".into()),
+        ..Patch::default()
+    };
+    store.update(10, &old).unwrap();
+    deploying_rows(&store, &head);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let done = Patch {
+        status: Some(work::DONE.into()),
+        ..Patch::default()
+    };
+    store.update(10, &done).unwrap();
+    assert_eq!(
+        store.all_rows()[0].work_item_id,
+        10,
+        "older card is newest by write"
+    );
+    let r = rig_on(
+        gate_cfg(&fake.url, &clone, &[]),
+        Host::plans(),
+        store.clone(),
+        tmp,
+    );
+    r.work.handle_command(Id::new(MAIN), "deploy").await;
+    r.work.join_background().await;
+    let texts = r.texts();
+    assert!(
+        texts.contains("ตรวจ CI ใหม่: WI #43, WI #42") && !texts.contains("WI #10"),
+        "{texts}"
+    );
+    assert_eq!(store.get(10).unwrap().status, work::DONE);
+}
+
+#[test]
+fn newest_deploy_row_skips_rows_outside_the_gate() {
+    let row = |id: i64, status: &str, note: Option<&str>, sha: Option<&str>| work::Row {
+        work_item_id: id,
+        rev: 1,
+        title: "t".into(),
+        work_item_type: "Task".into(),
+        status: status.into(),
+        thread_id: None,
+        branch_name: None,
+        note: note.map(Into::into),
+        sha: sha.map(Into::into),
+        attempts: 0,
+        last_comment_id: 0,
+        group_id: None,
+    };
+    // Newest first, as `Store::all_rows` orders them.
+    let d = work::DEPLOYING;
+    let rows = vec![
+        row(12, work::DONE, None, Some("aaa")),
+        row(11, work::CODES_REVIEW, None, Some("bbb")),
+        row(10, work::FAILED, Some("other"), Some("ccc")),
+        row(9, d, None, None),
+        row(8, d, None, Some("")),
+        row(7, work::FAILED, Some("deploy: x"), Some("abc")),
+        row(6, d, None, Some("def")),
+    ];
+    let pick = |rows: &[work::Row]| work::newest_deploy_row(rows).map(|r| r.work_item_id);
+    assert_eq!(pick(&rows), Some(7));
+    assert_eq!(pick(&rows[..5]), None);
+    assert_eq!(pick(&rows[6..]), Some(6));
+    assert_eq!(pick(&[]), None);
+}
+
 // ── Deploy gate v2 (docs/designs/work-deploy-decouple.md) ──
 
 /// A build on `source` (`status` `completed|inProgress|notStarted`) for [`work::deploy_verdict`].
