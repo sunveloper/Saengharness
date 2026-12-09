@@ -47,7 +47,13 @@ leaves it alone (owner 2026-11-20).
   which also answers the comments endpoint and PATCH). Smokes: `tests/smoke_work.rs` (S8.1, S8.25).
 
 ## Commands
-- `!work` / `!work status` / `!work help`: status card (`### 📊 Azure DevOps daily work (อัตโนมัติ)`,
+- `!work` / `!work help` (and any unknown subcommand): help, one `say` from `work::help(cfg)`: the
+  command list, the `!work on|off` loop description rendered from live config (`poll_seconds`,
+  `work_hours`, `work_days` as day names via `work_days_text`, `utc_offset`, `max_cards`,
+  `settle`, `deploy_poll_seconds`; outside work hours the whole poll round is skipped, the deploy
+  watcher runs at any hour), the `!work deploy` line (re-check now, never forces a pass), then
+  `pick_rule_text`. Test `daily_work::bare_work_posts_the_help_and_status_posts_the_status`.
+- `!work status`: status card (`### 📊 Azure DevOps daily work (อัตโนมัติ)`,
   poll on/off, repo, the pick rule, one line per stored card `🔍 **#id** title [status]`). Never
   calls AzDO. Icons (`icon`): `implementing` 🔧, `codes_review` 🔍, `deploying` 🚀, `waiting_details` ⏳,
   `waiting_answer` 🙋, `done` ✅, `failed` ❌, `stale` 💤, `''` (restarted by an approved `!work now`
@@ -56,7 +62,7 @@ leaves it alone (owner 2026-11-20).
 - `!work deploy <WI id>` (deploy gate, [design](designs/work-deploy-gate.md)): `Work::rearm_deploy`
   sets the row (status `deploying`, or `failed` with note `deploy: ...`) and every such row with the
   same `sha` back to `deploying` (note `re-armed by !work deploy`, fresh `updated_at`; the sha's
-  failure notices may post again), replies `🚀 ตรวจ CI ใหม่: WI #a, WI #b`, then runs one `Work::deploy_tick` (under
+  failure notices may post again; never passes a card: only a green containing build does), replies `🚀 ตรวจ CI ใหม่: WI #a, WI #b`, then runs one `Work::deploy_tick` (under
   `deploy_lock`, never `poll_lock`) in the background. Refused (gate off, bad id, row not a
   deploy row): `❌ <reason>` + WARN
   `work: deploy re-arm refused`. Test `daily_work::deploy_command_rearms_a_failed_row`.

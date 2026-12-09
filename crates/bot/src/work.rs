@@ -1659,10 +1659,32 @@ fn rank_channel(batch: &[WorkItem]) -> u64 {
     RANK_CHANNEL_BASE + (hash & 0xffff_ffff_ffff) * 16
 }
 
+/// `AZDO_WORK_DAYS` (Monday = 0) as short day names in the UI language.
+fn work_days_text(days: &[u32]) -> String {
+    let names: [&str; 7] = t!(
+        th: ["จ.", "อ.", "พ.", "พฤ.", "ศ.", "ส.", "อา."],
+        en: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    );
+    days.iter()
+        .filter_map(|d| names.get(*d as usize).copied())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `!work` / `!work help`: the commands, how the automatic loop runs (live config values) and the
+/// pick rule.
 fn help(cfg: &Config) -> String {
+    let (poll, hours, utc) = (cfg.poll_seconds, &cfg.work_hours, cfg.utc_offset);
+    let (max, settle) = (cfg.max_cards, cfg.settle.as_secs());
+    let (deploy_every, stage) = (cfg.deploy_poll_seconds, &cfg.deploy_stage);
+    let days = work_days_text(&cfg.work_days);
     let lines = t!(
-        th: "**`!work`** — งาน Azure DevOps ประจำวัน (ทำงานเองทั้งวงจร)\n- `!work` / `!work status` — สถานะการ์ดทั้งหมด\n- `!work now` — ส่งการ์ดขออนุมัติ 1 ใบต่อ parent เดี๋ยวนี้ (ข้ามเวลาทำงาน)\n- `!work on` / `!work off` — เปิด/ปิด poll อัตโนมัติ\n- `!work sync` — ดึง Sprint Taskboard จาก Azure Boards มาที่หน้า `/work`\n- `!work deploy <id>` — ตรวจ CI stage ใหม่หลัง deploy gate ไม่ผ่าน",
-        en: "**`!work`** — daily Azure DevOps work (fully automatic)\n- `!work` / `!work status` — all cards' status\n- `!work now` — post one card per parent for you to confirm (ignores work hours)\n- `!work on` / `!work off` — turn automatic polling on/off\n- `!work sync` — pull the Azure Boards Sprint Taskboards into the `/work` page\n- `!work deploy <id>` — check the CI stage again after the deploy gate failed"
+        th: format!(
+            "**`!work`** — งาน Azure DevOps ประจำวัน (ทำงานเองทั้งวงจร)\n- `!work` / `!work help` — คำสั่งทั้งหมด (ข้อความนี้)\n- `!work status` — สถานะการ์ดทั้งหมด\n- `!work now` — ส่งการ์ดขออนุมัติ 1 ใบต่อ parent เดี๋ยวนี้ (ข้ามเวลาทำงาน)\n- `!work on` / `!work off` — เปิด/ปิดรอบอัตโนมัติ (จำค่าไว้ข้าม restart) ขณะเปิด ทุก {poll}s ช่วง {hours} วัน {days} (UTC{utc:+}) รอบหนึ่ง: ตรวจการ์ด Code Review ว่าได้ Impediment ไหม, ทำการ์ดที่ค้างต่อ, แล้วเริ่มการ์ดใหม่ตามกฎด้านล่างไม่เกิน {max} ใบ (การ์ดใต้ parent เดียวกันรอให้นิ่ง {settle}s ก่อน)\n  นอกเวลานั้นข้ามทั้งรอบ; การตรวจ deploy gate ทำทุก {deploy_every}s ทุกเวลา ไม่ว่าจะเปิดหรือปิด\n- `!work sync` — ดึง Sprint Taskboard จาก Azure Boards มาที่หน้า `/work`\n- `!work deploy <id>` — ตรวจ deploy gate ของการ์ดนั้นเดี๋ยวนี้: การ์ดนั้นและการ์ดของ commit เดียวกันกลับไปรอ (`deploying`) แล้วตรวจ CI 1 รอบทันที; การ์ดไป Code Review เมื่อ build ที่มี commit นี้ผ่าน stage `{stage}` เท่านั้น — คำสั่งนี้ไม่บังคับให้ผ่าน (build พังไม่ทำให้การ์ด fail)"
+        ),
+        en: format!(
+            "**`!work`** — daily Azure DevOps work (fully automatic)\n- `!work` / `!work help` — all commands (this text)\n- `!work status` — all cards' status\n- `!work now` — post one card per parent for you to confirm (ignores work hours)\n- `!work on` / `!work off` — turn the automatic loop on/off (saved across restarts). While on, every {poll}s during {hours} on {days} (UTC{utc:+}) one round checks Code Review cards for Impediment, resumes parked cards, then starts up to {max} new card(s) per the rule below (cards under one parent first wait {settle}s to settle)\n  Outside those hours the whole round is skipped; the deploy gate check runs every {deploy_every}s at any hour, on or off\n- `!work sync` — pull the Azure Boards Sprint Taskboards into the `/work` page\n- `!work deploy <id>` — check that card's deploy gate now: it and every card of the same commit go back to waiting (`deploying`) and one CI check runs at once; a card moves to Code Review only when a build containing its commit has stage `{stage}` green — the command never forces a pass (a failed build never fails a card)"
+        )
     );
     format!("{lines}\n{}", pick_rule_text(cfg))
 }
@@ -2750,8 +2772,10 @@ impl Work {
         .await;
     }
 
-    /// `!work deploy <id>`: a `failed` deploy-gate row (or a `deploying` one) and every row of
-    /// the same commit go back to `deploying` with a fresh clock, then one gate check runs.
+    /// `!work deploy <id>`: a `deploying` row (or a legacy `failed` deploy-gate row) and every
+    /// such row of the same commit go back to `deploying` (fresh `updated_at`, the sha's failure
+    /// notices forgotten), then the caller runs one gate check. It never passes a card: only a
+    /// green containing build does.
     fn rearm_deploy(&self, arg: &str) -> Result<Vec<i64>, String> {
         if self.cfg.deploy_pipeline_id <= 0 {
             return Err(t!(
@@ -5689,13 +5713,13 @@ impl Work {
             .await;
     }
 
-    /// `!work [status|now|on|off|sync|deploy <id>|help]`.
+    /// `!work [help|status|now|on|off|sync|deploy <id>]`; bare `!work` and any unknown word = help.
     pub async fn handle_command(self: &Arc<Self>, channel: Id<ChannelMarker>, arg: &str) {
         let ch = channel.get();
         let action = arg.split_whitespace().next().unwrap_or("").to_lowercase();
         tracing::info!(channel = ch, action = %action, "work: command");
         match action.as_str() {
-            "" | "status" => {
+            "status" => {
                 let text = self.status_text();
                 self.say(ch, &text).await;
             }

@@ -2335,13 +2335,45 @@ async fn a_card_from_another_creator_is_left_alone() {
 #[tokio::test]
 async fn status_and_help_never_call_azdo() {
     let r = rig(cfg("http://127.0.0.1:1"), Host::plans());
-    r.work.handle_command(Id::new(MAIN), "").await;
+    r.work.handle_command(Id::new(MAIN), "status").await;
     r.work.handle_command(Id::new(MAIN), "help").await;
     let text = r.texts();
     assert!(text.contains("### 📊 Azure DevOps daily work"), "{text}");
     assert!(text.contains("ตั้งสถานะ"), "{text}");
     assert!(!text.contains("approve"), "{text}");
     assert!(text.contains("`!work on`"), "{text}");
+}
+
+/// Owner 2026-12-09 (W15): bare `!work` is the help; the status card moved to `!work status`; the
+/// on/off line renders the live loop config.
+#[tokio::test]
+async fn bare_work_posts_the_help_and_status_posts_the_status() {
+    let c = cfg_with(
+        "http://127.0.0.1:1",
+        &[
+            ("AZDO_WORK_HOURS", "07:15-16:45"),
+            ("AZDO_POLL_SECONDS", "420"),
+            ("AZDO_WORK_DAYS", "0,2"),
+        ],
+    );
+    let r = rig(c, Host::plans());
+    r.work.handle_command(Id::new(MAIN), "").await;
+    r.work.handle_command(Id::new(MAIN), "status").await;
+    let sent = r.sent();
+    let help = &sent[0].1;
+    assert!(help.contains("`!work status`"), "{help}");
+    assert!(help.contains("07:15-16:45"), "{help}");
+    assert!(help.contains("420s"), "{help}");
+    assert!(help.contains("จ. พ."), "work days as day names: {help}");
+    assert!(
+        !help.contains("### 📊"),
+        "bare `!work` is not the status: {help}"
+    );
+    assert!(
+        sent[1].1.contains("### 📊 Azure DevOps daily work"),
+        "{}",
+        sent[1].1
+    );
 }
 
 // ── Owner 2026-11-20: readiness triage, blanket permission, the gate park/resume seam ──
@@ -2413,7 +2445,7 @@ async fn the_status_command_lists_the_config_the_rows_and_answers_on_off_help() 
     let cfg = auto_cfg(&fake.url, &clone);
     let r = rig(cfg, Host::new(|_, _| panic!("no turn")));
     let main = Id::new(MAIN);
-    r.work.handle_command(main, "").await;
+    r.work.handle_command(main, "status").await;
     assert!(r.texts().contains("ยังไม่มีการ์ดในระบบ"));
     r.store.upsert(&card(7), work::CODES_REVIEW);
     r.store
