@@ -503,9 +503,10 @@ cargo xtask check-push     # .githooks/pre-push, git's push lines on stdin
 
 ## merge
 ```
-cargo xtask merge <branch>   # in the main checkout, on main; owner's order only
+cargo xtask merge <branch>   # in the main checkout, on main; run on task completion
 ```
-- Merges a `YYYY-MM-DD-HHMMSS` work branch into `main` and cleans up (owner, 2026-10-26).
+- Merges a `YYYY-MM-DD-HHMMSS` work branch into `main` and cleans up (owner, 2026-10-26; always run
+  on completion so no branch or worktree other than `main` remains, owner 2026-12-09).
   Repo: the cwd's. Code: `xtask/src/merge.rs`. Rule: [check-branch](#check-branch).
 - Stacked branches (owner 2026-11-12): a branch cut off another work branch carries the base's
   commits, so the merge cleans up the base too. Right after the fetch, before any rebase:

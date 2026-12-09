@@ -11,9 +11,7 @@ Based on OmniRoute `6874a5c4` — `open-sse/services/claudeCodeCCH.ts`,
 `open-sse/services/tokenRefresh/providers/claudeOAuth.ts`, plus the request prelude in
 `open-sse/executors/base.ts` (lines ~1150–1460).
 
-**Risk, accepted by the owner:** Anthropic's terms expect Claude Code traffic from Claude Code
-itself; sending this identity from another client can get the account suspended. Enabled by default
-since 2026-10-27 (owner decision); set `claude_code_api = false` to turn it off.
+Enabled by default since 2026-10-27 (owner decision); set `claude_code_api = false` to turn it off.
 
 ## Enable
 

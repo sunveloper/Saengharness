@@ -24,9 +24,6 @@ Noncommercial, so no code is copied. The Anvil provider `grok` (`[provider_grok]
   `GROK_CLAUDE_SKILLS_ENABLED` set to `0` in the child env unless the owner set the env var or the
   matching key exists in a Grok config layer (openbot `grokFeatureEnvironment`). 2 more added
   2026-12-05 by [cli-tool-trimming](cli-tool-trimming.md): `GROK_IMAGE_GEN`, `GROK_VIDEO_GEN`.
-- G7 Terms guard: unmodified CLI, its supported stdio agent mode, its own sign-in, no token read or copy
-  by this backend, no direct `cli-chat-proxy.grok.com` call, no account pool or rotation, never exposed
-  as an OpenAI-compatible endpoint.
 
 ## Non-goals
 - Any change to Anvil provider `grok`, `bot::grok_api`, `[provider_grok]`, `[profile_grok*]`, its
@@ -163,7 +160,7 @@ Noncommercial, so no code is copied. The Anvil provider `grok` (`[provider_grok]
    `crates/bot/src/dispatch/commands.rs`. Tests `crates/bot/tests/grok_login.rs` (URL/code scrape from a
    recorded device-auth output, timeout, exit code mapping).
 6. Docs in the same changes: new `docs/grok-cli.md` (backend page: flow, flavor differences, config,
-   log lines, terms guard), one link line in `docs/grok.md` ("the `grok` backend is a different path:
+   log lines), one link line in `docs/grok.md` ("the `grok` backend is a different path:
    [grok-cli](grok-cli.md)"), `docs/config.md`, `docs/dashboard.md`, README backends row,
    `assets/help.md` + `assets/help.en.md` (`!grok`, `!grok login`), `config.example.toml`, `TODO.md`
    section.

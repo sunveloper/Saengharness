@@ -124,8 +124,3 @@ client's `codex: app-server ...` lines (CX1). Never logged: prompt text, user co
   the owner copies `config.toml` to `.dev/` with the test channel set, then one `!codex` turn.
 - Feature trimming default done (2026-12-05, design [cli-tool-trimming](designs/cli-tool-trimming.md)
   T4): `CODEX_DISABLED_FEATURES` default drops 5 features ([config keys](#config-keys)).
-
-## Terms guard
-Unmodified CLI through its supported app-server interface and its own sign-in; the bot never reads
-or copies `$CODEX_HOME/auth.json` from this backend, never calls `chatgpt.com/backend-api` for it,
-no account pool or rotation, never exposed as an OpenAI-compatible endpoint.

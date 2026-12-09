@@ -9,9 +9,6 @@
 //! Off by default (`SAENGHARNESS_CLAUDE_CODE_API`). The account: a harness turn's key
 //! (`thread_key`) names its thread, which bills the thread's pin (the claude backend's pin table);
 //! no key = the account the dashboard shows for new threads (`AccountDir`).
-//!
-//! Risk: Anthropic's terms expect Claude Code traffic from Claude Code. Sending this identity from
-//! another client can get the account suspended; the owner accepted that when approving this endpoint.
 
 pub mod cch;
 pub mod identity;

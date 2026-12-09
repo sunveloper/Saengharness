@@ -21,9 +21,6 @@ PolyForm Noncommercial, so no code is copied. The Anvil provider `chatgpt` (`[pr
 - G5 Tool trimming with the CLI's own documented config: `-c key=value` overrides on the command line
   and the `config` object of `thread/start`.
 - G6 Usage: `thread/tokenUsage/updated` -> `TurnUsage`; `account/rateLimits/read` -> the 5h / 7d bars.
-- G7 Terms guard: unmodified CLI, its supported app-server interface, its own sign-in, no token read or
-  copy by this backend, no direct `chatgpt.com/backend-api` call, no account pool or rotation, never
-  exposed as an OpenAI-compatible endpoint.
 
 ## Non-goals
 - Any change to Anvil provider `chatgpt`, `bot::chatgpt_api`, `[provider_chatgpt]`, its profiles, its
@@ -160,7 +157,7 @@ PolyForm Noncommercial, so no code is copied. The Anvil provider `chatgpt` (`[pr
 5. Sign-in: `crates/bot/src/codex/login.rs`, `crates/bot/src/router/codex_login.rs`, `crates/bot/src/router.rs`,
    `crates/bot/src/lifecycle/wiring.rs`. Tests `crates/bot/tests/codex_login.rs` (device-code post, completion,
    timeout cancel, CLI fallback scrape).
-6. Docs in the same changes: new `docs/codex-cli.md` (flow, methods, config, log lines, terms guard), one
+6. Docs in the same changes: new `docs/codex-cli.md` (flow, methods, config, log lines), one
    link line in `docs/chatgpt.md`, `docs/config.md`, `docs/dashboard.md`, README backends row,
    `assets/help.md` + `assets/help.en.md` (`!codex`, `!codex login`), `config.example.toml`, `TODO.md`
    section.

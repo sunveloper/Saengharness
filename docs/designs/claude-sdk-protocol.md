@@ -2,7 +2,7 @@
 
 Owner 2026-12-05: rewrite the `claude` backend to drive the `claude` CLI the way nightly-labs/openbot does
 (`@anthropic-ai/claude-agent-sdk`, `src/backend/claude-client.ts`), re-implemented in Rust, no Node. Not ACP.
-Also plan: trim CLI tools per backend (claude / codex / grok / gemini) within each vendor's terms.
+Also plan: trim CLI tools per backend (claude / codex / grok / gemini).
 Reference clone: `F:/1/_TypeScript/openbot` (PolyForm Noncommercial: port behaviour, never paste code).
 
 ## Goals
@@ -55,9 +55,8 @@ patching, no prompt-injection to suppress tools, no proxying.
 
 - Config keys (one per backend, `config.example.toml`, `keys::`): `CLAUDE_DISALLOWED_TOOLS`,
   `AGY_DISABLED_TOOLS`, later `GROK_DISABLED_FEATURES`, `CODEX_CONFIG_OVERRIDES`. Default = the OpenBot set.
-- Terms check per vendor: Anthropic (Claude Code CLI flags are user configuration), Google Antigravity terms
-  (clause "Do not abuse": unmodified runtime, supported interface: ACP `_meta` is the CLI's own field),
-  xAI and OpenAI CLI config: user-side settings. Each design records the source line it relies on.
+- Google Antigravity terms check (`agy`): clause "Do not abuse" — unmodified runtime, supported
+  interface (ACP `_meta` is the CLI's own field).
 
 ## Implementation plan
 1. Spike: record a real `claude` SDK-mode exchange (init, one prompt with one tool use + `can_use_tool`,
@@ -79,9 +78,6 @@ patching, no prompt-injection to suppress tools, no proxying.
   sign-in `codex login --device-auth`, `-c` overrides.
 
 ## Risks
-- Anthropic: driving the user's own logged-in `claude` CLI on the user's machine is how the official SDK
-  works; the bot never reads the OAuth token. Shipping it as a product for other users would need an API key
-  per Anthropic's Agent SDK guidance: the bot stays personal.
 - The SDK control protocol is not a published spec; flag and subtype names come from the SDK and can change
   with a CLI release. Mitigation: spike fixtures + `CLAUDE_TRANSPORT = "print"` fallback.
 

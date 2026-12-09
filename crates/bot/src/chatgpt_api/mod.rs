@@ -13,9 +13,6 @@
 //! (`refresh_lock`), the file re-read first (the CLI may have refreshed already), the new tokens
 //! merged back atomically. OpenAI rotates refresh tokens (single-use). A harness profile reaches
 //! it with `[provider_chatgpt] base_url = "http://127.0.0.1:<port>/chatgpt/v1"`.
-//!
-//! Risk: OpenAI expects this traffic from the Codex CLI; the owner accepted that
-//! (docs/chatgpt.md).
 
 pub mod request;
 pub mod stream;

@@ -10,10 +10,7 @@ own chat proxy `https://cli-chat-proxy.grok.com/v1/chat/completions`, spending t
 OAuth login** (`~/.grok/auth.json`). Owner 2026-11-17, design B (the bot owns the route and the
 refresh), modelled on [cc-api](cc-api.md) and [opencode-go](opencode-go.md).
 
-**Risk, accepted by the owner:** xAI expects the CLI proxy's traffic from the Grok CLI itself; sending
-the CLI's login and version header from another client may break any day (a new required header, a
-version floor) or get the account limited. Enabled by default; `[saengharness] grok_api = false`
-turns the routes off.
+Enabled by default; `[saengharness] grok_api = false` turns the routes off.
 
 ## The wire contract (measured 2026-11-17, CLI 1.0.88)
 
