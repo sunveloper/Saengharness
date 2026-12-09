@@ -474,7 +474,7 @@ code_review_state = "Code Review"
 # the merge. The PAT then needs `Build (Read)` too.
 deploy_pipeline_id = 0
 # Stage (or job) name in the build timeline, any case.
-deploy_stage = "Deploy Dev to Gitops Repo information"
+deploy_stage = "Deploy Dev to Gitops Repo"
 # Deploy gate v2 (docs/designs/work-deploy-decouple.md): seconds the newest build containing the
 # commit may run (since its `startTime`, queue time not counted) before the rows fail
 # (`!work deploy <id>` re-arms them).

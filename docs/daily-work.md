@@ -454,7 +454,8 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   `""` (= any creator; set it to one account's e-mail); `in_progress_state` `In Progress`;
   `code_review_state` `Code Review`; `done_state` `Done`;  `impediment_states` `["Impediment"]`; `max_attempts` 3 (1..10).
 - Deploy gate (step 8b): `deploy_pipeline_id` 0 (= off; AzDO build definition id), `deploy_stage`
-  `Deploy Dev to Gitops Repo information`, `deploy_timeout_s` 3600 (running time of the newest
+  `Deploy Dev to Gitops Repo` (the timeline record name: the Stage's display name in the run
+  view, not the step inside it), `deploy_timeout_s` 3600 (running time of the newest
   containing build), `deploy_queue_timeout_s` 7200 (arm to first containing build started),
   `deploy_poll_seconds` 60 (watcher interval, 10..86400), `review_fields`
   `Custom.Fixedstatus=2-Ready to test;Custom.RootCauseValue=Coding Issue` (`ref=value;..`, bug
