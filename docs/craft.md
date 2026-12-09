@@ -309,6 +309,11 @@ only (owner gate C, 2026-10-24).
   With `SAENGHARNESS_VENDOR_CHANNEL=pinned`: `cargo test -p bot --lib vendored` (38 passed),
   `cargo test -p xtask install_build_env_carries_the_vendor_stamp` (1 passed), and
   `cargo check -p bot -p xtask` (exit 0). This is a snapshot, not a completed integration.
+- Integration candidate (2026-12-09): `2026-12-09-145940` starts at `origin/main` (`dc723e1`)
+  and merges `a3b9fed` and `dcb86ba` without rewriting either commit. `git merge dcb86ba`
+  conflicted in `AGENTS.md` because both commits insert at the same boundary; keep both rules.
+  Owner approved the existing MCP docs, not implementation. Do not push `main` or clean up
+  worktrees until drift review passes. No role-model mapping or Notebook tool in this session.
 - `crates/bot/tests/craft.rs` (23): shipped default (`--allow-run` included) + blank = off,
   resolver (stored > config, fallback, toggle), `pick`, rules line both ways, command parse (2),
   `a_missing_vendored_program_runs_from_the_extracted_copy` (craft + REA, PATH form, no copy,
