@@ -1,5 +1,9 @@
 # Memory API, memory MCP server, read gate
 
+> **Outdated (owner, 2026-12-09):** `mem_search`, the mem-search route and the read gate are
+> replaced by the upstream claude-mem MCP server ([claude-mem-mcp](designs/claude-mem-mcp.md)).
+> Only `outline` / `unfold` on `repo-memory` stay.
+
 Memory worker HTTP surface (read side only), the memory MCP gateway and
 the read-gate hook. Code: `crates/bot/src/{memory_api,mcp_memory,read_gate}.rs`; search engine
 `crates/memory/src/{mem_search,lookup}.rs`.

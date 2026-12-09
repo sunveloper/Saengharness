@@ -1,5 +1,8 @@
 # Observer (memory)
 
+> **Outdated (owner, 2026-12-09):** no observer LLM any more; memory goes to upstream claude-mem
+> over MCP, token-free ([claude-mem-mcp](designs/claude-mem-mcp.md)). Removed by that design.
+
 Turns one tool event (or one turn end) into parsed observations (or a summary) via an LLM chain.
 Memory worker's observer: prompts, XML parse, reply classifier. No queue, no store:
 callers own both (queue = M4.9).
