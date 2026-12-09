@@ -51,8 +51,8 @@ earlier parents' commits). Feature doc: [daily-work](../daily-work.md). Related:
      work and must not be reverted). Then:
      - changes present: **commit locally on the batch branch** (the parent's normal subject and
        `#<P> #<c...>` body), no merge, no push. The hook-fix round applies to that commit.
-     - no change / timeout / error / gate that parks: `git::discard_to` the last batch commit (drops
-       only this parent's uncommitted edits), its rows `failed` or parked exactly as today; next
+     - no change / timeout / error / gate that parks: `git::discard_uncommitted` (drops only this
+       parent's uncommitted edits; `discard_to` would also drop earlier parents' commits), its rows `failed` or parked exactly as today; next
        parent.
   4. after the last parent, if the branch has at least one commit: one sync-docs turn
      (`sync_docs_turn`), its edits committed as `docs: sync docs (WI #P1, #P2, ...)`; then one
