@@ -1935,12 +1935,18 @@ fn commit_push_and_merge_land_on_the_base_branch() {
         "commit_all reports HEAD"
     );
     work::git::push(dir, "feature/x").unwrap();
-    let merge = work::git::merge_into_base(dir, "main", "feature/x").unwrap();
+    let merge = work::git::merge_into_base(dir, "main", "feature/x", "#7 #42").unwrap();
     assert_eq!(work::git::current_branch(dir).unwrap(), "main");
     assert!(git(&clone, &["log", "--oneline", "main"]).contains("WI #42 t"));
-    assert!(
-        git(&clone, &["log", "--oneline", "origin/main"]).contains(&merge),
-        "origin/main carries the merge commit"
+    assert_eq!(
+        git(&clone, &["rev-parse", "origin/main"]).trim(),
+        merge,
+        "origin/main is the merge commit, reported as the full sha"
+    );
+    assert_eq!(
+        git(&clone, &["log", "-1", "--format=%B", &merge]).trim(),
+        "Merge branch 'feature/x'\n\n#7 #42",
+        "the merge message carries the mention trailer"
     );
     assert!(clone.join("apps/api/b.txt").exists());
     assert!(work::git::is_clean(dir).unwrap());
@@ -1959,7 +1965,7 @@ fn a_merge_conflict_aborts_and_leaves_the_clone_on_the_base_branch() {
     std::fs::write(clone.join("apps/api/a.txt"), "main side\n").unwrap();
     git(&clone, &["commit", "-q", "-a", "-m", "main edit"]);
     git(&clone, &["push", "-q", "origin", "main"]);
-    let err = work::git::merge_into_base(dir, "main", "feature/x").unwrap_err();
+    let err = work::git::merge_into_base(dir, "main", "feature/x", "").unwrap_err();
     assert!(err.contains("merge aborted"), "{err}");
     assert_eq!(work::git::current_branch(dir).unwrap(), "main");
     assert!(work::git::is_clean(dir).unwrap());
@@ -2288,7 +2294,7 @@ fn install_rejecting_hook(clone: &Path) {
 
 /// ROADMAP3 M1: the repo's hook rejects the first commit; one fix turn (the hook's text in its
 /// prompt) clears the cause and the retry lands, so the card still reaches Code Review with a
-/// Conventional subject and an `AB#` body.
+/// Conventional subject and a `#<parent> #<card>` body.
 #[tokio::test]
 async fn a_rejecting_hook_gets_one_fix_turn_and_the_card_still_reaches_code_review() {
     let (_tmp, clone) = repo();
@@ -2313,13 +2319,191 @@ async fn a_rejecting_hook_gets_one_fix_turn_and_the_card_still_reaches_code_revi
     assert_eq!(host.calls().len(), 2, "implement + one fix turn");
     let log = git(&clone, &["log", "-1", "--format=%s%n%b", "origin/main^2"]);
     assert!(
-        log.starts_with("feat(WI-42): Add the endpoint\nAB#42\n"),
+        log.starts_with("feat(WI-42): Add the endpoint\n#7 #42\n"),
         "{log}"
     );
     assert!(log.contains("/_workitems/edit/42"), "{log}");
     let sent = r.discord.lock().sent_contents().join("\n");
     assert!(sent.contains("🔁 hook ปฏิเสธ `git commit`"), "{sent}");
     assert!(sent.contains("(รอบ 1/1)"), "{sent}");
+}
+
+// ── Merge commit links (docs/designs/work-parent-link.md) ──────────────
+
+/// `board` plus the repository lookup of `DemoProject` (`repo-1` in `proj-1`); every
+/// `ArtifactLink` PATCH answers `link` (`None` = the board's normal 200).
+fn link_server(board: Board, link: Option<(u16, &'static str)>) -> FakeAzdo {
+    let handler = board.handler();
+    FakeAzdo::start(move |req: &Request| {
+        if req.path().ends_with("/_apis/git/repositories/DemoProject") {
+            return azdo_fake::ok_json(json!({"id": "repo-1", "project": {"id": "proj-1"}}));
+        }
+        if let Some((code, body)) = link
+            && req.method == "PATCH"
+            && req.body.contains("ArtifactLink")
+        {
+            return (code, "application/json".into(), body.into());
+        }
+        handler(req)
+    })
+}
+
+/// `(card id, url)` of every distinct `ArtifactLink` PATCH, in order (a retried 500 counts once).
+fn artifact_links(fake: &FakeAzdo) -> Vec<(i64, String)> {
+    let mut out: Vec<(i64, String)> = Vec::new();
+    for q in fake.requests() {
+        if q.method != "PATCH" || !q.body.contains("ArtifactLink") {
+            continue;
+        }
+        let body: Value = serde_json::from_str(&q.body).expect("json patch body");
+        let value = &body[0]["value"];
+        assert_eq!(value["rel"], "ArtifactLink");
+        assert_eq!(value["attributes"]["name"], "Fixed in Commit");
+        let id = q.path().rsplit('/').next().unwrap().parse().unwrap();
+        let entry = (id, value["url"].as_str().unwrap().to_owned());
+        if !out.contains(&entry) {
+            out.push(entry);
+        }
+    }
+    out
+}
+
+fn commit_uri(full_sha: &str) -> String {
+    format!("vstfs:///Git/Commit/proj-1%2Frepo-1%2F{full_sha}")
+}
+
+fn coding_turn(clone: &Path) -> Arc<Host> {
+    let dir = clone.to_path_buf();
+    Host::new(move |_, _| {
+        std::fs::write(dir.join("apps/api/made.txt"), "code\n").unwrap();
+        "ทำเสร็จแล้ว".into()
+    })
+}
+
+/// `auto_board` with card 42 under no parent.
+fn orphan_board() -> Board {
+    let mut board = auto_board("New", CREATOR);
+    board.items[0]["fields"]
+        .as_object_mut()
+        .unwrap()
+        .remove("System.Parent");
+    board
+}
+
+const LINK_WARN: [&str; 2] = ["merge commit ใน WI", "link the merge commit"];
+
+#[test]
+fn mention_ids_put_the_parent_first_and_drop_duplicates() {
+    assert_eq!(work::mention_ids(Some(7), &[42, 43]), [7, 42, 43]);
+    assert_eq!(work::mention_ids(None, &[42]), [42]);
+    assert_eq!(work::mention_ids(Some(42), &[42, 43, 42]), [42, 43]);
+    assert_eq!(work::mention_line(&[7, 42, 43]), "#7 #42 #43");
+    assert_eq!(work::mention_line(&[]), "");
+}
+
+#[tokio::test]
+async fn a_card_with_a_parent_mentions_and_links_both_on_the_merge_commit() {
+    let (_tmp, clone) = repo();
+    let fake = link_server(auto_board("New", CREATOR), None);
+    let r = rig(auto_cfg(&fake.url, &clone), coding_turn(&clone));
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    let row = r.store.get(42).expect("row stored");
+    assert_eq!(row.status, work::CODES_REVIEW, "{row:?}");
+    let body = git(&clone, &["log", "-1", "--format=%s%n%b", "origin/main^2"]);
+    assert!(
+        body.starts_with("feat(WI-42): Add the endpoint\n#7 #42\n"),
+        "{body}"
+    );
+    let merge = git(&clone, &["rev-parse", "origin/main"]).trim().to_owned();
+    let message = git(&clone, &["log", "-1", "--format=%B", "origin/main"]);
+    assert!(message.trim_end().ends_with("'\n\n#7 #42"), "{message}");
+    assert_eq!(
+        artifact_links(&fake),
+        [(7, commit_uri(&merge)), (42, commit_uri(&merge))]
+    );
+    let texts = r.texts();
+    assert!(texts.contains(&merge[..7]), "{texts}");
+    assert!(
+        !texts.contains(&merge),
+        "Discord shows the short sha: {texts}"
+    );
+}
+
+#[tokio::test]
+async fn a_group_mentions_and_links_the_parent_and_every_child() {
+    let (_tmp, clone) = repo();
+    let fake = link_server(group_board(), None);
+    let r = rig(auto_cfg(&fake.url, &clone), coding_host(&clone));
+    work_now(&r).await;
+    approve(&r, 1).await;
+    for id in [42, 43] {
+        assert_eq!(r.store.get(id).unwrap().status, work::CODES_REVIEW);
+    }
+    let body = git(&clone, &["log", "-1", "--format=%b", "origin/main^2"]);
+    assert!(body.starts_with("#7 #42 #43\n"), "{body}");
+    let message = git(&clone, &["log", "-1", "--format=%B", "origin/main"]);
+    assert!(message.trim_end().ends_with("\n\n#7 #42 #43"), "{message}");
+    let merge = git(&clone, &["rev-parse", "origin/main"]).trim().to_owned();
+    let uri = commit_uri(&merge);
+    assert_eq!(
+        artifact_links(&fake),
+        [(7, uri.clone()), (42, uri.clone()), (43, uri)]
+    );
+}
+
+#[tokio::test]
+async fn a_card_without_a_parent_mentions_and_links_only_itself() {
+    let (_tmp, clone) = repo();
+    let fake = link_server(orphan_board(), None);
+    let r = rig(auto_cfg(&fake.url, &clone), coding_turn(&clone));
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    assert_eq!(r.store.get(42).unwrap().status, work::CODES_REVIEW);
+    let body = git(&clone, &["log", "-1", "--format=%b", "origin/main^2"]);
+    assert!(body.starts_with("#42\n"), "{body}");
+    let merge = git(&clone, &["rev-parse", "origin/main"]).trim().to_owned();
+    assert_eq!(artifact_links(&fake), [(42, commit_uri(&merge))]);
+}
+
+/// A link AzDO already holds (400 `already exists`) is not an error; the deploy gate still arms.
+#[tokio::test]
+async fn an_existing_merge_link_is_no_warning_and_the_row_still_deploys() {
+    let (_tmp, clone) = repo();
+    let fake = link_server(
+        auto_board("New", CREATOR),
+        Some((
+            400,
+            r#"{"message":"Relation already exists on work item 42."}"#,
+        )),
+    );
+    let r = rig(gate_cfg(&fake.url, &clone, &[]), coding_turn(&clone));
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    let row = r.store.get(42).expect("row stored");
+    assert_eq!(row.status, work::DEPLOYING, "{row:?}");
+    let merge = git(&clone, &["rev-parse", "origin/main"]).trim().to_owned();
+    let note = row.note.clone().unwrap_or_default();
+    assert!(
+        !note.is_empty() && merge.starts_with(&note),
+        "the deploy note is a prefix of the merge sha: {note} vs {merge}"
+    );
+    assert_eq!(artifact_links(&fake).len(), 2);
+    let texts = r.texts();
+    assert!(!LINK_WARN.iter().any(|w| texts.contains(w)), "{texts}");
+}
+
+/// A failed link write warns once per card in the thread; the row still reaches Code Review.
+#[tokio::test]
+async fn a_failed_merge_link_warns_once_and_the_row_still_proceeds() {
+    let (_tmp, clone) = repo();
+    let fake = link_server(orphan_board(), Some((500, "{}")));
+    let r = rig(auto_cfg(&fake.url, &clone), coding_turn(&clone));
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    assert_eq!(r.store.get(42).unwrap().status, work::CODES_REVIEW);
+    let warned = r
+        .sent()
+        .into_iter()
+        .filter(|(_, t)| LINK_WARN.iter().any(|w| t.contains(w)))
+        .count();
+    assert_eq!(warned, 1, "{}", r.texts());
 }
 
 /// ROADMAP3 M1: with the rounds spent (here 0) the card fails as before, the note carries the
@@ -4599,7 +4783,7 @@ async fn an_approved_group_runs_once_and_writes_only_to_its_open_children() {
         "1",
         "one commit"
     );
-    assert!(log.contains("\nAB#42 AB#43\n"), "{log}");
+    assert!(log.contains("\n#7 #42 #43\n"), "{log}");
     assert!(
         log.contains("/_workitems/edit/42") && log.contains("/_workitems/edit/43"),
         "{log}"

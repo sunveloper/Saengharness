@@ -1495,6 +1495,39 @@ struct Run<'a> {
     synced: Option<Vec<git::SyncReport>>,
 }
 
+/// The cards a run's commit and merge mention and link (docs/designs/work-parent-link.md): the
+/// parent first when present, then the targets, deduplicated, in order.
+pub fn mention_ids(parent: Option<i64>, targets: &[i64]) -> Vec<i64> {
+    let mut ids: Vec<i64> = Vec::new();
+    for id in parent.into_iter().chain(targets.iter().copied()) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+/// `#1 #2`: the Azure Repos work item mention line of `ids`.
+pub fn mention_line(ids: &[i64]) -> String {
+    ids.iter()
+        .map(|c| format!("#{c}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+impl Run<'_> {
+    /// [`mention_ids`] of this run: a group's head is the parent P, one card's is `parent`.
+    fn mention_ids(&self) -> Vec<i64> {
+        let parent = if self.group.is_some() {
+            Some(self.head.id)
+        } else {
+            self.parent.map(|p| p.id)
+        };
+        let targets: Vec<i64> = self.targets.iter().map(|t| t.item.id).collect();
+        mention_ids(parent, &targets)
+    }
+}
+
 /// Monotonic seconds since the first call (the settle clock).
 pub fn mono_now() -> f64 {
     static START: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -1567,6 +1600,9 @@ pub struct Work {
     /// One deploy check at a time ([`Work::deploy_tick`]); never `poll_lock`, so a long card or
     /// batch never starves the watcher (docs/designs/work-deploy-decouple.md D1).
     deploy_lock: tokio::sync::Mutex<()>,
+    /// `(repository id, project id)` of `AZDO_REPO_NAME`, read once on the first merge link
+    /// (docs/designs/work-parent-link.md B); a failed read is not cached.
+    repo_ids: tokio::sync::OnceCell<(String, String)>,
 }
 
 /// Least spacing of the progress card's repaints (a step change repaints at once).
@@ -1718,6 +1754,7 @@ impl Work {
             deploy_unfound: Mutex::new(HashSet::new()),
             deploy_cancelled: Mutex::new(HashSet::new()),
             deploy_lock: tokio::sync::Mutex::new(()),
+            repo_ids: tokio::sync::OnceCell::new(),
         })
     }
 
@@ -4323,7 +4360,9 @@ impl Work {
         }
         // ROADMAP3 M1: a Conventional Commits subject (the target repo's `commit-msg` hook judges
         // it), body `AB#<id>` + card url + branch; a hook rejection gets a fix turn and a retry.
-        // W2: `AB#c` for every target on one line, then each target's url.
+        // W2: every target on one line, then each target's url. docs/designs/work-parent-link.md:
+        // the line is `#<parent> #<c1> ...` (Azure Repos mentions), also the merge trailer.
+        let mention = mention_line(&run.mention_ids());
         let subject = prompt::commit_subject(
             &self.cfg.commit_subject_format,
             &branch::branch_type_for(&self.cfg.branch, &head.work_item_type),
@@ -4331,11 +4370,9 @@ impl Work {
             id,
             &title,
         );
-        let refs: Vec<String> = ids.iter().map(|c| format!("AB#{c}")).collect();
         let urls: Vec<String> = run.targets.iter().map(|t| self.card_url(&t.item)).collect();
         let body = format!(
-            "{}\n{}\nbranch {branch_name} · backend {}",
-            refs.join(" "),
+            "{mention}\n{}\nbranch {branch_name} · backend {}",
             urls.join("\n"),
             self.cfg.backend
         );
@@ -4392,10 +4429,11 @@ impl Work {
             self.cfg.base_branch.clone(),
             branch_name.clone(),
         );
-        let merged = tokio::task::spawn_blocking(move || git::merge_into_base(&r, &base, &name))
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()));
-        let merge_sha = match merged {
+        let merged =
+            tokio::task::spawn_blocking(move || git::merge_into_base(&r, &base, &name, &mention))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+        let merge_full = match merged {
             Ok(sha) => sha,
             Err(e) => {
                 tracing::error!(id, branch = %branch_name, error = %e, "work: merge failed");
@@ -4416,7 +4454,10 @@ impl Work {
                 return self.fail_all(&ids, &format!("merge: {e}"));
             }
         };
-        tracing::info!(id, branch = %branch_name, merge = %merge_sha, "work: merged");
+        tracing::info!(id, branch = %branch_name, merge = %merge_full, "work: merged");
+        self.add_merge_links(&run, thread, &merge_full).await;
+        // Discord text shows 7 chars; the deploy row keeps a prefix `own_build` matches.
+        let merge_sha: String = merge_full.chars().take(7).collect();
         let link = self.commit_url(&sha);
         // Deploy gate (docs/designs/work-deploy-gate.md): the link now, Code Review only once
         // `watch_deploys` sees the pipeline stage pass.
@@ -4699,6 +4740,57 @@ impl Work {
         }
         tracing::info!(id = run.head.id, ids = ?armed, sha, merge = merge_sha, pipeline = self.cfg.deploy_pipeline_id, stage = %self.cfg.deploy_stage, "work: deploy armed");
         armed
+    }
+
+    /// docs/designs/work-parent-link.md B: an `ArtifactLink` to the merge commit `merge_sha`
+    /// (full) on the parent and every target. A failure logs and warns in the thread; it never
+    /// fails a row.
+    async fn add_merge_links(&self, run: &Run<'_>, thread: u64, merge_sha: &str) {
+        let ids = run.mention_ids();
+        let name = self.cfg.repo_name.trim();
+        if name.is_empty() {
+            tracing::warn!(id = run.head.id, ids = ?ids, sha = %merge_sha, reason = "no AZDO_REPO_NAME", "work: merge link skipped");
+            return;
+        }
+        let looked_up = self
+            .repo_ids
+            .get_or_try_init(|| self.azdo.repository(name))
+            .await;
+        let (repo_id, project_id) = match looked_up {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(id = run.head.id, ids = ?ids, sha = %merge_sha, repo = %name, reason = %format!("repository lookup failed: {e}"), "work: merge link skipped");
+                return;
+            }
+        };
+        for child in ids {
+            match self
+                .azdo
+                .add_commit_link(child, project_id, repo_id, merge_sha)
+                .await
+            {
+                Ok(()) => {
+                    tracing::info!(id = child, sha = %merge_sha, "work: merge link added");
+                }
+                Err(e)
+                    if e.to_string().contains("HTTP 400")
+                        && e.to_string().contains("already exists") =>
+                {
+                    tracing::info!(id = child, sha = %merge_sha, "work: merge link exists");
+                }
+                Err(e) => {
+                    tracing::error!(id = child, sha = %merge_sha, error = %e, next = "row continues", "work: merge link failed");
+                    self.say(
+                        thread,
+                        &t!(
+                            th: format!("⚠️ เพิ่ม link merge commit ใน WI #{child} ไม่ได้: {e}"),
+                            en: format!("⚠️ Could not link the merge commit on WI #{child}: {e}")
+                        ),
+                    )
+                    .await;
+                }
+            }
+        }
     }
 
     /// The commit link under Related Work of every target (a failure WARNs in the thread only).

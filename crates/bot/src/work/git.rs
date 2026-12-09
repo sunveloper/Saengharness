@@ -77,21 +77,18 @@ pub fn push(dir: &str, name: &str) -> Result<(), String> {
 }
 
 /// `origin/<base>` gets `<name>` merged with `--no-ff` and pushed again; the clone is left on
-/// `<base>`. A conflict aborts the merge and reports the conflicted files.
-pub fn merge_into_base(dir: &str, base: &str, name: &str) -> Result<String, String> {
+/// `<base>`. A conflict aborts the merge and reports the conflicted files. A non-empty `trailer`
+/// goes after a blank line in the merge message (docs/designs/work-parent-link.md). Returns the
+/// full merge sha.
+pub fn merge_into_base(dir: &str, base: &str, name: &str, trailer: &str) -> Result<String, String> {
+    let message = if trailer.is_empty() {
+        format!("Merge branch '{name}'")
+    } else {
+        format!("Merge branch '{name}'\n\n{trailer}")
+    };
     git(dir, &["fetch", "origin", base], &[])?;
     git(dir, &["switch", "-C", base, &format!("origin/{base}")], &[])?;
-    if let Err(e) = git(
-        dir,
-        &[
-            "merge",
-            "--no-ff",
-            "-m",
-            &format!("Merge branch '{name}'"),
-            name,
-        ],
-        &[],
-    ) {
+    if let Err(e) = git(dir, &["merge", "--no-ff", "-m", &message, name], &[]) {
         let aborted = git(dir, &["merge", "--abort"], &[]);
         return Err(match aborted {
             Ok(_) => format!("{e} (merge aborted)"),
@@ -99,7 +96,7 @@ pub fn merge_into_base(dir: &str, base: &str, name: &str) -> Result<String, Stri
         });
     }
     git(dir, &["push", "origin", base], &[])?;
-    git(dir, &["rev-parse", "--short", "HEAD"], &[])
+    git(dir, &["rev-parse", "HEAD"], &[])
 }
 
 /// Drops a gated turn's partial work: back to `<base>`, working tree forced clean, the local

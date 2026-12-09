@@ -240,7 +240,7 @@ leaves it alone (owner 2026-11-20).
    the children written before the failure keep In Progress, WN.W2.2); branch from P (type `branch_type_for(P type)`, ticket
    `ticket_for(P)`, `{title}` slug = edited title else P title: `build_branch_name(.., title,
    slug, ..)`); prompt `prompt::group_prompt`; commit subject from the edited title else P title,
-   body `AB#c1 AB#c2` on one line + each target url + `branch ... · backend ...`; commit link on
+   body `#P #c1 #c2` on one line ([Merge links](#merge-links)) + each target url + `branch ... · backend ...`; commit link on
    every target (a failure WARNs only), Code Review on every target — a failure fails only that
    row, the others go `codes_review`; the `🔍 ส่งรีวิวแล้ว` message adds `child ที่ส่งรีวิวแล้ว: WI #a,
    ..` (succeeded only) and a separate `⚠️ ไม่ได้ส่งรีวิว (...): WI #b` line names the failed ones
@@ -265,8 +265,8 @@ leaves it alone (owner 2026-11-20).
    `git fetch origin <base>` + `git switch --create <name> origin/<base>`, posts
    `🌿 ตัด branch ...`. Re-checks the current branch (moved = `failed`).
 7. Implementation turn (`AZDO_IMPL_TIMEOUT_S`, no plan step); then `git add -A` + commit. Subject
-   = `commit_subject_format` ([Commit subject](#commit-subject)), body `AB#<id>` + card url +
-   `branch <name> · backend <key>`. No change in the tree = `failed`.
+   = `commit_subject_format` ([Commit subject](#commit-subject)), body `#<parent> #<id>` + card url
+   + `branch <name> · backend <key>`. No change in the tree = `failed`.
 7a. Hook fix round (ROADMAP3 M1, 2026-11-24): the target repo's own hooks run on that commit
    (`pre-commit`, `commit-msg`); a rejection posts `🔁 hook ปฏิเสธ \`git commit\` — ให้ LLM แก้ (รอบ
    n/m)` and runs one fix turn (`prompt::hook_fix_prompt`: the hook's output, "fix the cause in the
@@ -297,8 +297,9 @@ leaves it alone (owner 2026-11-20).
    INFO `work: already done`. Tests `a_verified_already_done_claim_sends_the_children_to_code_review`,
    `an_already_done_claim_off_the_base_branch_fails_the_card`,
    `an_empty_diff_without_a_claim_fails_as_before`.
-8. `git push -u origin <branch>`, `git switch -C <base> origin/<base>`, `merge --no-ff`, `push origin
-   <base>`; then the hyperlink `{org}/{project}/_git/{repo}/commit/{sha}` under Related Work (a
+8. `git push -u origin <branch>`, `git switch -C <base> origin/<base>`, `merge --no-ff` (message
+   `Merge branch '<name>'`, blank line, the mention line), `push origin <base>`; then the
+   `ArtifactLink` to the merge commit ([Merge links](#merge-links)), then the hyperlink `{org}/{project}/_git/{repo}/commit/{sha}` under Related Work (a
    failed link write only WARNs), then the state to `code_review_state`. Status `codes_review` with
    `sha`/`attempts`/`last_comment_id` and the `rev` read back after the state write (the review
    watermark) stored; posts `### 🔍 ส่งรีวิวแล้ว — WI #id` + `--stat` + the
@@ -533,8 +534,33 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
 - Default `{cc_type}({ticket}): {title}` -> `feat(WI-100001): [Backend] แก้ไข …`, which passes a
   Conventional `commit-msg` hook (`feature` is a branch type but not a subject type). The
   pre-ROADMAP3 subject is one config edit: `commit_subject_format = "WI #{id} {title}"`.
-- Body (not configurable): `AB#<id>` (AzDO's commit-to-card link syntax), the card url, `branch
-  <name> · backend <key>`.
+- Body (not configurable): the mention line `#<parent> #<id>` (Azure Repos syntax; `AB#` is the
+  GitHub-to-Boards one and does nothing on Azure Repos), the card url, `branch <name> · backend
+  <key>`.
+
+## Merge links
+- Design [work-parent-link](designs/work-parent-link.md). `work::mention_ids(parent, targets)`:
+  the parent first (one card: `run.parent`; a group: `run.head` = P; none: skipped), then the
+  targets, deduplicated. `work::mention_line` = `#7 #42 #43`. It is the first body line of the card
+  commit and the trailer of the `--no-ff` merge message (`git::merge_into_base(dir, base, name,
+  trailer)`, which returns the FULL merge sha; Discord text and the deploy row `note` keep 7 chars,
+  `own_build` matches by prefix).
+- `Work::add_merge_links` runs right after `work: merged`, before `arm_deploy` /
+  `link_and_review`: `Azdo::repository(AZDO_REPO_NAME)` (`GET
+  {org}/{project}/_apis/git/repositories/{name}`, `(id, project.id)`, cached in `Work::repo_ids`, a
+  failed read is retried next merge), then per mention id `Azdo::add_commit_link` = JSON-patch add
+  `/relations/-` `{rel: ArtifactLink, url: vstfs:///Git/Commit/{projectId}%2F{repoId}%2F{fullSha},
+  attributes.name: "Fixed in Commit"}` (shown under Development).
+- Logs: INFO `work: merge link added id= sha=`; HTTP 400 containing `already exists` = INFO
+  `work: merge link exists`; else ERROR `work: merge link failed id= sha= error=` + one thread
+  line `⚠️ ... merge commit ... WI #id`. Empty `AZDO_REPO_NAME` or lookup failure = WARN `work:
+  merge link skipped reason=`, no thread line. A link error never fails a row.
+- Tests `daily_work::mention_ids_put_the_parent_first_and_drop_duplicates`,
+  `a_card_with_a_parent_mentions_and_links_both_on_the_merge_commit`,
+  `a_group_mentions_and_links_the_parent_and_every_child`,
+  `a_card_without_a_parent_mentions_and_links_only_itself`,
+  `an_existing_merge_link_is_no_warning_and_the_row_still_deploys`,
+  `a_failed_merge_link_warns_once_and_the_row_still_proceeds`.
 
 ## Prompts
 - The implementation prompt carries `<work_item>` (id, type, state, title, tags, description, repro

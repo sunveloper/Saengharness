@@ -1185,6 +1185,51 @@ impl Azdo {
         .await
     }
 
+    /// `(repository id, project id)` of the Azure Repos repository `name`
+    /// (docs/designs/work-parent-link.md B).
+    pub async fn repository(&self, name: &str) -> Result<(String, String), AzdoError> {
+        self.require()?;
+        let url = format!(
+            "{}?{}",
+            self.api_url(false, &format!("git/repositories/{}", quote(name))),
+            query(&[("api-version", &self.cfg.api_version)])
+        );
+        let reply = self.call(Method::GET, &url, None).await?;
+        match (reply["id"].as_str(), reply["project"]["id"].as_str()) {
+            (Some(repo), Some(project)) if !repo.is_empty() && !project.is_empty() => {
+                Ok((repo.to_owned(), project.to_owned()))
+            }
+            _ => Err(other(format!(
+                "Azure DevOps repository {name} has no id or project.id in its reply"
+            ))),
+        }
+    }
+
+    /// Adds an `ArtifactLink` to commit `sha` (full) of the repository (`Fixed in Commit`, shown
+    /// under Development).
+    pub async fn add_commit_link(
+        &self,
+        id: i64,
+        project_id: &str,
+        repo_id: &str,
+        sha: &str,
+    ) -> Result<(), AzdoError> {
+        self.require()?;
+        self.write(
+            id,
+            &json!([{
+                "op": "add",
+                "path": "/relations/-",
+                "value": {
+                    "rel": "ArtifactLink",
+                    "url": format!("vstfs:///Git/Commit/{project_id}%2F{repo_id}%2F{sha}"),
+                    "attributes": { "name": "Fixed in Commit" },
+                },
+            }]),
+        )
+        .await
+    }
+
     async fn write(&self, id: i64, patch: &Value) -> Result<(), AzdoError> {
         self.send_json(
             Method::PATCH,
