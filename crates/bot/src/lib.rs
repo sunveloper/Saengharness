@@ -394,5 +394,7 @@ pub const MIGRATIONS: common::store::Migrations = common::store::Migrations {
         crate::thread_settings::WORKSPACE_SCHEMA,
         // Owner 2026-12-08: workspace switch, the branch to return to and the one-shot prompt flag.
         crate::thread_settings::SWITCH_SCHEMA,
+        // Owner 2026-12-09: `!work now` per-sprint run-all summaries (work-sprint-batch.md).
+        crate::work::BATCH_SCHEMA,
     ],
 };

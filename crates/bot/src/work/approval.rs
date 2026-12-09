@@ -23,6 +23,19 @@ pub const SUPERSEDED: &str = "superseded";
 /// by the time it ran. A later click repaints this text.
 pub const EMPTY: &str = "empty";
 
+// Sprint batch statuses (docs/designs/work-sprint-batch.md); `open` and `superseded` reuse the
+// approval words above.
+pub const RUNNING: &str = "running";
+/// ⏹ pressed: the card in progress finishes, no further card starts.
+pub const STOPPING: &str = "stopping";
+pub const STOPPED: &str = "stopped";
+/// Terminal: every card of the batch was handled.
+pub const FINISHED: &str = "done";
+
+/// The summary's header and card lines stop near here (Discord's 2000-char message, the status
+/// line goes after them).
+const BATCH_LINES_CHARS: usize = 1500;
+
 /// Child lines on one card; the rest fold into one `และอีก N ใบ` line.
 const MAX_LINES: usize = 30;
 /// A title on the card is cut here (the full text is in the file).
@@ -58,6 +71,31 @@ pub struct ApprovalGroup {
     /// `(child id, sprint name)` of a child from a later sprint merged onto this card; its line
     /// names that sprint.
     pub child_sprints: Vec<(i64, String)>,
+}
+
+/// One `azdo_work_batches` row: the per-sprint summary of a `!work now`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Batch {
+    pub id: i64,
+    pub sprint_path: String,
+    pub sprint_name: String,
+    /// The approval cards, in card order.
+    pub approval_ids: Vec<i64>,
+    /// The header and card lines as posted ([`batch_lines`]); every repaint keeps them.
+    pub lines: String,
+    pub channel_id: Option<u64>,
+    pub message_id: Option<u64>,
+    pub status: String,
+    /// The approval the run loop started last.
+    pub current_approval: Option<i64>,
+    pub stop_reason: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatchVerb {
+    Run,
+    Stop,
+    Resume,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,6 +225,32 @@ pub fn parse_custom_id(id: &str) -> Option<(Verb, i64)> {
     Some((verb, num.parse().ok()?))
 }
 
+pub fn batch_custom_id(verb: BatchVerb, batch: i64) -> String {
+    let word = match verb {
+        BatchVerb::Run => "run",
+        BatchVerb::Stop => "stop",
+        BatchVerb::Resume => "resume",
+    };
+    format!("{PREFIX}{KIND}:batch:{word}:{batch}")
+}
+
+/// `saengharness:work:batch:<verb>:<batch_id>`; None for anything else.
+pub fn parse_batch_custom_id(id: &str) -> Option<(BatchVerb, i64)> {
+    let rest = id
+        .strip_prefix(PREFIX)?
+        .strip_prefix(KIND)?
+        .strip_prefix(":batch:")?;
+    let (word, num) = rest.split_once(':')?;
+    let verb = match word {
+        "run" => BatchVerb::Run,
+        "stop" => BatchVerb::Stop,
+        "resume" => BatchVerb::Resume,
+        _ => return None,
+    };
+    // silent-ok: a non-numeric id is a foreign custom id; the caller logs the bad id
+    Some((verb, num.parse().ok()?))
+}
+
 fn cut(text: &str, max: usize) -> String {
     common::text::clip_fit(text.trim(), max)
 }
@@ -204,15 +268,139 @@ pub fn sprint_line(sprint: &Sprint) -> String {
     if sprint.name.is_empty() {
         return String::new();
     }
-    let dates = match (short_date(&sprint.start), short_date(&sprint.finish)) {
-        (Some(s), Some(f)) => format!(" ({s} - {f})"),
-        _ => String::new(),
-    };
+    let dates = sprint_dates(sprint);
     let name = cut(&sprint.name, 80);
     t!(
         th: format!("\nสปรินต์: {name}{dates}"),
         en: format!("\nSprint: {name}{dates}")
     )
+}
+
+/// ` (14 Dec - 25 Dec)`; empty without both dates.
+fn sprint_dates(sprint: &Sprint) -> String {
+    match (short_date(&sprint.start), short_date(&sprint.finish)) {
+        (Some(s), Some(f)) => format!(" ({s} - {f})"),
+        _ => String::new(),
+    }
+}
+
+/// The summary's header and one line per posted card `(parent id, title)`, in card order.
+pub fn batch_lines(sprint: &Sprint, cards: &[(i64, String)]) -> String {
+    let name = cut(&sprint.name, 80);
+    let dates = sprint_dates(sprint);
+    let n = cards.len();
+    let mut text = t!(
+        th: format!("### 📦 {name}{dates} — {n} การ์ด"),
+        en: format!("### 📦 {name}{dates} — {n} cards")
+    );
+    let mut shown = 0;
+    for (parent, title) in cards {
+        let line = format!("\n• WI #{parent} {}", cut(title, 80));
+        if text.chars().count() + line.chars().count() > BATCH_LINES_CHARS {
+            break;
+        }
+        text.push_str(&line);
+        shown += 1;
+    }
+    if shown < n {
+        let rest = n - shown;
+        text.push_str(&t!(th: format!("\nและอีก {rest} ใบ"), en: format!("\nand {rest} more")));
+    }
+    text
+}
+
+/// The summary text: the posted lines, then the status line. `current` = the parent id of the
+/// card started last; `ran` = the batch's cards approved so far.
+fn batch_content(batch: &Batch, current: Option<i64>, ran: usize) -> String {
+    let n = batch.approval_ids.len();
+    let k = batch
+        .current_approval
+        .and_then(|a| batch.approval_ids.iter().position(|x| *x == a))
+        .map_or(0, |i| i + 1);
+    let cur = current.map(|p| format!(" · WI #{p}")).unwrap_or_default(); // silent-ok: None = no card started yet
+    let reason = cut(batch.stop_reason.as_deref().unwrap_or_default(), 300); // silent-ok: None = not stopped, no reason to show
+    let name = cut(&batch.sprint_name, 80);
+    let status = match batch.status.as_str() {
+        OPEN => t!(
+            th: "🗳️ กด ▶️ เพื่อรันทุกการ์ดทีละใบตามลำดับ".to_owned(),
+            en: "🗳️ Press ▶️ to run every card, one at a time, in order".to_owned()
+        ),
+        RUNNING => t!(
+            th: format!("⏳ กำลังรัน {k}/{n}{cur}"),
+            en: format!("⏳ Running {k}/{n}{cur}")
+        ),
+        STOPPING => match current {
+            Some(p) => t!(
+                th: format!("⏹ จะหยุดหลัง WI #{p}"),
+                en: format!("⏹ Stopping after WI #{p}")
+            ),
+            None => t!(th: "⏹ กำลังหยุด".to_owned(), en: "⏹ Stopping".to_owned()),
+        },
+        STOPPED => t!(
+            th: format!("⏸ หยุดแล้ว: {reason} — กด ▶️ ทำต่อ เพื่อรันการ์ดที่ยังเปิดอยู่"),
+            en: format!("⏸ Stopped: {reason} — press ▶️ Resume to run the cards still open")
+        ),
+        FINISHED => t!(
+            th: format!("✅ {name}: รันแล้ว {ran}/{n} การ์ด"),
+            en: format!("✅ {name}: {ran}/{n} cards ran")
+        ),
+        SUPERSEDED => t!(
+            th: "⏭️ แทนด้วยสรุปใหม่".to_owned(),
+            en: "⏭️ Replaced by a newer summary".to_owned()
+        ),
+        other => format!("• {other}"),
+    };
+    format!("{}\n{status}", batch.lines)
+}
+
+fn batch_buttons(batch: &Batch) -> Vec<Component> {
+    use crate::components::button;
+    let name = cut(&batch.sprint_name, 40);
+    let one = match batch.status.as_str() {
+        OPEN => button(
+            batch_custom_id(BatchVerb::Run, batch.id),
+            &t!(th: format!("รันทั้งหมด ({name})"), en: format!("Run all ({name})")),
+            Some("▶️"),
+            ButtonStyle::Success,
+            false,
+        ),
+        RUNNING => button(
+            batch_custom_id(BatchVerb::Stop, batch.id),
+            t!(th: "หยุด", en: "Stop"),
+            Some("⏹"),
+            ButtonStyle::Danger,
+            false,
+        ),
+        STOPPED => button(
+            batch_custom_id(BatchVerb::Resume, batch.id),
+            t!(th: "ทำต่อ", en: "Resume"),
+            Some("▶️"),
+            ButtonStyle::Success,
+            false,
+        ),
+        _ => return Vec::new(),
+    };
+    vec![crate::components::row(vec![one])]
+}
+
+/// The summary as first posted (status `open`).
+pub fn batch_card(batch: &Batch) -> Message {
+    Message {
+        content: batch_content(batch, None, 0),
+        components: batch_buttons(batch),
+        delete_button: DeleteButton::Never,
+        ..Message::default()
+    }
+}
+
+/// The summary repainted from its row's status (see [`batch_content`] for `current`/`ran`).
+pub fn batch_repaint(batch: &Batch, current: Option<i64>, ran: usize) -> Edit {
+    Edit {
+        content: Some(batch_content(batch, current, ran)),
+        components: Some(batch_buttons(batch)),
+        delete_button: DeleteButton::Never,
+        ..Edit::default()
+    }
 }
 
 /// The embed: title, parent type/state, one line per child (ids, titles, states only), footer.

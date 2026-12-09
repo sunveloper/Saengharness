@@ -138,6 +138,24 @@ pub const APPROVAL_SCHEMA: &str = "CREATE TABLE azdo_work_approvals (
 CREATE INDEX azdo_work_approvals_parent ON azdo_work_approvals (parent_id, status);
 ALTER TABLE azdo_work_items ADD COLUMN group_id INTEGER;";
 
+/// Appended to `bot::MIGRATIONS` (docs/designs/work-sprint-batch.md): one `!work now` summary per
+/// sprint, its approval cards in order (JSON) and the run-all state.
+pub const BATCH_SCHEMA: &str = "CREATE TABLE azdo_work_batches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sprint_path TEXT NOT NULL,
+    sprint_name TEXT NOT NULL,
+    approval_ids TEXT NOT NULL,
+    lines TEXT NOT NULL,
+    channel_id INTEGER,
+    message_id INTEGER,
+    status TEXT NOT NULL,
+    current_approval INTEGER,
+    stop_reason TEXT,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX azdo_work_batches_sprint ON azdo_work_batches (sprint_path, status);";
+
 // ── Config ────────────────────────────────────────────────────────
 
 #[derive(Clone, Debug)]
@@ -520,6 +538,25 @@ fn read_approval(r: &rusqlite::Row<'_>) -> rusqlite::Result<approval::Approval> 
     })
 }
 
+const BATCH_COLUMNS: &str = "id, sprint_path, sprint_name, approval_ids, lines, channel_id, message_id, status, current_approval, stop_reason";
+
+fn read_batch(r: &rusqlite::Row<'_>) -> rusqlite::Result<approval::Batch> {
+    let ids: String = r.get(3)?;
+    Ok(approval::Batch {
+        id: r.get(0)?,
+        sprint_path: r.get(1)?,
+        sprint_name: r.get(2)?,
+        // silent-ok: the column is written only by `insert_batch` as a JSON array
+        approval_ids: serde_json::from_str(&ids).unwrap_or_default(),
+        lines: r.get(4)?,
+        channel_id: r.get::<_, Option<i64>>(5)?.map(|v| v as u64),
+        message_id: r.get::<_, Option<i64>>(6)?.map(|v| v as u64),
+        status: r.get(7)?,
+        current_approval: r.get(8)?,
+        stop_reason: r.get(9)?,
+    })
+}
+
 fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     Ok(Row {
         work_item_id: r.get(0)?,
@@ -878,6 +915,99 @@ impl Store {
         .next()
     }
 
+    fn batches(&self, sql: &str, args: &[&dyn rusqlite::ToSql]) -> Vec<approval::Batch> {
+        let conn = self.0.conn();
+        let rows = conn.prepare(sql).and_then(|mut stmt| {
+            stmt.query_map(args, read_batch)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        });
+        rows.unwrap_or_else(|e| {
+            tracing::error!(error = %e, "work: batch rows read failed");
+            Vec::new()
+        })
+    }
+
+    /// A new `open` sprint batch; its id.
+    pub fn insert_batch(
+        &self,
+        sprint_path: &str,
+        sprint_name: &str,
+        approval_ids: &[i64],
+        lines: &str,
+    ) -> Result<i64, String> {
+        let ids = serde_json::to_string(approval_ids).map_err(|e| e.to_string())?;
+        let conn = self.0.conn();
+        conn.execute(
+            "INSERT INTO azdo_work_batches (sprint_path, sprint_name, approval_ids, lines, status, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 'open', ?5, ?5)",
+            params![sprint_path, sprint_name, ids, lines, now_ts()],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn batch(&self, id: i64) -> Option<approval::Batch> {
+        self.batches(
+            &format!("SELECT {BATCH_COLUMNS} FROM azdo_work_batches WHERE id = ?1"),
+            &[&id],
+        )
+        .into_iter()
+        .next()
+    }
+
+    /// The `open` or `stopped` batches of `sprint_path` (a new `!work now` supersedes them).
+    pub fn batches_open(&self, sprint_path: &str) -> Vec<approval::Batch> {
+        self.batches(
+            &format!("SELECT {BATCH_COLUMNS} FROM azdo_work_batches WHERE sprint_path = ?1 AND status IN ('open', 'stopped') ORDER BY id"),
+            &[&sprint_path],
+        )
+    }
+
+    /// The batches in `status`, oldest first.
+    pub fn batches_with_status(&self, status: &str) -> Vec<approval::Batch> {
+        self.batches(
+            &format!("SELECT {BATCH_COLUMNS} FROM azdo_work_batches WHERE status = ?1 ORDER BY id"),
+            &[&status],
+        )
+    }
+
+    pub fn set_batch_message(&self, id: i64, channel: u64, message: u64) -> Result<(), String> {
+        self.0
+            .conn()
+            .execute(
+                "UPDATE azdo_work_batches SET channel_id = ?2, message_id = ?3, updated_at = ?4 WHERE id = ?1",
+                params![id, channel as i64, message as i64, now_ts()],
+            )
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+
+    /// `from` -> `to` in one statement; true only for the call that moved it. `reason` is stored
+    /// as `stop_reason` (None clears it).
+    pub fn batch_cas(&self, id: i64, from: &str, to: &str, reason: Option<&str>) -> bool {
+        match self.0.conn().execute(
+            "UPDATE azdo_work_batches SET status = ?3, stop_reason = ?4, updated_at = ?5 WHERE id = ?1 AND status = ?2",
+            params![id, from, to, reason, now_ts()],
+        ) {
+            Ok(n) => n == 1,
+            Err(e) => {
+                tracing::error!(batch = id, from, to, error = %e, next = "batch left as it was", "work: batch row write failed");
+                false
+            }
+        }
+    }
+
+    pub fn set_batch_current(&self, id: i64, approval: i64) -> Result<(), String> {
+        self.0
+            .conn()
+            .execute(
+                "UPDATE azdo_work_batches SET current_approval = ?2, updated_at = ?3 WHERE id = ?1",
+                params![id, approval, now_ts()],
+            )
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+
     /// The rows an approval of `group_id` (the parent id) started.
     pub fn group_rows(&self, group_id: i64) -> Vec<Row> {
         self.query(
@@ -912,6 +1042,54 @@ pub fn creator_allowed(cfg: &Config, item: &WorkItem) -> bool {
 /// The card reached `AZDO_DONE_STATE` (a parked card is dropped then).
 pub fn state_closed(cfg: &Config, item: &WorkItem) -> bool {
     item.state.trim().eq_ignore_ascii_case(&cfg.done_state)
+}
+
+/// One posted card of a sprint batch: `(approval id, parent id, parent title)`.
+type BatchCard = (i64, i64, String);
+
+/// How one card of a sprint batch ended (docs/designs/work-sprint-batch.md).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BatchOutcome {
+    /// Every row is `codes_review`, `deploying` or `done`: the batch goes on.
+    Clean,
+    /// A row is `failed`/`stale`: the reason names it and its note.
+    Failed(String),
+    /// A row waits for the owner (`waiting_details`/`waiting_answer`).
+    Parked(String),
+}
+
+/// Judges the rows of one card's children after its `run_approval` returned. Failed wins over
+/// parked; any other status (none expected after a run) counts as failed.
+pub fn batch_outcome(rows: &[Row]) -> BatchOutcome {
+    let failed = rows.iter().find(|r| {
+        ![
+            CODES_REVIEW,
+            DEPLOYING,
+            DONE,
+            WAITING_DETAILS,
+            WAITING_ANSWER,
+        ]
+        .contains(&r.status.as_str())
+    });
+    if let Some(r) = failed {
+        let note = r
+            .note
+            .as_deref()
+            .filter(|n| !n.is_empty())
+            .unwrap_or(&r.status);
+        return BatchOutcome::Failed(format!(
+            "WI #{} failed: {}",
+            r.work_item_id,
+            common::text::clip_fit(note, 200)
+        ));
+    }
+    match rows
+        .iter()
+        .find(|r| r.status == WAITING_DETAILS || r.status == WAITING_ANSWER)
+    {
+        Some(r) => BatchOutcome::Parked(format!("WI #{} waiting for an answer", r.work_item_id)),
+        None => BatchOutcome::Clean,
+    }
 }
 
 /// Why [`pick`] leaves a card alone.
@@ -4059,6 +4237,18 @@ impl Work {
     /// (the tree is left for the owner); Code Review rows are picked up by the next poll. G6:
     /// one notice per thread, so a group's rows share one.
     pub async fn recover(self: &Arc<Self>) {
+        for status in [approval::RUNNING, approval::STOPPING] {
+            for batch in self.store.batches_with_status(status) {
+                let stored = self.store.batch_cas(
+                    batch.id,
+                    status,
+                    approval::STOPPED,
+                    Some("bot restarted"),
+                );
+                tracing::info!(batch = batch.id, sprint = %batch.sprint_path, reason = "bot restarted", stored, "work: batch stop");
+                self.repaint_batch(batch.id).await;
+            }
+        }
         let mut told: HashSet<u64> = HashSet::new();
         for row in self.store.rows_with_status(IMPLEMENTING) {
             let id = row.work_item_id;
@@ -4239,7 +4429,14 @@ impl Work {
         };
         let (mut posted, mut superseded, mut children) = (0usize, 0usize, 0usize);
         let mut unposted: Vec<i64> = Vec::new();
+        // docs/designs/work-sprint-batch.md: the cards posted in the sprint being walked, in card
+        // order; its summary goes out once the walk reaches the next sprint (cards come sprint by
+        // sprint).
+        let mut batch: Option<(azdo::Sprint, Vec<BatchCard>)> = None;
         for group in &cards {
+            if let Some((sprint, list)) = batch.take_if(|(s, _)| s.path != group.sprint.path) {
+                self.post_batch(main, &sprint, &list).await;
+            }
             let parent = &group.parent;
             for old in self.store.approval_open(parent.id) {
                 if !self
@@ -4315,6 +4512,13 @@ impl Work {
             tracing::info!(approval = id, parent = parent.id, children = ?ids, "work: approval card");
             posted += 1;
             children += ids.len();
+            batch
+                .get_or_insert_with(|| (group.sprint.clone(), Vec::new()))
+                .1
+                .push((id, parent.id, parent.title.clone()));
+        }
+        if let Some((sprint, list)) = batch {
+            self.post_batch(main, &sprint, &list).await;
         }
         tracing::info!(
             cards = posted,
@@ -4352,6 +4556,236 @@ impl Work {
         )
     }
 
+    /// One sprint's run-all summary after its cards (`list` = `(approval, parent, title)` in
+    /// card order); an older `open`/`stopped` summary of the same sprint is superseded.
+    async fn post_batch(&self, main: u64, sprint: &azdo::Sprint, list: &[BatchCard]) {
+        for old in self.store.batches_open(&sprint.path) {
+            if self
+                .store
+                .batch_cas(old.id, &old.status, approval::SUPERSEDED, None)
+            {
+                tracing::info!(batch = old.id, sprint = %sprint.path, "work: batch superseded");
+                self.repaint_batch(old.id).await;
+            }
+        }
+        let ids: Vec<i64> = list.iter().map(|(a, _, _)| *a).collect();
+        let cards: Vec<(i64, String)> = list.iter().map(|(_, p, t)| (*p, t.clone())).collect();
+        let lines = approval::batch_lines(sprint, &cards);
+        let id = match self
+            .store
+            .insert_batch(&sprint.path, &sprint.name, &ids, &lines)
+        {
+            Ok(id) => id,
+            Err(e) => {
+                tracing::error!(sprint = %sprint.path, approvals = ?ids, error = %e, next = "no run-all summary; the cards still work one by one", "work: batch row write failed");
+                return;
+            }
+        };
+        let Some(batch) = self.store.batch(id) else {
+            tracing::error!(
+                batch = id,
+                next = "no run-all summary",
+                "work: batch row unreadable"
+            );
+            return;
+        };
+        let Some(message) = self.send(main, &approval::batch_card(&batch)).await else {
+            tracing::error!(batch = id, sprint = %sprint.path, next = "row stays open without a message; the next `!work now` supersedes it", "work: batch summary not posted");
+            return;
+        };
+        if let Err(e) = self.store.set_batch_message(id, main, message) {
+            tracing::error!(batch = id, message_id = message, error = %e, next = "later repaints skip it", "work: batch row write failed");
+        }
+        tracing::info!(batch = id, sprint = %sprint.path, approvals = ?ids, n = ids.len(), "work: batch summary");
+    }
+
+    /// `(parent of the card started last, cards of the batch approved so far)`.
+    fn batch_progress(&self, batch: &approval::Batch) -> (Option<i64>, usize) {
+        let current = batch
+            .current_approval
+            .and_then(|a| self.store.approval(a))
+            .map(|a| a.parent_id);
+        let ran = batch
+            .approval_ids
+            .iter()
+            .filter_map(|a| self.store.approval(*a))
+            .filter(|a| a.status == approval::APPROVED || a.status == approval::EMPTY)
+            .count();
+        (current, ran)
+    }
+
+    fn batch_edit(&self, batch: &approval::Batch) -> Edit {
+        let (current, ran) = self.batch_progress(batch);
+        approval::batch_repaint(batch, current, ran)
+    }
+
+    /// Repaints the posted summary from its stored row; a summary never posted is left alone.
+    async fn repaint_batch(&self, id: i64) {
+        let Some(batch) = self.store.batch(id) else {
+            tracing::error!(
+                batch = id,
+                next = "summary left as it was",
+                "work: batch row unreadable"
+            );
+            return;
+        };
+        let target = batch.channel_id.zip(batch.message_id).and_then(|(c, m)| {
+            Some(MessageRef {
+                channel: Id::new_checked(c)?,
+                message: Id::new_checked(m)?,
+            })
+        });
+        if let Some(target) = target
+            && let Err(e) = self
+                .queue
+                .out()
+                .edit(target, &self.batch_edit(&batch))
+                .await
+        {
+            tracing::warn!(batch = id, status = %batch.status, error = %e, "work: batch summary not repainted");
+        }
+    }
+
+    /// ▶️ / ⏹ / ▶️ Resume on a sprint summary (`saengharness:work:batch:<verb>:<id>`).
+    async fn batch_click(self: &Arc<Self>, mut click: Click, verb: approval::BatchVerb, id: i64) {
+        use approval::BatchVerb;
+        let Some(batch) = self.store.batch(id) else {
+            tracing::info!(batch = id, verb = ?verb, outcome = "missing", "work: batch clicked");
+            if let Err(e) = self.queue.out().defer_update(&click.interaction).await {
+                tracing::warn!(error = %e, "work: click ack failed");
+            }
+            return;
+        };
+        let won = match verb {
+            BatchVerb::Run | BatchVerb::Resume => [approval::OPEN, approval::STOPPED]
+                .iter()
+                .any(|from| self.store.batch_cas(id, from, approval::RUNNING, None)),
+            BatchVerb::Stop => {
+                self.store
+                    .batch_cas(id, approval::RUNNING, approval::STOPPING, None)
+            }
+        };
+        tracing::info!(batch = id, verb = ?verb, sprint = %batch.sprint_path, outcome = if won { "won" } else { "already" }, "work: batch clicked");
+        let now = self.store.batch(id).unwrap_or(batch);
+        let edit = self.batch_edit(&now);
+        self.queue.respond_edit(&mut click.interaction, edit).await;
+        if won && verb != BatchVerb::Stop {
+            let me = self.clone();
+            self.spawn(async move { me.run_batch(id).await });
+        }
+    }
+
+    /// The run loop: every still-`open` card of the batch, in order, one `run_approval` at a time;
+    /// stops on ⏹ or on a card that did not end cleanly ([`batch_outcome`]).
+    async fn run_batch(&self, id: i64) {
+        let Some(batch) = self.store.batch(id) else {
+            tracing::error!(
+                batch = id,
+                next = "nothing runs",
+                "work: batch row unreadable"
+            );
+            return;
+        };
+        let n = batch.approval_ids.len();
+        tracing::info!(batch = id, sprint = %batch.sprint_path, n, "work: batch start");
+        for (k, &aid) in batch.approval_ids.iter().enumerate() {
+            let Some(now) = self.store.batch(id) else {
+                tracing::error!(batch = id, next = "loop ends", "work: batch row unreadable");
+                return;
+            };
+            if now.status == approval::STOPPING {
+                return self.stop_batch(id, "stopped by owner", None).await;
+            }
+            if now.status != approval::RUNNING {
+                tracing::info!(batch = id, status = %now.status, reason = "not running", "work: batch stop");
+                return;
+            }
+            let Some(row) = self.store.approval(aid) else {
+                tracing::warn!(
+                    batch = id,
+                    approval = aid,
+                    reason = "approval row missing",
+                    "work: batch card skipped"
+                );
+                continue;
+            };
+            if row.status != approval::OPEN
+                || !self
+                    .store
+                    .approval_cas(aid, approval::OPEN, approval::APPROVED)
+            {
+                tracing::info!(batch = id, approval = aid, parent = row.parent_id, status = %row.status, reason = "not open", "work: batch card skipped");
+                continue;
+            }
+            self.repaint_card(&row, approval::APPROVED).await;
+            if let Err(e) = self.store.set_batch_current(id, aid) {
+                tracing::error!(batch = id, approval = aid, error = %e, next = "progress shows the previous card", "work: batch row write failed");
+            }
+            self.repaint_batch(id).await;
+            tracing::info!(batch = id, sprint = %batch.sprint_path, approval = aid, parent = row.parent_id, k = k + 1, n, "work: batch card");
+            let started = now_ts();
+            let parent = row.parent_id;
+            let children = row.child_ids.clone();
+            self.run_approval(row).await;
+            let reopened = self
+                .store
+                .approval(aid)
+                .is_some_and(|a| a.status == approval::OPEN);
+            // Rows this run touched: an untouched row (a Done child skipped) keeps its old status.
+            let rows: Vec<Row> = children
+                .iter()
+                .filter(|c| self.store.updated_at(**c).is_some_and(|t| t >= started))
+                .filter_map(|c| self.store.get(*c))
+                .collect();
+            let outcome = if reopened {
+                BatchOutcome::Failed(format!("WI #{parent} failed: could not start"))
+            } else {
+                batch_outcome(&rows)
+            };
+            let thread = rows.iter().find_map(|r| r.thread_id);
+            match outcome {
+                BatchOutcome::Clean => {}
+                BatchOutcome::Failed(reason) | BatchOutcome::Parked(reason) => {
+                    return self.stop_batch(id, &reason, thread).await;
+                }
+            }
+        }
+        let done = [approval::RUNNING, approval::STOPPING]
+            .iter()
+            .any(|from| self.store.batch_cas(id, from, approval::FINISHED, None));
+        let ran = self
+            .store
+            .batch(id)
+            .map_or(0, |b| self.batch_progress(&b).1);
+        tracing::info!(batch = id, sprint = %batch.sprint_path, k = ran, n, stored = done, "work: batch done");
+        self.repaint_batch(id).await;
+    }
+
+    /// Stop = `running|stopping -> stopped` with `reason`, the summary repainted with ▶️ Resume and
+    /// one main-channel line naming the card and its thread.
+    async fn stop_batch(&self, id: i64, reason: &str, thread: Option<u64>) {
+        let stored = [approval::RUNNING, approval::STOPPING].iter().any(|from| {
+            self.store
+                .batch_cas(id, from, approval::STOPPED, Some(reason))
+        });
+        let batch = self.store.batch(id);
+        let (current, _) = batch.as_ref().map_or((None, 0), |b| self.batch_progress(b));
+        tracing::info!(batch = id, approval = ?batch.as_ref().and_then(|b| b.current_approval), parent = ?current, reason, stored, "work: batch stop");
+        self.repaint_batch(id).await;
+        let Some(main) = self.main else { return };
+        let sprint = batch.map(|b| b.sprint_name).unwrap_or_default(); // silent-ok: name only decorates the line
+        let at = current.map(|p| format!(" WI #{p}")).unwrap_or_default(); // silent-ok: None = no card started yet, no id shown
+        let link = thread.map(|t| format!(" · <#{t}>")).unwrap_or_default(); // silent-ok: None = the card opened no thread, no link shown
+        self.say(
+            main,
+            &t!(
+                th: format!("⏸ {sprint}: หยุดรันทั้งหมดที่{at} — {reason}{link}"),
+                en: format!("⏸ {sprint}: run all stopped at{at} — {reason}{link}")
+            ),
+        )
+        .await;
+    }
+
     /// The parent title the ✏️ modal prefills: the cached one, else AzDO's.
     async fn approval_title(&self, row: &Approval) -> String {
         let cached = self
@@ -4378,6 +4812,9 @@ impl Work {
 
     /// ✅ / ✏️ / ❌ on an approval card and the ✏️ modal submit (`saengharness:work:<verb>:<id>`).
     pub async fn click(self: &Arc<Self>, mut click: Click) {
+        if let Some((verb, id)) = approval::parse_batch_custom_id(&click.custom_id) {
+            return self.batch_click(click, verb, id).await;
+        }
         let Some((verb, id)) = approval::parse_custom_id(&click.custom_id) else {
             tracing::warn!(custom_id = %click.custom_id, reason = "bad id", "work: approval clicked");
             if let Err(e) = self.queue.out().defer_update(&click.interaction).await {

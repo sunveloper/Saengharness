@@ -133,6 +133,27 @@ leaves it alone (owner 2026-11-20).
     `a_second_work_now_supersedes_and_the_old_card_answers_already`,
     `a_double_approve_runs_the_group_once`,
     `the_automatic_loop_skips_cards_pending_owner_approval`; `commands::a_work_approval_click_reaches_the_work_feature`.
+  - Sprint batch (owner 2026-12-09, design [work-sprint-batch](designs/work-sprint-batch.md)):
+    after a sprint's last posted card, `post_batch` posts one summary per sprint (current, then
+    next; none for a sprint with 0 posted cards): `### 📦 <sprint> (<dates>) — <n> การ์ด`, one
+    `• WI #<parent> <title>` per card (`approval::batch_lines`, stored in the row as `lines`), a
+    status line and one button. An older `open`/`stopped` batch of the same `sprint_path` turns
+    `superseded` first (repainted `⏭️`, no button). Custom ids
+    `saengharness:work:batch:<run|stop|resume>:<batch_id>` (`approval::parse_batch_custom_id`,
+    checked first in `Work::click`; router untouched). Statuses `open` (▶️ รันทั้งหมด) | `running`
+    (`⏳ k/n · WI #P`, ⏹) | `stopping` (`⏹ จะหยุดหลัง WI #P`) | `stopped` (`⏸ <reason>`, ▶️ ทำต่อ) | `done`
+    (`✅ <sprint>: k/n`) | `superseded`. ▶️/Resume: `batch_cas(open|stopped -> running)`, spawn
+    `run_batch`: per approval id in order, re-read the batch (`stopping` -> `stopped`, reason
+    `stopped by owner`), skip a card not `open` (rejected/superseded/approved by hand) without
+    stopping, else `approval_cas(open -> approved)`, repaint card, `set_batch_current`,
+    `run_approval` (takes `poll_lock` itself). Judge (`work::batch_outcome`) on the card's child
+    rows written since the card started: `codes_review|deploying|done` = clean; `failed|stale` or
+    any other status = `WI #c failed: <note>`; `waiting_details|waiting_answer` = `WI #c waiting for
+    an answer`; approval back to `open` (start failure) = failed. A non-clean card stops the batch
+    (`stopped`, `stop_reason`, summary with ▶️ Resume, one main line `⏸ <sprint>: หยุดรันทั้งหมดที่
+    WI #P — <reason> · <#thread>`); later cards stay `open`. ⏹: `running -> stopping`, the running
+    card finishes. `recover`: `running|stopping` -> `stopped` (`bot restarted`), repainted. Tests
+    `daily_work::batch_*`.
 - The automatic loop keeps its rule: `AZDO_AUTO_STATES` only, `AZDO_AUTO_CREATOR`, one run per
   `rev`. D4: it skips a target on an `open` approval card (`Store::open_approval_children`, INFO
   `work: card skipped` reason `pending owner approval`) or whose row has a `group_id` (reason
@@ -383,6 +404,11 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   Store: `approval_open`, `open_approvals`, `open_approval_children`, `insert_approval`, `approval`,
   `set_approval_message`, `approval_cas`, `set_approval_edit`, `approved_for`, `group_rows`),
   `branch_seq(day, scope, seq)`,
+  `azdo_work_batches(id, sprint_path, sprint_name, approval_ids JSON, lines, channel_id, message_id,
+  status, current_approval, stop_reason, created_at, updated_at)` (`work::BATCH_SCHEMA`, the last
+  `bot::MIGRATIONS` step; Store: `insert_batch`,
+  `batch`, `batches_open`, `batches_with_status`, `set_batch_message`, `batch_cas`,
+  `set_batch_current`),
   `work_state(id = 1, poll_enabled)` (unread since ROADMAP §5.3; the switch is `loop_switch` `work`).
 
 ## Settings (`[azdo]`, env-style `AZDO_*`)
@@ -529,7 +555,9 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   `work: group in code review` (parent, children, sha, branch), `work: group fix round` (parent,
   targets, attempts), `work: group done` (parent, children), `work: card skipped`
   (reason `pending owner approval` | `owner group` | `a watcher already ran it this poll`), `work: cards skipped, creator
-  filter`, `work: branch cut`, `work: turn start`, `work: committed`, `work: merged`,
+  filter`, `work: batch summary|superseded|clicked|start|card|card skipped|stop|done` (batch,
+  sprint, approval, parent, k, n, reason); ERROR `work: batch row write failed` /
+  `batch summary not posted` / `batch row unreadable` (with `next=`), `work: branch cut`, `work: turn start`, `work: committed`, `work: merged`,
   `work: card in code review`, `work: card impediment`, `work: card done`, `work: attempts
   exhausted`, `work: batch ranked`, `work: group settling`, `work: settle window reset`,
   `work: card stale`, `work: poll switched`, `work: card waiting for details`, `work: card details

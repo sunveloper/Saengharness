@@ -6115,3 +6115,453 @@ async fn deploy_command_rearms_a_failed_row() {
         r.texts()
     );
 }
+
+// ── `!work now` sprint batch: run all / stop / resume (docs/designs/work-sprint-batch.md) ──
+
+fn batch_row(id: i64, status: &str, note: Option<&str>) -> work::Row {
+    work::Row {
+        work_item_id: id,
+        rev: 1,
+        title: "t".into(),
+        work_item_type: "Task".into(),
+        status: status.into(),
+        thread_id: None,
+        branch_name: None,
+        note: note.map(str::to_owned),
+        sha: None,
+        attempts: 0,
+        last_comment_id: 0,
+        group_id: Some(7),
+    }
+}
+
+#[test]
+fn batch_outcome_judges_every_row_status() {
+    use work::BatchOutcome::{Clean, Failed, Parked};
+    for s in [work::CODES_REVIEW, work::DEPLOYING, work::DONE] {
+        assert_eq!(work::batch_outcome(&[batch_row(42, s, None)]), Clean, "{s}");
+    }
+    assert_eq!(work::batch_outcome(&[]), Clean, "every child was Done");
+    for s in [work::WAITING_DETAILS, work::WAITING_ANSWER] {
+        assert_eq!(
+            work::batch_outcome(&[
+                batch_row(42, work::CODES_REVIEW, None),
+                batch_row(43, s, None)
+            ]),
+            Parked("WI #43 waiting for an answer".into()),
+            "{s}"
+        );
+    }
+    assert_eq!(
+        work::batch_outcome(&[batch_row(
+            42,
+            work::FAILED,
+            Some("no changes in working tree")
+        )]),
+        Failed("WI #42 failed: no changes in working tree".into())
+    );
+    assert_eq!(
+        work::batch_outcome(&[batch_row(42, work::STALE, None)]),
+        Failed("WI #42 failed: stale".into())
+    );
+    assert_eq!(
+        work::batch_outcome(&[
+            batch_row(42, work::WAITING_ANSWER, None),
+            batch_row(43, work::IMPLEMENTING, None)
+        ]),
+        Failed("WI #43 failed: implementing".into()),
+        "failed wins over parked; an unfinished row is not clean"
+    );
+}
+
+#[test]
+fn batch_custom_ids_round_trip() {
+    use work::approval::{BatchVerb, batch_custom_id, parse_batch_custom_id, parse_custom_id};
+    for verb in [BatchVerb::Run, BatchVerb::Stop, BatchVerb::Resume] {
+        let id = batch_custom_id(verb, 5);
+        assert_eq!(parse_batch_custom_id(&id), Some((verb, 5)));
+        assert_eq!(parse_custom_id(&id), None, "not an approval verb");
+    }
+    assert_eq!(parse_batch_custom_id("saengharness:work:approve:1"), None);
+    assert_eq!(parse_batch_custom_id("saengharness:work:batch:go:1"), None);
+}
+
+/// The summaries posted (messages without an embed whose text starts with the batch header).
+fn batch_summaries(r: &Rig) -> Vec<bot::out::Message> {
+    r.discord
+        .lock()
+        .sent
+        .iter()
+        .filter(|(_, m)| m.embeds.is_empty() && m.content.starts_with("### 📦"))
+        .map(|(_, m)| m.clone())
+        .collect()
+}
+
+fn batch_message(r: &Rig, batch: i64) -> u64 {
+    r.store
+        .batch(batch)
+        .and_then(|b| b.message_id)
+        .expect("summary posted")
+}
+
+fn batch_click(verb: &str, batch: i64, message: u64) -> bot::router::Click {
+    work_click(&format!("batch:{verb}"), batch, message, &[])
+}
+
+/// The newest edit of message `id`.
+fn last_edit_of(r: &Rig, id: u64) -> bot::out::Edit {
+    r.discord
+        .lock()
+        .edits
+        .iter()
+        .rev()
+        .find(|(m, _)| *m == id)
+        .map(|(_, e)| e.clone())
+        .expect("an edit of the message")
+}
+
+/// One summary per sprint, right after that sprint's cards, current sprint first.
+#[tokio::test]
+async fn batch_summary_per_sprint_follows_its_cards_in_sprint_order() {
+    let fake = sprint_server(false, both_sprints());
+    let r = rig(team_cfg(&fake.url), Host::new(|_, _| panic!("no turn")));
+    work_now(&r).await;
+    let order: Vec<String> = r
+        .discord
+        .lock()
+        .sent
+        .iter()
+        .filter(|(c, _)| *c == MAIN)
+        .filter_map(|(_, m)| match m.embeds.first() {
+            Some(e) => e.title.clone(),
+            None => m
+                .content
+                .lines()
+                .next()
+                .filter(|l| l.starts_with("### 📦"))
+                .map(str::to_owned),
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "📋 WI #7 Feature",
+            "### 📦 Sp 7 (30 Nov - 11 Dec) — 1 การ์ด",
+            "📋 WI #8 Next feature",
+            "### 📦 Sp 8 (14 Dec - 25 Dec) — 1 การ์ด",
+        ],
+        "{}",
+        r.texts()
+    );
+    let summaries = batch_summaries(&r);
+    assert!(
+        summaries[0].content.contains("• WI #7 Feature"),
+        "{}",
+        summaries[0].content
+    );
+    assert_eq!(
+        fake::button_ids(&summaries[0].components),
+        ["saengharness:work:batch:run:1"]
+    );
+    let (a, b) = (r.store.batch(1).unwrap(), r.store.batch(2).unwrap());
+    assert_eq!(
+        (
+            a.sprint_path.as_str(),
+            a.approval_ids.clone(),
+            a.status.as_str()
+        ),
+        (CUR, vec![1], "open")
+    );
+    assert_eq!(
+        (b.sprint_path.as_str(), b.approval_ids.clone()),
+        (NEXT, vec![2])
+    );
+}
+
+/// Three solo cards 60, 61, 62 in one sprint (the pinned `Proj\Sprint 1`).
+fn batch_board() -> Board {
+    Board {
+        assigned: vec![60, 61, 62],
+        children: vec![],
+        items: vec![
+            wi(60, "First card", "New", None),
+            wi(61, "Second card", "New", None),
+            wi(62, "Third card", "New", None),
+        ],
+        comments: vec![],
+    }
+}
+
+/// A host that codes every card except `skip` (no file change = the card fails) and answers
+/// `gate` cards with a `SAENGHARNESS_GATE` line; `hook` runs inside each turn.
+fn batch_host(
+    clone: &Path,
+    skip: Option<i64>,
+    gate: Option<i64>,
+    hook: impl Fn(&str) + Send + Sync + 'static,
+) -> Arc<Host> {
+    let dir = clone.to_path_buf();
+    let n = Arc::new(Mutex::new(0u32));
+    Host::new(move |prompt, _| {
+        hook(prompt);
+        if gate.is_some_and(|g| prompt.contains(&format!("WI #{g}"))) {
+            return "SAENGHARNESS_GATE {\"question\": \"which endpoint?\", \"options\": [\"A\", \"B\"]}".into();
+        }
+        if skip.is_some_and(|s| prompt.contains(&format!("WI #{s}"))) {
+            return "ทำเสร็จแล้ว".into();
+        }
+        let mut n = n.lock().unwrap();
+        *n += 1;
+        std::fs::write(dir.join(format!("apps/api/batch{n}.txt")), "code\n").unwrap();
+        "ทำเสร็จแล้ว".into()
+    })
+}
+
+/// The card ids of the work turns, in call order.
+fn batch_turns(host: &Host) -> Vec<i64> {
+    host.calls()
+        .iter()
+        .filter_map(|c| {
+            [60, 61, 62]
+                .into_iter()
+                .find(|id| c.1.contains(&format!("WI #{id}")))
+        })
+        .collect()
+}
+
+async fn run_all(r: &Rig, verb: &str) {
+    let msg = batch_message(r, 1);
+    r.work.click(batch_click(verb, 1, msg)).await;
+    r.work.join_background().await;
+}
+
+fn approval_statuses(r: &Rig) -> Vec<String> {
+    (1..=3)
+        .map(|a| r.store.approval(a).unwrap().status)
+        .collect()
+}
+
+/// ▶️ runs every open card in card order, one turn each; the batch ends `done` with `3/3`.
+#[tokio::test]
+async fn batch_run_all_runs_every_card_in_order() {
+    let (_tmp, clone) = repo();
+    let fake = server(batch_board());
+    let host = batch_host(&clone, None, None, |_| {});
+    let r = rig(auto_cfg(&fake.url, &clone), host.clone());
+    work_now(&r).await;
+    assert_eq!(r.store.batch(1).unwrap().approval_ids, [1, 2, 3]);
+    run_all(&r, "run").await;
+    assert_eq!(batch_turns(&host), [60, 61, 62]);
+    assert_eq!(approval_statuses(&r), ["approved"; 3]);
+    for id in [60, 61, 62] {
+        assert_eq!(r.store.get(id).unwrap().status, work::CODES_REVIEW);
+    }
+    assert_eq!(r.store.batch(1).unwrap().status, "done");
+    let edit = last_edit_of(&r, batch_message(&r, 1));
+    assert!(
+        edit.content
+            .as_deref()
+            .unwrap()
+            .contains("✅ Sprint 1: รันแล้ว 3/3 การ์ด"),
+        "{:?}",
+        edit.content
+    );
+    assert!(edit.components.unwrap().is_empty());
+    // A second ▶️ on a finished batch starts nothing.
+    run_all(&r, "run").await;
+    assert_eq!(host.calls().len(), 3);
+}
+
+/// A failed card stops the batch; the later card stays `open`; the main channel names the card.
+#[tokio::test]
+async fn batch_failed_card_stops_and_later_cards_stay_open() {
+    let (_tmp, clone) = repo();
+    let fake = server(batch_board());
+    let host = batch_host(&clone, Some(61), None, |_| {});
+    let r = rig(auto_cfg(&fake.url, &clone), host.clone());
+    work_now(&r).await;
+    run_all(&r, "run").await;
+    assert_eq!(batch_turns(&host), [60, 61]);
+    assert_eq!(approval_statuses(&r), ["approved", "approved", "open"]);
+    let b = r.store.batch(1).unwrap();
+    assert_eq!(
+        (b.status.as_str(), b.stop_reason.as_deref()),
+        ("stopped", Some("WI #61 failed: no changes in working tree"))
+    );
+    let edit = last_edit_of(&r, batch_message(&r, 1));
+    assert_eq!(
+        fake::button_ids(&edit.components.unwrap()),
+        ["saengharness:work:batch:resume:1"]
+    );
+    assert!(
+        r.texts()
+            .contains("⏸ Sprint 1: หยุดรันทั้งหมดที่ WI #61 — WI #61 failed"),
+        "{}",
+        r.texts()
+    );
+}
+
+/// A parked card (waits for the owner's answer) stops the batch.
+#[tokio::test]
+async fn batch_parked_card_stops_the_batch() {
+    let (_tmp, clone) = repo();
+    let fake = server(batch_board());
+    let mut cfg = auto_cfg(&fake.url, &clone);
+    cfg.auto_answer = false;
+    let host = batch_host(&clone, None, Some(60), |_| {});
+    let r = rig(cfg, host.clone());
+    work_now(&r).await;
+    run_all(&r, "run").await;
+    assert_eq!(batch_turns(&host), [60]);
+    assert_eq!(r.store.get(60).unwrap().status, work::WAITING_ANSWER);
+    assert_eq!(approval_statuses(&r), ["approved", "open", "open"]);
+    let b = r.store.batch(1).unwrap();
+    assert_eq!(
+        (b.status.as_str(), b.stop_reason.as_deref()),
+        ("stopped", Some("WI #60 waiting for an answer"))
+    );
+}
+
+/// ⏹ while a card runs: that card finishes, no further card starts.
+#[tokio::test]
+async fn batch_stop_mid_run_stops_after_the_current_card() {
+    let (_tmp, clone) = repo();
+    let fake = server(batch_board());
+    let (tmp, store) = store();
+    let seen = store.clone();
+    // The ⏹ click's compare-and-set, made while the first card's turn runs.
+    let host = batch_host(&clone, None, None, move |_| {
+        seen.batch_cas(1, "running", "stopping", None);
+    });
+    let r = rig_on(auto_cfg(&fake.url, &clone), host.clone(), store, tmp);
+    work_now(&r).await;
+    run_all(&r, "run").await;
+    assert_eq!(batch_turns(&host), [60]);
+    assert_eq!(r.store.get(60).unwrap().status, work::CODES_REVIEW);
+    assert_eq!(approval_statuses(&r), ["approved", "open", "open"]);
+    let b = r.store.batch(1).unwrap();
+    assert_eq!(
+        (b.status.as_str(), b.stop_reason.as_deref()),
+        ("stopped", Some("stopped by owner"))
+    );
+}
+
+/// The ⏹ button itself: `running -> stopping`, the summary says it stops after the current card;
+/// ⏹ on a batch that is not running answers and changes nothing.
+#[tokio::test]
+async fn batch_stop_click_marks_a_running_batch_stopping() {
+    let fake = server(approval_board());
+    let r = rig(cfg(&fake.url), Host::new(|_, _| panic!("no turn")));
+    work_now(&r).await;
+    let msg = batch_message(&r, 1);
+    r.work.click(batch_click("stop", 1, msg)).await;
+    assert_eq!(r.store.batch(1).unwrap().status, "open");
+    assert!(r.store.batch_cas(1, "open", "running", None));
+    r.work.click(batch_click("stop", 1, msg)).await;
+    r.work.join_background().await;
+    assert_eq!(r.store.batch(1).unwrap().status, "stopping");
+    let edit = last_edit_of(&r, msg);
+    assert!(edit.content.unwrap().contains("⏹ กำลังหยุด"));
+    assert!(edit.components.unwrap().is_empty());
+}
+
+/// ▶️ Resume after a stop runs only the cards still open.
+#[tokio::test]
+async fn batch_resume_runs_only_the_remaining_open_cards() {
+    let (_tmp, clone) = repo();
+    let fake = server(batch_board());
+    let mut cfg = auto_cfg(&fake.url, &clone);
+    cfg.auto_answer = false;
+    let host = batch_host(&clone, None, Some(61), |_| {});
+    let r = rig(cfg, host.clone());
+    work_now(&r).await;
+    run_all(&r, "run").await;
+    assert_eq!(batch_turns(&host), [60, 61]);
+    assert_eq!(r.store.batch(1).unwrap().status, "stopped");
+    run_all(&r, "resume").await;
+    assert_eq!(batch_turns(&host), [60, 61, 62], "only 62 ran on resume");
+    assert_eq!(approval_statuses(&r), ["approved"; 3]);
+    assert_eq!(r.store.batch(1).unwrap().status, "done");
+}
+
+/// A card the owner rejected by hand is skipped and does not stop the batch.
+#[tokio::test]
+async fn batch_skips_a_card_rejected_by_hand() {
+    let (_tmp, clone) = repo();
+    let fake = server(batch_board());
+    let host = batch_host(&clone, None, None, |_| {});
+    let r = rig(auto_cfg(&fake.url, &clone), host.clone());
+    work_now(&r).await;
+    r.work
+        .click(work_click("reject", 2, card_message(&r, 2), &[]))
+        .await;
+    run_all(&r, "run").await;
+    assert_eq!(batch_turns(&host), [60, 62]);
+    assert_eq!(approval_statuses(&r), ["approved", "rejected", "approved"]);
+    assert_eq!(r.store.batch(1).unwrap().status, "done");
+}
+
+/// A new `!work now` supersedes the sprint's older summary: repainted, buttons gone, ▶️ on it
+/// starts nothing.
+#[tokio::test]
+async fn batch_new_work_now_supersedes_the_old_batch() {
+    let fake = server(approval_board());
+    let r = rig(cfg(&fake.url), Host::new(|_, _| panic!("no turn")));
+    work_now(&r).await;
+    let old = batch_message(&r, 1);
+    work_now(&r).await;
+    assert_eq!(r.store.batch(1).unwrap().status, "superseded");
+    assert_eq!(r.store.batch(2).unwrap().status, "open");
+    let edit = last_edit_of(&r, old);
+    assert!(edit.content.unwrap().contains("⏭️"));
+    assert!(edit.components.unwrap().is_empty());
+    r.work.click(batch_click("run", 1, old)).await;
+    r.work.join_background().await;
+    assert_eq!(r.store.batch(1).unwrap().status, "superseded");
+}
+
+/// The batch table is a `bot::MIGRATIONS` step: a db at the version before it gains the table.
+#[test]
+fn batch_table_migrates_onto_an_existing_db() {
+    let tmp = crate::scratch::Scratch::new();
+    let path = tmp.path().join("bot.db");
+    let steps = bot::MIGRATIONS.steps;
+    let at = steps
+        .iter()
+        .position(|s| *s == work::BATCH_SCHEMA)
+        .expect("batch step shipped");
+    let before = common::store::Migrations {
+        crate_name: bot::MIGRATIONS.crate_name,
+        steps: &steps[..at],
+    };
+    drop(common::store::open(&path, &[before]).unwrap());
+    let store = Store::new(common::store::open(&path, &[bot::MIGRATIONS]).unwrap());
+    let id = store.insert_batch(CUR, "Sp 7", &[1, 2], "lines").unwrap();
+    assert_eq!(store.batch(id).unwrap().approval_ids, [1, 2]);
+}
+
+/// A restart turns a `running` batch into `stopped` (`bot restarted`) with ▶️ Resume.
+#[tokio::test]
+async fn batch_restart_turns_running_into_stopped() {
+    let fake = server(approval_board());
+    let r = rig(cfg(&fake.url), Host::new(|_, _| panic!("no turn")));
+    work_now(&r).await;
+    assert!(r.store.batch_cas(1, "open", "running", None));
+    let again = rig_on(
+        cfg(&fake.url),
+        Host::new(|_, _| panic!("no turn")),
+        r.store.clone(),
+        crate::scratch::Scratch::new(),
+    );
+    Arc::clone(&again.work).recover().await;
+    let b = r.store.batch(1).unwrap();
+    assert_eq!(
+        (b.status.as_str(), b.stop_reason.as_deref()),
+        ("stopped", Some("bot restarted"))
+    );
+    let edit = last_edit_of(&again, batch_message(&r, 1));
+    assert_eq!(
+        fake::button_ids(&edit.components.unwrap()),
+        ["saengharness:work:batch:resume:1"]
+    );
+}
