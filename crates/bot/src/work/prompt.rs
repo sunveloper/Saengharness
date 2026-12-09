@@ -693,6 +693,16 @@ pub fn echo() -> String {
     .to_owned()
 }
 
+/// W18 (docs/designs/work-auto-batch.md D4 step 3): appended to the implementation prompt of a
+/// batch's 2nd+ parent. `earlier` = the parents already committed on the branch.
+pub fn batch_note(earlier: &[i64]) -> String {
+    let list: Vec<String> = earlier.iter().map(|p| format!("WI #{p}")).collect();
+    format!(
+        "\n\n<batch_context>\nThis branch already holds the finished, committed work of {} from earlier in this session. That work is done: do not revert, rewrite or redo it, and do not touch it unless this card explicitly needs a change there. Only implement the card(s) of this prompt.\n</batch_context>",
+        list.join(", ")
+    )
+}
+
 /// The commit subject's title part is cut here so the whole line stays near git's 72-char norm.
 pub const SUBJECT_TITLE_MAX: usize = 72;
 

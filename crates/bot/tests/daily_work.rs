@@ -3791,6 +3791,231 @@ async fn the_rank_turn_orders_the_parents() {
     assert!(prompts[1].contains("(WI #7)"), "{}", prompts[1]);
 }
 
+// ── W18 (docs/designs/work-auto-batch.md D4-D6): one poll's parents run as one batch ──
+
+/// Parents 7 and 8 with my New children 42 (of 7) and 52 (of 8).
+fn two_parents() -> Board {
+    parents_board(
+        &[(7, "Feature A"), (8, "Feature B")],
+        &[(42, 7, "New"), (52, 8, "New")],
+    )
+}
+
+/// Each implementation turn writes `apps/api/p<parent>.txt`; a parent in `fail` answers an
+/// error result after writing. The sync-docs turn writes `apps/api/NOTES.md`.
+fn parents_batch_host(clone: &Path, fail: &'static [i64]) -> Arc<Host> {
+    let dir = clone.to_path_buf();
+    Host::new(move |prompt, _| {
+        if prompt == common::rule_hook::sync_docs::PROMPT {
+            std::fs::write(dir.join("apps/api/NOTES.md"), "learned\n").unwrap();
+            return "docs updated".into();
+        }
+        let pid = [7, 8]
+            .into_iter()
+            .find(|p| prompt.contains(&format!("(WI #{p})")))
+            .expect("an implementation prompt");
+        std::fs::write(dir.join(format!("apps/api/p{pid}.txt")), "code\n").unwrap();
+        if fail.contains(&pid) {
+            "❌ backend crashed".into()
+        } else {
+            "done".into()
+        }
+    })
+}
+
+fn batch_cfg(url: &str, clone: &Path, more: &[(&str, &str)]) -> Config {
+    let mut keys = vec![("AZDO_MAX_CARDS_PER_POLL", "2")];
+    keys.extend_from_slice(more);
+    auto_cfg_more(url, clone, &keys)
+}
+
+fn merges_on_main(clone: &Path) -> usize {
+    git(clone, &["rev-list", "--merges", "--count", "origin/main"])
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn two_parents_in_one_poll_run_as_one_batch() {
+    let (_tmp, clone) = repo();
+    let fake = link_server(two_parents(), None);
+    let host = parents_batch_host(&clone, &[]);
+    let cfg = batch_cfg(
+        &fake.url,
+        &clone,
+        &[SYNC_ON, ("AZDO_DEPLOY_PIPELINE_ID", "2014")],
+    );
+    let r = rig(cfg, host.clone());
+    let summary = r.work.poll_at(true, work::mono_now(), thu()).await;
+    assert!(summary.contains("เริ่มทำการ์ด 2 ใบ"), "{summary}");
+    let threads = r.discord.lock().opened_threads.clone();
+    assert_eq!(threads.len(), 1, "one thread: {threads:?}");
+    assert!(threads[0].1.starts_with("[WI-7 +1]"), "{threads:?}");
+    let prompts = impl_prompts(&host);
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    assert!(!prompts[0].contains("<batch_context>"), "{}", prompts[0]);
+    assert!(
+        prompts[1].contains("<batch_context>") && prompts[1].contains("WI #7"),
+        "{}",
+        prompts[1]
+    );
+    let sync_turns = host
+        .calls()
+        .iter()
+        .filter(|c| c.1 == common::rule_hook::sync_docs::PROMPT)
+        .count();
+    assert_eq!(sync_turns, 1, "one sync-docs turn for the batch");
+    let subjects = git(
+        &clone,
+        &["log", "--format=%s", "origin/main^1..origin/main^2"],
+    );
+    let subjects: Vec<&str> = subjects.lines().collect();
+    assert_eq!(
+        subjects.len(),
+        3,
+        "two parent commits + one docs commit: {subjects:?}"
+    );
+    assert_eq!(subjects[0], "docs: sync docs (WI #7, #8)");
+    assert!(subjects[1].contains("Feature B"), "{subjects:?}");
+    assert!(subjects[2].contains("Feature A"), "{subjects:?}");
+    let body = git(&clone, &["log", "-1", "--format=%b", "origin/main^2^"]);
+    assert!(body.starts_with("#8 #52\n"), "{body}");
+    assert_eq!(merges_on_main(&clone), 1, "one merge, one push of main");
+    let merge = git(&clone, &["log", "-1", "--format=%B", "origin/main"]);
+    assert!(merge.contains("#7 #42 #8 #52"), "{merge}");
+    let merge_sha = git(&clone, &["rev-parse", "origin/main"]).trim().to_owned();
+    let links = artifact_links(&fake);
+    let linked: Vec<i64> = links.iter().map(|(id, _)| *id).collect();
+    for id in [7, 42, 8, 52] {
+        assert!(linked.contains(&id), "{links:?}");
+    }
+    assert!(
+        links.iter().all(|(_, url)| url.ends_with(&merge_sha)),
+        "{links:?}"
+    );
+    let (a, b) = (r.store.get(42).unwrap(), r.store.get(52).unwrap());
+    for (row, group) in [(&a, 7), (&b, 8)] {
+        assert_eq!(row.status, work::DEPLOYING, "{row:?}");
+        assert_eq!(row.group_id, Some(group), "{row:?}");
+    }
+    assert_eq!(a.sha, b.sha, "one sha");
+    assert_eq!(a.note, b.note, "one merge sha");
+    assert_eq!(a.thread_id, b.thread_id, "one thread");
+}
+
+#[tokio::test]
+async fn a_failed_second_parent_is_dropped_and_the_first_still_merges() {
+    let (_tmp, clone) = repo();
+    let fake = server(two_parents());
+    let host = parents_batch_host(&clone, &[8]);
+    let r = rig(batch_cfg(&fake.url, &clone, &[]), host.clone());
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    assert_eq!(r.store.get(42).unwrap().status, work::CODES_REVIEW);
+    let failed = r.store.get(52).unwrap();
+    assert_eq!(failed.status, work::FAILED, "{failed:?}");
+    assert_eq!(failed.note.as_deref(), Some("implementation errored"));
+    assert_eq!(merges_on_main(&clone), 1);
+    let files = git(&clone, &["ls-tree", "-r", "--name-only", "origin/main"]);
+    assert!(files.contains("apps/api/p7.txt"), "{files}");
+    assert!(!files.contains("apps/api/p8.txt"), "{files}");
+    assert!(
+        !clone.join("apps/api/p8.txt").exists(),
+        "the failed parent's edits are gone"
+    );
+    let count = git(
+        &clone,
+        &["rev-list", "--count", "origin/main^1..origin/main^2"],
+    );
+    assert_eq!(count.trim(), "1");
+    assert!(
+        writes_on(&fake.requests(), 52)
+            .iter()
+            .all(|w| w != "link" && w != "state:Code Review")
+    );
+}
+
+#[tokio::test]
+async fn a_batch_whose_parents_all_fail_merges_and_pushes_nothing() {
+    let (_tmp, clone) = repo();
+    let fake = server(two_parents());
+    let host = parents_batch_host(&clone, &[7, 8]);
+    let r = rig(batch_cfg(&fake.url, &clone, &[]), host.clone());
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    for id in [42, 52] {
+        assert_eq!(r.store.get(id).unwrap().status, work::FAILED);
+    }
+    assert_eq!(merges_on_main(&clone), 0, "no merge");
+    assert_eq!(
+        git(&clone, &["rev-list", "--count", "origin/main"]).trim(),
+        "1"
+    );
+    assert!(
+        !git(&clone, &["branch", "-r"]).contains("origin/feature/"),
+        "no branch push"
+    );
+    assert_eq!(
+        git(&clone, &["status", "--porcelain"]).trim(),
+        "",
+        "clean tree"
+    );
+}
+
+#[tokio::test]
+async fn batch_parents_off_runs_each_parent_on_its_own() {
+    let (_tmp, clone) = repo();
+    let fake = server(two_parents());
+    let host = parents_batch_host(&clone, &[]);
+    let cfg = batch_cfg(&fake.url, &clone, &[("AZDO_BATCH_PARENTS", "false")]);
+    let r = rig(cfg, host.clone());
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    assert_eq!(r.discord.lock().opened_threads.len(), 2, "two threads");
+    assert_eq!(merges_on_main(&clone), 2, "two merges");
+    let (a, b) = (r.store.get(42).unwrap(), r.store.get(52).unwrap());
+    assert_eq!(a.status, work::CODES_REVIEW);
+    assert_eq!(b.status, work::CODES_REVIEW);
+    assert_ne!(a.thread_id, b.thread_id);
+    assert!(
+        impl_prompts(&host)
+            .iter()
+            .all(|p| !p.contains("<batch_context>"))
+    );
+}
+
+#[tokio::test]
+async fn a_batch_thread_is_deleted_only_once_every_row_sharing_it_is_done() {
+    let (tmp, store) = store();
+    let (fake, board) = live_board(parents_board(
+        &[(7, "Feature A"), (8, "Feature B")],
+        &[(42, 7, "Done"), (52, 8, "Code Review")],
+    ));
+    for (id, group) in [(42, 7), (52, 8)] {
+        store.upsert(&card(id), work::CODES_REVIEW);
+        store
+            .update(
+                id,
+                &Patch {
+                    thread_id: Some(555),
+                    group_id: Some(group),
+                    ..Patch::default()
+                },
+            )
+            .unwrap();
+    }
+    let host = Host::new(|_, _| panic!("no turn: nothing new to work on"));
+    let r = rig_on(cfg_with(&fake.url, &[]), host, store, tmp);
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    assert_eq!(r.store.get(42).unwrap().status, work::DONE);
+    assert!(
+        r.discord.lock().deleted_channels.is_empty(),
+        "52 still holds the thread"
+    );
+    set_state(&board, 52, "Done", 2);
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    assert_eq!(r.store.get(52).unwrap().status, work::DONE);
+    assert_eq!(r.discord.lock().deleted_channels, [555]);
+}
+
 /// The card came back as `Impediment` at `rev`; `auto_board` already carries comment 10.
 fn impediment_board(rev: i64) -> Board {
     let mut board = auto_board("Impediment", CREATOR);

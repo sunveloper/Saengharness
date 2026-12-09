@@ -1,7 +1,9 @@
 # Automatic `!work` loop: one run per parent, one thread and one merge per poll
 
 Owner 2026-12-09 (gate answer to "how does `!work on` differ from `!work now`", items 1 and 3).
-Status: proposed. Feature doc: [daily-work](../daily-work.md). Related:
+Status: implemented (W17 steps 1, W18 steps 2-3, 2026-12-10; `Work::run_parent_batch`, local
+commits dropped with `git::discard_uncommitted` rather than `discard_to`, which would also drop the
+earlier parents' commits). Feature doc: [daily-work](../daily-work.md). Related:
 [work-now-approval](work-now-approval.md) (its D4 "auto loop unchanged" is replaced by this doc).
 
 ## Request

@@ -213,6 +213,8 @@ pub struct Config {
     pub sync_docs_turn: bool,
     /// W13: delete a card's thread once `watch_reviews` sees it Done (a group: its last child).
     pub delete_thread_on_done: bool,
+    /// W18: one poll's 2+ automatic parents run as one batch ([`Work::run_parent_batch`]).
+    pub batch_parents: bool,
     /// ROADMAP3 M4: fetch + ff-only pull of every workspace repo before a card ([`git::sync_workspace`]).
     pub sync_wrapper_repos: bool,
     pub work_hours: String,
@@ -327,6 +329,7 @@ impl Config {
             commit_fix_rounds: int(keys::AZDO_COMMIT_FIX_ROUNDS, 0, 3),
             sync_docs_turn: s.bool(keys::AZDO_SYNC_DOCS_TURN),
             delete_thread_on_done: s.bool(keys::AZDO_DELETE_THREAD_ON_DONE),
+            batch_parents: s.bool(keys::AZDO_BATCH_PARENTS),
             work_hours: text(keys::AZDO_WORK_HOURS),
             work_days,
             utc_offset: s
@@ -1127,6 +1130,16 @@ impl Store {
             .map_err(|e| e.to_string())
     }
 
+    /// Every row holding `thread` (W18: a batch thread holds several parents' rows).
+    pub fn thread_rows(&self, thread: u64) -> Vec<Row> {
+        self.query(
+            &format!(
+                "SELECT {ROW_COLUMNS} FROM azdo_work_items WHERE thread_id = ?1 ORDER BY work_item_id"
+            ),
+            &[&(thread as i64)],
+        )
+    }
+
     /// The rows an approval of `group_id` (the parent id) started.
     pub fn group_rows(&self, group_id: i64) -> Vec<Row> {
         self.query(
@@ -1463,7 +1476,38 @@ pub fn mention_line(ids: &[i64]) -> String {
         .join(" ")
 }
 
+/// What [`Work::implement`] left for one run (one parent of a W18 batch).
+enum Step {
+    /// Committed locally on the run's branch: short `sha`, the diff `stat` and `full` text.
+    Committed {
+        sha: String,
+        stat: String,
+        full: String,
+    },
+    /// No commit: every row is failed, parked or already sent on; nothing of it is committed.
+    Dropped,
+}
+
 impl Run<'_> {
+    fn ids(&self) -> Vec<i64> {
+        self.targets.iter().map(|t| t.item.id).collect()
+    }
+
+    /// The highest Impediment round of the targets (0 = first run).
+    fn round(&self) -> i64 {
+        self.targets.iter().map(|t| t.attempts).max().unwrap_or(0)
+    }
+
+    /// D2: the owner's edited title names the commit and the branch slug of a group; else the
+    /// head's title.
+    fn title(&self) -> String {
+        self.group
+            .as_ref()
+            .and_then(|g| g.title.clone())
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| self.head.title.clone())
+    }
+
     /// [`mention_ids`] of this run: a group's head is the parent P, one card's is `parent`.
     fn mention_ids(&self) -> Vec<i64> {
         let parent = if self.group.is_some() {
@@ -1687,12 +1731,20 @@ fn help(cfg: &Config) -> String {
     let (max, settle) = (cfg.max_cards, cfg.settle.as_secs());
     let (deploy_every, stage) = (cfg.deploy_poll_seconds, &cfg.deploy_stage);
     let days = work_days_text(&cfg.work_days);
+    let batch = if cfg.batch_parents {
+        t!(
+            th: "; parent ทุกใบของรอบเดียวกันใช้ thread เดียวและ merge ครั้งเดียว",
+            en: "; one round's parents share one thread and one merge"
+        )
+    } else {
+        ""
+    };
     let lines = t!(
         th: format!(
-            "**`!work`** — งาน Azure DevOps ประจำวัน (ทำงานเองทั้งวงจร)\n- `!work` / `!work help` — คำสั่งทั้งหมด (ข้อความนี้)\n- `!work status` — สถานะการ์ดทั้งหมด\n- `!work now` — ส่งการ์ดขออนุมัติ 1 ใบต่อ parent เดี๋ยวนี้ (ข้ามเวลาทำงาน)\n- `!work on` / `!work off` — เปิด/ปิดรอบอัตโนมัติ (จำค่าไว้ข้าม restart) ขณะเปิด ทุก {poll}s ช่วง {hours} วัน {days} (UTC{utc:+}) รอบหนึ่ง: ตรวจการ์ด Code Review ว่าได้ Impediment ไหม, ทำการ์ดที่ค้างต่อ, แล้วเริ่มงานใหม่ตามกฎด้านล่างไม่เกิน {max} parent (child ที่เข้ากฎของ parent เดียวกันทำใน run เดียว; รอให้นิ่ง {settle}s ก่อน)\n  นอกเวลานั้นข้ามทั้งรอบ; การตรวจ deploy gate ทำทุก {deploy_every}s ทุกเวลา ไม่ว่าจะเปิดหรือปิด\n- `!work sync` — ดึง Sprint Taskboard จาก Azure Boards มาที่หน้า `/work`\n- `!work deploy <id>` — ตรวจ deploy gate ของการ์ดนั้นเดี๋ยวนี้: การ์ดนั้นและการ์ดของ commit เดียวกันกลับไปรอ (`deploying`) แล้วตรวจ CI 1 รอบทันที; การ์ดไป Code Review เมื่อ build ที่มี commit นี้ผ่าน stage `{stage}` เท่านั้น — คำสั่งนี้ไม่บังคับให้ผ่าน (build พังไม่ทำให้การ์ด fail)\n- `!work deploy` / `!work deploy last` — สั่ง pipeline รันใหม่บน commit ล่าสุดของ base branch (ของใครก็ได้; แม้ผ่านแล้วก็ได้ เช่น เพื่อ restart service)"
+            "**`!work`** — งาน Azure DevOps ประจำวัน (ทำงานเองทั้งวงจร)\n- `!work` / `!work help` — คำสั่งทั้งหมด (ข้อความนี้)\n- `!work status` — สถานะการ์ดทั้งหมด\n- `!work now` — ส่งการ์ดขออนุมัติ 1 ใบต่อ parent เดี๋ยวนี้ (ข้ามเวลาทำงาน)\n- `!work on` / `!work off` — เปิด/ปิดรอบอัตโนมัติ (จำค่าไว้ข้าม restart) ขณะเปิด ทุก {poll}s ช่วง {hours} วัน {days} (UTC{utc:+}) รอบหนึ่ง: ตรวจการ์ด Code Review ว่าได้ Impediment ไหม, ทำการ์ดที่ค้างต่อ, แล้วเริ่มงานใหม่ตามกฎด้านล่างไม่เกิน {max} parent (child ที่เข้ากฎของ parent เดียวกันทำใน run เดียว; รอให้นิ่ง {settle}s ก่อน){batch}\n  นอกเวลานั้นข้ามทั้งรอบ; การตรวจ deploy gate ทำทุก {deploy_every}s ทุกเวลา ไม่ว่าจะเปิดหรือปิด\n- `!work sync` — ดึง Sprint Taskboard จาก Azure Boards มาที่หน้า `/work`\n- `!work deploy <id>` — ตรวจ deploy gate ของการ์ดนั้นเดี๋ยวนี้: การ์ดนั้นและการ์ดของ commit เดียวกันกลับไปรอ (`deploying`) แล้วตรวจ CI 1 รอบทันที; การ์ดไป Code Review เมื่อ build ที่มี commit นี้ผ่าน stage `{stage}` เท่านั้น — คำสั่งนี้ไม่บังคับให้ผ่าน (build พังไม่ทำให้การ์ด fail)\n- `!work deploy` / `!work deploy last` — สั่ง pipeline รันใหม่บน commit ล่าสุดของ base branch (ของใครก็ได้; แม้ผ่านแล้วก็ได้ เช่น เพื่อ restart service)"
         ),
         en: format!(
-            "**`!work`** — daily Azure DevOps work (fully automatic)\n- `!work` / `!work help` — all commands (this text)\n- `!work status` — all cards' status\n- `!work now` — post one card per parent for you to confirm (ignores work hours)\n- `!work on` / `!work off` — turn the automatic loop on/off (saved across restarts). While on, every {poll}s during {hours} on {days} (UTC{utc:+}) one round checks Code Review cards for Impediment, resumes parked cards, then starts up to {max} parent(s) per the rule below (each parent's matching children in one run; they first wait {settle}s to settle)\n  Outside those hours the whole round is skipped; the deploy gate check runs every {deploy_every}s at any hour, on or off\n- `!work sync` — pull the Azure Boards Sprint Taskboards into the `/work` page\n- `!work deploy <id>` — check that card's deploy gate now: it and every card of the same commit go back to waiting (`deploying`) and one CI check runs at once; a card moves to Code Review only when a build containing its commit has stage `{stage}` green — the command never forces a pass (a failed build never fails a card)\n- `!work deploy` / `!work deploy last` — queue a new pipeline run of the newest base-branch commit (anyone's; also when already green, e.g. to restart the service)"
+            "**`!work`** — daily Azure DevOps work (fully automatic)\n- `!work` / `!work help` — all commands (this text)\n- `!work status` — all cards' status\n- `!work now` — post one card per parent for you to confirm (ignores work hours)\n- `!work on` / `!work off` — turn the automatic loop on/off (saved across restarts). While on, every {poll}s during {hours} on {days} (UTC{utc:+}) one round checks Code Review cards for Impediment, resumes parked cards, then starts up to {max} parent(s) per the rule below (each parent's matching children in one run; they first wait {settle}s to settle){batch}\n  Outside those hours the whole round is skipped; the deploy gate check runs every {deploy_every}s at any hour, on or off\n- `!work sync` — pull the Azure Boards Sprint Taskboards into the `/work` page\n- `!work deploy <id>` — check that card's deploy gate now: it and every card of the same commit go back to waiting (`deploying`) and one CI check runs at once; a card moves to Code Review only when a build containing its commit has stage `{stage}` green — the command never forces a pass (a failed build never fails a card)\n- `!work deploy` / `!work deploy last` — queue a new pipeline run of the newest base-branch commit (anyone's; also when already green, e.g. to restart the service)"
         )
     );
     format!("{lines}\n{}", pick_rule_text(cfg))
@@ -3112,12 +3164,24 @@ impl Work {
     /// ponytail: no running-job check (WorkHost has no is_running hook); a Done card runs no
     /// Work turn, but an owner chat job in that thread would lose its thread. Add a hook if it bites.
     async fn delete_done_thread(&self, ids: &[i64], thread: Option<u64>) -> bool {
+        // W18 D5: a thread shared by several parents (a batch) goes only once every row
+        // holding it is `done`.
+        let open: Vec<i64> = thread
+            .map(|t| self.store.thread_rows(t))
+            .unwrap_or_default() // silent-ok: no thread = no row to wait for; skipped below
+            .into_iter()
+            .filter(|r| r.status != DONE)
+            .map(|r| r.work_item_id)
+            .collect();
         let reason = if !self.cfg.delete_thread_on_done {
             Some("key off")
         } else if thread.is_none() {
             Some("no thread")
         } else if thread == self.main {
             Some("main channel")
+        } else if !open.is_empty() {
+            tracing::info!(ids = ?ids, thread = ?thread, open = ?open, "work: thread still shared by open rows");
+            Some("rows sharing the thread are not done")
         } else {
             None
         };
@@ -3366,9 +3430,32 @@ impl Work {
             }
         }
         let mut worked = 0;
-        for (parent, kids) in &ready {
-            self.work_parent(parent, kids).await;
-            worked += 1;
+        if self.cfg.batch_parents && ready.len() >= 2 {
+            // W18 D4: one batch (thread, session, branch, merge) for every ready parent.
+            let mut picked: Vec<(&WorkItem, Vec<Comment>, Vec<Target>)> = Vec::new();
+            for (parent, kids) in &ready {
+                let (comments, targets) = self.auto_targets(parent, kids).await;
+                picked.push((parent, comments, targets));
+            }
+            let runs: Vec<Run<'_>> = picked
+                .iter()
+                .map(|(parent, comments, targets)| Run {
+                    head: parent,
+                    parent: None,
+                    parent_comments: comments,
+                    targets: targets.clone(),
+                    owner_answer: None,
+                    group: Some(GroupEdit::default()),
+                    synced: None,
+                })
+                .collect();
+            worked = runs.len();
+            self.run_parent_batch(runs).await;
+        } else {
+            for (parent, kids) in &ready {
+                self.work_parent(parent, kids).await;
+                worked += 1;
+            }
         }
         tracing::info!(
             worked,
@@ -3406,6 +3493,25 @@ impl Work {
     /// caller's `poll_lock`): reads the comments, tags every child row with the parent as its
     /// group and runs them through [`Self::run_group`] with no approval.
     async fn work_parent(&self, parent: &WorkItem, kids: &[WorkItem]) {
+        let (parent_comments, targets) = self.auto_targets(parent, kids).await;
+        self.run_group(
+            parent,
+            &parent_comments,
+            targets,
+            None,
+            GroupEdit::default(),
+            None,
+        )
+        .await;
+    }
+
+    /// The comments of an automatic `parent` and its [`Target`]s: each child's row upserted
+    /// (a new one as [`IMPLEMENTING`]) and tagged with the parent as its group.
+    async fn auto_targets(
+        &self,
+        parent: &WorkItem,
+        kids: &[WorkItem],
+    ) -> (Vec<Comment>, Vec<Target>) {
         let parent_comments = self.comments_of(parent.id).await;
         let mut targets: Vec<Target> = Vec::new();
         for item in kids {
@@ -3440,15 +3546,7 @@ impl Work {
             source = "auto",
             "work: auto group picked"
         );
-        self.run_group(
-            parent,
-            &parent_comments,
-            targets,
-            None,
-            GroupEdit::default(),
-            None,
-        )
-        .await;
+        (parent_comments, targets)
     }
 
     fn card_url(&self, item: &WorkItem) -> String {
@@ -3489,8 +3587,9 @@ impl Work {
 
     /// ROADMAP3 M2: a card thread opened like the dashboard's `My Computer` button
     /// (`card_job::open_repo_thread`): backend ping, ⏳ embed in the main channel, thread named
-    /// `[WI-<id>][<backend>]` on it, embed deleted. None when the ping or Discord refused.
-    async fn open_thread(&self, item: &WorkItem) -> Option<u64> {
+    /// `[<title>][<backend>]` on it (`title` = `WI-<id>`, a W18 batch `WI-<P1> +<n-1>`), embed
+    /// deleted. None when the ping or Discord refused.
+    async fn open_thread(&self, item: &WorkItem, title: &str) -> Option<u64> {
         let Some(main) = self.main.and_then(Id::<ChannelMarker>::new_checked) else {
             tracing::warn!(
                 id = item.id,
@@ -3499,12 +3598,7 @@ impl Work {
             );
             return None;
         };
-        let name = crate::thread_naming::format_thread_name(
-            &self.cfg.backend,
-            &format!("WI-{}", item.id),
-            None,
-            None,
-        );
+        let name = crate::thread_naming::format_thread_name(&self.cfg.backend, title, None, None);
         let path = Self::workspace_path(&self.cfg).to_owned();
         let (host, backend) = (self.host.clone(), self.cfg.backend.clone());
         let channel = main.get();
@@ -3524,15 +3618,15 @@ impl Work {
         Some(thread.get())
     }
 
-    /// The thread of this run (opened once, named after `item`, stored on every row of `ids`);
+    /// The thread of this run (opened once, named `title`, stored on every row of `ids`);
     /// None when Discord refused one.
-    async fn thread_of(&self, item: &WorkItem, ids: &[i64]) -> Option<u64> {
+    async fn thread_of(&self, item: &WorkItem, ids: &[i64], title: &str) -> Option<u64> {
         let known = ids
             .iter()
             .find_map(|id| self.store.get(*id).and_then(|r| r.thread_id));
         let thread = match known {
             Some(t) => t,
-            None => self.open_thread(item).await?,
+            None => self.open_thread(item, title).await?,
         };
         for id in ids {
             if self.store.get(*id).and_then(|r| r.thread_id) != Some(thread) {
@@ -4094,13 +4188,7 @@ impl Work {
                 "work: group start"
             ),
         }
-        // D2: the owner's edited title names the commit and the branch slug of a group.
-        let title = run
-            .group
-            .as_ref()
-            .and_then(|g| g.title.clone())
-            .filter(|t| !t.trim().is_empty())
-            .unwrap_or_else(|| head.title.clone());
+        let title = run.title();
         // G4: an approved group synced before its rows were restarted; every other run syncs here.
         let sync = match run.synced.take() {
             Some(reports) => reports,
@@ -4110,7 +4198,7 @@ impl Work {
         for t in &run.targets {
             self.store.upsert(&t.item, IMPLEMENTING);
         }
-        let Some(thread) = self.thread_of(head, &ids).await else {
+        let Some(thread) = self.thread_of(head, &ids, &format!("WI-{id}")).await else {
             return self.fail_all(&ids, "could not open a Discord thread");
         };
         if !sync.is_empty() {
@@ -4118,11 +4206,265 @@ impl Work {
             self.say(thread, &format!("🔄 sync: {}", cells.join(" · ")))
                 .await;
         }
+        if !self.open_parent(&run, thread, &title).await {
+            return;
+        }
+        let Some(branch_name) = self.cut_branch(head, &title, thread, &ids).await else {
+            return;
+        };
+        let Step::Committed { sha, stat, full } = self
+            .implement(&run, thread, &branch_name, &title, None)
+            .await
+        else {
+            return;
+        };
+        let mention = mention_line(&run.mention_ids());
+        let Some(merge_full) = self
+            .push_and_merge(id, thread, &ids, &branch_name, &mention)
+            .await
+        else {
+            return;
+        };
+        self.report_run(&run, thread, &branch_name, &sha, &stat, full, &merge_full)
+            .await;
+    }
+
+    /// W18 (docs/designs/work-auto-batch.md D4): one poll's automatic parents (rank order) in one
+    /// thread `WI-<P1> +<n-1>`, one session and one branch: per parent triage, In Progress, one
+    /// turn and a local commit ([`Self::implement`]); a parent without a commit has its edits
+    /// dropped ([`git::discard_uncommitted`]) and its rows stay failed / parked. Then one
+    /// sync-docs commit, one merge with every committed parent's mention line, one push, and
+    /// [`Self::land`] per committed parent with the one tip sha and merge sha.
+    async fn run_parent_batch(&self, runs: Vec<Run<'_>>) {
+        let Some(first) = runs.first() else {
+            return;
+        };
+        let head = first.head;
+        let p1 = head.id;
+        let parents: Vec<i64> = runs.iter().map(|r| r.head.id).collect();
+        let all: Vec<i64> = runs.iter().flat_map(Run::ids).collect();
+        tracing::info!(parents = ?parents, targets = ?all, source = "auto", "work: parent batch start");
+        let sync = self.sync_workspace(p1).await;
+        for run in &runs {
+            for t in &run.targets {
+                self.store.upsert(&t.item, IMPLEMENTING);
+            }
+        }
+        let name = format!("WI-{p1} +{}", runs.len() - 1);
+        let Some(thread) = self.thread_of(head, &all, &name).await else {
+            return self.fail_all(&all, "could not open a Discord thread");
+        };
+        if !sync.is_empty() {
+            let cells: Vec<String> = sync.iter().map(git::SyncReport::cell).collect();
+            self.say(thread, &format!("🔄 sync: {}", cells.join(" · ")))
+                .await;
+        }
+        let Some(branch_name) = self.cut_branch(head, &first.title(), thread, &all).await else {
+            return;
+        };
+        let repo = self.cfg.repo_path.clone();
+        // (run index, commit sha) of every parent committed on the branch, in order.
+        let mut committed: Vec<(usize, String)> = Vec::new();
+        let mut dropped: Vec<i64> = Vec::new();
+        for (k, run) in runs.iter().enumerate() {
+            let pid = run.head.id;
+            let title = run.title();
+            tracing::info!(parent = pid, k = k + 1, n = runs.len(), branch = %branch_name, "work: parent batch parent");
+            let earlier: Vec<i64> = committed.iter().map(|(i, _)| runs[*i].head.id).collect();
+            let step = if self.open_parent(run, thread, &title).await {
+                self.implement(run, thread, &branch_name, &title, Some(&earlier))
+                    .await
+            } else {
+                Step::Dropped
+            };
+            match step {
+                Step::Committed { sha, full, .. } => {
+                    self.post_diff(thread, pid, full).await;
+                    committed.push((k, sha));
+                }
+                Step::Dropped => {
+                    dropped.push(pid);
+                    let (r, b) = (repo.clone(), branch_name.clone());
+                    let reset =
+                        tokio::task::spawn_blocking(move || git::discard_uncommitted(&r, &b))
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()));
+                    tracing::info!(parent = pid, branch = %branch_name, "work: parent batch dropped");
+                    if let Err(e) = reset {
+                        // The tree may still hold this parent's edits: no later parent may build
+                        // on it; the committed ones still merge.
+                        let rest: Vec<i64> = runs[k + 1..].iter().flat_map(Run::ids).collect();
+                        tracing::error!(parent = pid, branch = %branch_name, error = %e, rest = ?rest, next = "later parents failed, committed parents still merge", "work: parent batch reset failed");
+                        self.fail_all(&rest, &format!("batch reset: {e}"));
+                        dropped.extend(runs[k + 1..].iter().map(|r| r.head.id));
+                        break;
+                    }
+                }
+            }
+        }
+        let Some((_, last_sha)) = committed.last().cloned() else {
+            let (r, base, b) = (
+                repo.clone(),
+                self.cfg.base_branch.clone(),
+                branch_name.clone(),
+            );
+            let cleaned = tokio::task::spawn_blocking(move || git::discard_to(&r, &base, &b))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            if let Err(e) = cleaned {
+                tracing::warn!(parent = p1, branch = %branch_name, error = %e, next = "next run's clean-tree check reports it", "work: parent batch cleanup failed");
+            }
+            tracing::info!(parents = ?parents, branch = %branch_name, "work: parent batch done, nothing committed");
+            self.say(
+                thread,
+                &t!(
+                    th: format!("⚠️ ไม่มี parent ไหนในชุดนี้ได้ commit — ไม่ merge ไม่ push (branch `{branch_name}` ถูกลบ)"),
+                    en: format!("⚠️ No parent of this batch was committed — no merge, no push (branch `{branch_name}` deleted)")
+                ),
+            )
+            .await;
+            return;
+        };
+        let done: Vec<&Run<'_>> = committed.iter().map(|(i, _)| &runs[*i]).collect();
+        let ids: Vec<i64> = done.iter().flat_map(|r| r.ids()).collect();
+        let tip = if self.cfg.sync_docs_turn {
+            self.batch_docs_commit(p1, thread, &branch_name, &done)
+                .await
+                .unwrap_or(last_sha)
+        } else {
+            last_sha
+        };
+        let trailer = done
+            .iter()
+            .map(|r| mention_line(&r.mention_ids()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let Some(merge_full) = self
+            .push_and_merge(p1, thread, &ids, &branch_name, &trailer)
+            .await
+        else {
+            return;
+        };
+        let mut moved: Vec<i64> = Vec::new();
+        for run in &done {
+            moved.extend(self.land(run, thread, &tip, &merge_full).await);
+        }
+        let merge_sha: String = merge_full.chars().take(7).collect();
+        let names = |list: &[i64]| -> String {
+            list.iter()
+                .map(|c| format!("WI #{c}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let merged = names(&done.iter().map(|r| r.head.id).collect::<Vec<_>>());
+        let (base, link) = (&self.cfg.base_branch, self.commit_url(&tip));
+        let mut text = if self.cfg.deploy_pipeline_id > 0 {
+            let stage = &self.cfg.deploy_stage;
+            t!(
+                th: format!("### 🚀 merge เข้า `{base}` แล้ว — รอ CI stage \"{stage}\" ก่อนส่งรีวิว — {merged}\nbranch `{branch_name}` (`{tip}`) → merge `{merge_sha}` · link commit: {link}"),
+                en: format!("### 🚀 Merged into `{base}` — waiting for CI stage \"{stage}\" before review — {merged}\nbranch `{branch_name}` (`{tip}`) → merge `{merge_sha}` · commit link: {link}")
+            )
+        } else {
+            let list = names(&moved);
+            t!(
+                th: format!("### 🔍 ส่งรีวิวแล้ว — {merged}\nbranch `{branch_name}` (`{tip}`) → merge เข้า `{base}` (`{merge_sha}`) · link commit: {link}\nchild ที่ส่งรีวิวแล้ว: {list}"),
+                en: format!("### 🔍 Sent for review — {merged}\nbranch `{branch_name}` (`{tip}`) → merged into `{base}` (`{merge_sha}`) · commit link: {link}\nChildren sent for review: {list}")
+            )
+        };
+        if !dropped.is_empty() {
+            let list = names(&dropped);
+            text.push_str(&t!(
+                th: format!("\n⚠️ parent ที่ไม่ได้ merge (ทิ้งของที่แก้แล้ว): {list}"),
+                en: format!("\n⚠️ Parents not merged (their edits dropped): {list}")
+            ));
+        }
+        self.say(thread, &text).await;
+        if self.cfg.deploy_pipeline_id <= 0 {
+            self.say_not_reviewed(thread, &ids, &moved).await;
+        }
+        tracing::info!(parents = ?parents, merged = ?done.iter().map(|r| r.head.id).collect::<Vec<_>>(), dropped = ?dropped, sha = %tip, merge = %merge_full, branch = %branch_name, "work: parent batch done");
+    }
+
+    /// The batch's one sync-docs turn after its last parent, committed as `docs: sync docs (WI
+    /// #P1, #P2, ...)`. The new short sha; None = no docs commit (turn changed nothing, diff
+    /// unreadable or the commit failed: the edits are dropped, the merge goes on).
+    async fn batch_docs_commit(
+        &self,
+        p1: i64,
+        thread: u64,
+        branch_name: &str,
+        done: &[&Run<'_>],
+    ) -> Option<String> {
+        self.sync_docs_turn(p1, thread, branch_name).await;
+        let repo = self.cfg.repo_path.clone();
+        let r = repo.clone();
+        let diff = tokio::task::spawn_blocking(move || git::diff_report(&r))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        match diff {
+            Ok((_, full)) if full.trim().is_empty() => {
+                tracing::info!(parent = p1, branch = %branch_name, files_after = 0, "work: sync-docs turn done");
+                return None;
+            }
+            Ok((_, full)) => {
+                tracing::info!(parent = p1, branch = %branch_name, files_after = diff_files(&full), "work: sync-docs turn done");
+            }
+            Err(e) => {
+                tracing::warn!(parent = p1, branch = %branch_name, error = %e, next = "docs commit still tried", "work: diff unreadable after sync-docs");
+            }
+        }
+        let parents: Vec<String> = done.iter().map(|r| format!("#{}", r.head.id)).collect();
+        let subject = format!("docs: sync docs (WI {})", parents.join(", "));
+        let mention = done
+            .iter()
+            .map(|r| mention_line(&r.mention_ids()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let body = format!(
+            "{mention}\nbranch {branch_name} · backend {}",
+            self.cfg.backend
+        );
+        match self.commit_with_hooks(p1, thread, &subject, &body).await {
+            Ok(sha) => {
+                tracing::info!(parent = p1, branch = %branch_name, sha = %sha, "work: committed");
+                Some(sha)
+            }
+            Err(e) => {
+                tracing::error!(parent = p1, branch = %branch_name, error = %e, next = "docs edits dropped, merge continues", "work: docs commit failed");
+                self.say(
+                    thread,
+                    &t!(
+                        th: format!("⚠️ commit docs ไม่สำเร็จ — ทิ้ง docs แล้ว merge ต่อ: {e}"),
+                        en: format!("⚠️ The docs commit failed — dropping the docs, merging anyway: {e}")
+                    ),
+                )
+                .await;
+                let b = branch_name.to_owned();
+                let reset =
+                    tokio::task::spawn_blocking(move || git::discard_uncommitted(&repo, &b))
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()));
+                if let Err(e) = reset {
+                    tracing::error!(parent = p1, branch = %branch_name, error = %e, next = "merge continues; next run's clean-tree check reports the tree", "work: parent batch reset failed");
+                }
+                None
+            }
+        }
+    }
+
+    /// One parent's (or card's) opening steps of [`Self::run`] and [`Self::run_parent_batch`]:
+    /// triage, the thread head with the details file, In Progress on every target. False = the
+    /// rows are parked or failed already (no code turn).
+    async fn open_parent(&self, run: &Run<'_>, thread: u64, title: &str) -> bool {
+        let head = run.head;
+        let id = head.id;
+        let ids = run.ids();
+        let round = run.round();
         // Owner 2026-11-20: a card that does not say enough to change code, or that says
         // nothing at all yet (still being written), is parked and looked at again later. A
         // resumed turn already passed this check. D3: an approved group skips it; an automatic
         // group (W17 D3, no approval) gets one assessment over the parent and its children.
-        let fresh = round == 0 && owner_answer.is_none();
+        let fresh = round == 0 && run.owner_answer.is_none();
         match (run.targets.as_slice(), run.group.as_ref()) {
             ([only], None)
                 if fresh
@@ -4136,7 +4478,7 @@ impl Work {
                         )
                         .await =>
             {
-                return;
+                return false;
             }
             (targets, Some(g))
                 if fresh
@@ -4145,7 +4487,7 @@ impl Work {
                         .group_details_ready(head, run.parent_comments, targets, thread)
                         .await =>
             {
-                return;
+                return false;
             }
             _ => {}
         }
@@ -4181,12 +4523,12 @@ impl Work {
             .collect();
         tracing::info!(
             id,
-            scope = ?self.run_scope(&run),
+            scope = ?self.run_scope(run),
             matched = %if matched.is_empty() { "none".to_owned() } else { matched.join(",") },
             "work: scope resolved"
         );
         let head_msg = Message {
-            content: self.head_text(&run, &title, round),
+            content: self.head_text(run, title, round),
             files,
             ..Message::default()
         };
@@ -4235,8 +4577,22 @@ impl Work {
             } else {
                 format!("state -> {}: {e}", self.cfg.in_progress_state)
             };
-            return self.fail_all(&ids, &note);
+            self.fail_all(&ids, &note);
+            return false;
         }
+        true
+    }
+
+    /// Clean-tree check, then the run's branch from `origin/<base>` named from `head` and
+    /// `title` (G4 step 6); every row of `ids` gets it. None = every row of `ids` failed.
+    async fn cut_branch(
+        &self,
+        head: &WorkItem,
+        title: &str,
+        thread: u64,
+        ids: &[i64],
+    ) -> Option<String> {
+        let id = head.id;
         let repo = self.cfg.repo_path.clone();
         let r = repo.clone();
         let clean = tokio::task::spawn_blocking(move || git::is_clean(&r))
@@ -4252,7 +4608,8 @@ impl Work {
                     ),
                 )
                 .await;
-                return self.fail_all(&ids, &format!("git status: {e}"));
+                self.fail_all(ids, &format!("git status: {e}"));
+                return None;
             }
             Ok(false) => {
                 tracing::warn!(id, repo = %repo, reason = "dirty tree", "work: card refused");
@@ -4264,7 +4621,8 @@ impl Work {
                     ),
                 )
                 .await;
-                return self.fail_all(&ids, "working tree was dirty");
+                self.fail_all(ids, "working tree was dirty");
+                return None;
             }
             Ok(true) => {}
         }
@@ -4278,7 +4636,7 @@ impl Work {
         let (kind, ticket_title, slug, tags, now) = (
             head.work_item_type.clone(),
             head.title.clone(),
-            title.clone(),
+            title.to_owned(),
             head.tags.clone(),
             self.local_now(),
         );
@@ -4310,10 +4668,11 @@ impl Work {
                     ),
                 )
                 .await;
-                return self.fail_all(&ids, &format!("branch: {e}"));
+                self.fail_all(ids, &format!("branch: {e}"));
+                return None;
             }
         };
-        for child in &ids {
+        for child in ids {
             self.patch(
                 *child,
                 &Patch {
@@ -4348,9 +4707,34 @@ impl Work {
                 ),
             )
             .await;
-            return self.fail_all(&ids, "branch changed before implementation");
+            self.fail_all(ids, "branch changed before implementation");
+            return None;
         }
-        let prompt = match run.group.as_ref() {
+        Some(branch_name)
+    }
+
+    /// The per-parent middle of [`Self::run`] and [`Self::run_parent_batch`] on the checked-out
+    /// `branch_name`: implementation turn (gate / auto-answer), diff, already-done claim,
+    /// optional sync-docs turn, local commit + hook fix rounds. [`Step::Dropped`] = every row is
+    /// failed, parked or already handled; `batch` = the tree is shared with earlier parents'
+    /// commits, so a gate or an already-done claim never leaves or deletes the branch (the
+    /// caller drops the uncommitted edits) and the prompt says the earlier work is finished.
+    async fn implement(
+        &self,
+        run: &Run<'_>,
+        thread: u64,
+        branch_name: &str,
+        title: &str,
+        batch: Option<&[i64]>,
+    ) -> Step {
+        let head = run.head;
+        let id = head.id;
+        let ids = run.ids();
+        let round = run.round();
+        let owner_answer = run.owner_answer.clone();
+        let repo = self.cfg.repo_path.clone();
+        let branch_name = branch_name.to_owned();
+        let mut prompt = match run.group.as_ref() {
             Some(edit) => {
                 let kids: Vec<(WorkItem, Vec<Comment>)> = run
                     .targets
@@ -4386,6 +4770,9 @@ impl Work {
                 )
             }
         };
+        if let Some(earlier) = batch.filter(|e| !e.is_empty()) {
+            prompt.push_str(&prompt::batch_note(earlier));
+        }
         let Some(reply) = self.turn(prompt, thread, self.cfg.impl_timeout).await else {
             self.say(
                 thread,
@@ -4401,7 +4788,8 @@ impl Work {
                 ),
             )
             .await;
-            return self.fail_all(&ids, "implementation timed out");
+            self.fail_all(&ids, "implementation timed out");
+            return Step::Dropped;
         };
         if crate::kill_job::is_error_result(&reply) {
             self.say(
@@ -4412,7 +4800,8 @@ impl Work {
                 ),
             )
             .await;
-            return self.fail_all(&ids, "implementation errored");
+            self.fail_all(&ids, "implementation errored");
+            return Step::Dropped;
         }
         // Owner 2026-11-20: the only way a turn may stop and ask. `!work` is full auto: the bot
         // answers the question itself and the turn carries on. With `AZDO_AUTO_ANSWER` off, or
@@ -4422,20 +4811,24 @@ impl Work {
         let mut asked = 0u32;
         while let Some(gate) = prompt::parse_gate(&reply) {
             if !self.cfg.auto_answer || asked >= GATE_AUTO_ROUNDS {
-                let (r, base, name) = (
-                    repo.clone(),
-                    self.cfg.base_branch.clone(),
-                    branch_name.clone(),
-                );
-                // The resumed turn starts from a clean tree on a fresh branch cut by the answer.
-                let dropped =
-                    tokio::task::spawn_blocking(move || git::discard_to(&r, &base, &name))
-                        .await
-                        .unwrap_or_else(|e| Err(e.to_string()));
-                if let Err(e) = dropped {
-                    tracing::warn!(id, branch = %branch_name, error = %e, "work: gate cleanup failed");
+                // The resumed turn starts from a clean tree on a fresh branch cut by the answer;
+                // in a batch the caller drops only this parent's edits and keeps the branch.
+                if batch.is_none() {
+                    let (r, base, name) = (
+                        repo.clone(),
+                        self.cfg.base_branch.clone(),
+                        branch_name.clone(),
+                    );
+                    let dropped =
+                        tokio::task::spawn_blocking(move || git::discard_to(&r, &base, &name))
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()));
+                    if let Err(e) = dropped {
+                        tracing::warn!(id, branch = %branch_name, error = %e, "work: gate cleanup failed");
+                    }
                 }
-                return self.park_for_answer(&ids, thread, &gate).await;
+                self.park_for_answer(&ids, thread, &gate).await;
+                return Step::Dropped;
             }
             asked += 1;
             tracing::info!(id, round = asked, "work: answering the gate bot-side");
@@ -4465,7 +4858,8 @@ impl Work {
                         ),
                     )
                     .await;
-                    return self.fail_all(&ids, "gate answer failed");
+                    self.fail_all(&ids, "gate answer failed");
+                    return Step::Dropped;
                 }
             }
         }
@@ -4487,16 +4881,17 @@ impl Work {
                     ),
                 )
                 .await;
-                return self.fail_all(&ids, &format!("diff: {e}"));
+                self.fail_all(&ids, &format!("diff: {e}"));
+                return Step::Dropped;
             }
         };
         if full.trim().is_empty() {
             if let Some((claim, reason)) = prompt::parse_already_done(&reply)
                 && self
-                    .already_done(&run, thread, &branch_name, &claim, &reason)
+                    .already_done(run, thread, &branch_name, &claim, &reason, batch.is_none())
                     .await
             {
-                return;
+                return Step::Dropped;
             }
             self.say(
                 thread,
@@ -4506,11 +4901,13 @@ impl Work {
                 ),
             )
             .await;
-            return self.fail_all(&ids, "no changes in working tree");
+            self.fail_all(&ids, "no changes in working tree");
+            return Step::Dropped;
         }
         // W12 (owner 2026-12-09): one sync-docs turn on the card branch, after the code change and
-        // before the commit, so the docs it edits ride in the same commit and merge.
-        if self.cfg.sync_docs_turn {
+        // before the commit, so the docs it edits ride in the same commit and merge. A batch runs
+        // it once after its last parent ([`Self::run_parent_batch`]).
+        if batch.is_none() && self.cfg.sync_docs_turn {
             self.sync_docs_turn(id, thread, &branch_name).await;
             let r = repo.clone();
             let again = tokio::task::spawn_blocking(move || git::diff_report(&r))
@@ -4547,7 +4944,7 @@ impl Work {
             &branch::branch_type_for(&self.cfg.branch, &head.work_item_type),
             &branch::ticket_for(&self.cfg.branch, id, &head.title, &head.tags),
             id,
-            &title,
+            title,
         );
         let urls: Vec<String> = run.targets.iter().map(|t| self.card_url(&t.item)).collect();
         let body = format!(
@@ -4555,37 +4952,72 @@ impl Work {
             urls.join("\n"),
             self.cfg.backend
         );
+        let sha = match self.commit_with_hooks(id, thread, &subject, &body).await {
+            Ok(sha) => sha,
+            Err(e) => {
+                tracing::error!(id, branch = %branch_name, error = %e, next = "every target failed", "work: commit failed");
+                self.say(
+                    thread,
+                    &t!(
+                        th: format!("❌ commit ไม่สำเร็จ: {e}"),
+                        en: format!("❌ The commit failed: {e}")
+                    ),
+                )
+                .await;
+                // The note keeps the hook's first line (the argv echo holds the body).
+                let why = e.split_once(" failed: ").map_or(e.as_str(), |(_, w)| w);
+                let first = why.lines().find(|l| !l.trim().is_empty()).unwrap_or(why);
+                self.fail_all(&ids, &format!("commit: {first}"));
+                return Step::Dropped;
+            }
+        };
+        tracing::info!(id, branch = %branch_name, sha = %sha, "work: committed");
+        Step::Committed { sha, stat, full }
+    }
+
+    /// `git add --all` + commit in `repo_path`; a hook rejection gets [`Self::hook_fix_round`]s
+    /// and a retry. The short sha, or the last commit error once the rounds are spent.
+    async fn commit_with_hooks(
+        &self,
+        id: i64,
+        thread: u64,
+        subject: &str,
+        body: &str,
+    ) -> Result<String, String> {
+        let repo = self.cfg.repo_path.clone();
         let mut hook_round = 0;
-        let sha = loop {
-            let (r, s, b) = (repo.clone(), subject.clone(), body.clone());
+        loop {
+            let (r, s, b) = (repo.clone(), subject.to_owned(), body.to_owned());
             let committed = tokio::task::spawn_blocking(move || git::commit_all(&r, &s, &b))
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
             match committed {
-                Ok(sha) => break sha,
+                Ok(sha) => return Ok(sha),
                 Err(e) => {
                     if !self
                         .hook_fix_round(id, thread, &repo, "git commit", &e, &mut hook_round)
                         .await
                     {
-                        tracing::error!(id, branch = %branch_name, error = %e, "work: commit failed");
-                        self.say(
-                            thread,
-                            &t!(
-                                th: format!("❌ commit ไม่สำเร็จ: {e}"),
-                                en: format!("❌ The commit failed: {e}")
-                            ),
-                        )
-                        .await;
-                        // The note keeps the hook's first line (the argv echo holds the body).
-                        let why = e.split_once(" failed: ").map_or(e.as_str(), |(_, w)| w);
-                        let first = why.lines().find(|l| !l.trim().is_empty()).unwrap_or(why);
-                        return self.fail_all(&ids, &format!("commit: {first}"));
+                        return Err(e);
                     }
                 }
             }
-        };
-        tracing::info!(id, branch = %branch_name, sha = %sha, "work: committed");
+        }
+    }
+
+    /// Pushes `branch_name`, merges it into the base branch with the `mention` trailer and
+    /// pushes that. The full merge sha; None = every row of `ids` failed (push or merge).
+    async fn push_and_merge(
+        &self,
+        id: i64,
+        thread: u64,
+        ids: &[i64],
+        branch_name: &str,
+        mention: &str,
+    ) -> Option<String> {
+        let repo = self.cfg.repo_path.clone();
+        let branch_name = branch_name.to_owned();
+        let mention = mention.to_owned();
         let (r, name) = (repo.clone(), branch_name.clone());
         let pushed = tokio::task::spawn_blocking(move || git::push(&r, &name))
             .await
@@ -4600,7 +5032,8 @@ impl Work {
                 ),
             )
             .await;
-            return self.fail_all(&ids, &format!("push: {e}"));
+            self.fail_all(ids, &format!("push: {e}"));
+            return None;
         }
         tracing::info!(id, branch = %branch_name, "work: pushed");
         let (r, base, name) = (
@@ -4630,26 +5063,53 @@ impl Work {
                     ),
                 )
                 .await;
-                return self.fail_all(&ids, &format!("merge: {e}"));
+                self.fail_all(ids, &format!("merge: {e}"));
+                return None;
             }
         };
         tracing::info!(id, branch = %branch_name, merge = %merge_full, "work: merged");
-        self.add_merge_links(&run, thread, &merge_full).await;
+        Some(merge_full)
+    }
+
+    /// After the merge, per run (one parent of a batch): the `ArtifactLink` to the merge commit,
+    /// then the deploy gate (commit link + `deploying`) or the commit link + Code Review. Returns
+    /// the rows that went on.
+    async fn land(&self, run: &Run<'_>, thread: u64, sha: &str, merge_full: &str) -> Vec<i64> {
+        self.add_merge_links(run, thread, merge_full).await;
         // Discord text shows 7 chars; the deploy row keeps a prefix `own_build` matches.
         let merge_sha: String = merge_full.chars().take(7).collect();
-        let link = self.commit_url(&sha);
         // Deploy gate (docs/designs/work-deploy-gate.md): the link now, Code Review only once
         // `watch_deploys` sees the pipeline stage pass.
-        let gate = self.cfg.deploy_pipeline_id > 0;
-        let reviewed = if gate {
-            self.add_links(&run, thread, &sha).await;
-            self.arm_deploy(&run, &sha, &merge_sha)
+        if self.cfg.deploy_pipeline_id > 0 {
+            self.add_links(run, thread, sha).await;
+            self.arm_deploy(run, sha, &merge_sha)
         } else {
-            self.link_and_review(&run, thread, &sha, "").await
-        };
+            self.link_and_review(run, thread, sha, "").await
+        }
+    }
+
+    /// The tail of [`Self::run`]: [`Self::land`], then the thread summary (merged / sent for
+    /// review, stat, diff).
+    #[allow(clippy::too_many_arguments)] // the run's own values, one summary
+    async fn report_run(
+        &self,
+        run: &Run<'_>,
+        thread: u64,
+        branch_name: &str,
+        sha: &str,
+        stat: &str,
+        full: String,
+        merge_full: &str,
+    ) {
+        let id = run.head.id;
+        let ids = run.ids();
+        let reviewed = self.land(run, thread, sha, merge_full).await;
         if reviewed.is_empty() {
             return;
         }
+        let merge_sha: String = merge_full.chars().take(7).collect();
+        let link = self.commit_url(sha);
+        let gate = self.cfg.deploy_pipeline_id > 0;
         let stat = if stat.trim().is_empty() {
             "(no stat)"
         } else {
@@ -4674,10 +5134,10 @@ impl Work {
             .await;
         } else {
             self.say_review_sent(
-                &run,
+                run,
                 thread,
-                &branch_name,
-                &sha,
+                branch_name,
+                sha,
                 &merge_sha,
                 &link,
                 stat,
@@ -4686,6 +5146,20 @@ impl Work {
             .await;
             self.say_not_reviewed(thread, &ids, &reviewed).await;
         }
+        self.post_diff(thread, id, full).await;
+        if gate {
+            return;
+        }
+        match run.group {
+            None => tracing::info!(id, branch = %branch_name, "work: card in code review"),
+            Some(_) => {
+                tracing::info!(parent = id, children = ?reviewed, sha = %sha, branch = %branch_name, "work: group in code review")
+            }
+        }
+    }
+
+    /// The run's diff in the thread: inline up to [`INLINE_DIFF_MAX`] chars, else `WI-<id>.diff`.
+    async fn post_diff(&self, thread: u64, id: i64, full: String) {
         if full.chars().count() <= INLINE_DIFF_MAX {
             self.say(thread, &format!("```diff\n{full}\n```")).await;
         } else {
@@ -4699,15 +5173,6 @@ impl Work {
                 ..Message::default()
             };
             self.send(thread, &msg).await;
-        }
-        if gate {
-            return;
-        }
-        match run.group {
-            None => tracing::info!(id, branch = %branch_name, "work: card in code review"),
-            Some(_) => {
-                tracing::info!(parent = id, children = ?reviewed, sha = %sha, branch = %branch_name, "work: group in code review")
-            }
         }
     }
 
@@ -4787,6 +5252,7 @@ impl Work {
     /// `claim` already delivers the card. Verified on `origin/<base>`: the unused branch is
     /// dropped, every target gets a comment naming the commit, then [`Self::link_and_review`].
     /// False = the claim was rejected (thread line + WARN); the caller runs the empty-diff failure.
+    /// `drop_branch` false (a W18 batch): the shared batch branch is kept.
     async fn already_done(
         &self,
         run: &Run<'_>,
@@ -4794,6 +5260,7 @@ impl Work {
         branch_name: &str,
         claim: &str,
         reason: &str,
+        drop_branch: bool,
     ) -> bool {
         let id = run.head.id;
         let base = self.cfg.base_branch.clone();
@@ -4817,16 +5284,18 @@ impl Work {
             }
         };
         let short: String = full_sha.chars().take(9).collect();
-        let (r, b, name) = (
-            self.cfg.repo_path.clone(),
-            base.clone(),
-            branch_name.to_owned(),
-        );
-        let dropped = tokio::task::spawn_blocking(move || git::discard_to(&r, &b, &name))
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()));
-        if let Err(e) = dropped {
-            tracing::warn!(id, branch = %branch_name, error = %e, "work: already-done cleanup failed");
+        if drop_branch {
+            let (r, b, name) = (
+                self.cfg.repo_path.clone(),
+                base.clone(),
+                branch_name.to_owned(),
+            );
+            let dropped = tokio::task::spawn_blocking(move || git::discard_to(&r, &b, &name))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            if let Err(e) = dropped {
+                tracing::warn!(id, branch = %branch_name, error = %e, "work: already-done cleanup failed");
+            }
         }
         let text = t!(
             th: format!("งานนี้มีอยู่แล้วใน {base}: commit {short} — {subject}. เหตุผล: {reason}"),

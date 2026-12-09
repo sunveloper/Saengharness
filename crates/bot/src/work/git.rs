@@ -53,6 +53,15 @@ pub fn branch_exists(dir: &str, name: &str) -> bool {
     .any(|r| git(dir, &["rev-parse", "--verify", "--quiet", r], &[]).is_ok())
 }
 
+/// W18 batch: drops one parent's uncommitted edits and keeps the earlier parents' commits —
+/// back on `name` (a turn may have left it), tree forced to its tip, untracked files removed.
+pub fn discard_uncommitted(dir: &str, name: &str) -> Result<(), String> {
+    git(dir, &["switch", "-f", name], &[])?;
+    git(dir, &["reset", "--hard", "HEAD"], &[])?;
+    git(dir, &["clean", "-fd"], &[])?;
+    Ok(())
+}
+
 /// Fetches `origin/<base>`, creates and checks out `name` from it; returns the short sha.
 pub fn create_branch(dir: &str, base: &str, name: &str) -> Result<String, String> {
     git(dir, &["fetch", "origin", base], &[])?;

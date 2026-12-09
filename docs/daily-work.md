@@ -217,8 +217,40 @@ leaves it alone (owner 2026-11-20).
    with `group_id` = the parent, `GroupEdit::default()`, approval 0, no owner edit; INFO `work: auto
    group picked` with `source="auto"`), so its children share one thread `WI-<P>`, one turn, one
    branch, one commit and one sha (step 5g). Code Review / Impediment rounds of those rows use
-   `rerun_group` (no approved row = `GroupEdit::default()`). Batching several parents into one
-   thread is not built yet (design D4).
+   `rerun_group` (no approved row = `GroupEdit::default()`).
+3b. Parent batch (W18, design D4-D6; `[azdo] batch_parents` / `AZDO_BATCH_PARENTS`, default true):
+   when 2+ parents are ready after rank and the cap, `auto_groups` builds one `Run` per parent
+   (`Work::auto_targets`, same rows as `work_parent`) and calls `Work::run_parent_batch` instead of
+   one `run_group` each; one parent = plain `run_group`; key off = one `run_group` per parent.
+   Steps: one `sync_workspace`; one thread `[WI-<P1> +<n-1>][<backend>]` (`thread_of(head, ids,
+   title)`), every row `thread_id` = it, `group_id` = its own parent; `cut_branch` once from
+   `origin/<base>` named from P1 (clean-tree check first). Per parent in rank order (INFO `work:
+   parent batch parent` k/n): `open_parent` (triage per parent, head + details file, In Progress)
+   then `implement(run, .., batch=Some(earlier))` — the prompt gets `prompt::batch_note(earlier)`
+   (`<batch_context>`: the earlier parents' committed work is finished, do not revert it), no
+   sync-docs turn, a local commit with the parent's normal subject and `#P #c..` body
+   (`commit_with_hooks`, hook-fix rounds apply), its diff posted. `Step::Dropped` (timeout, error,
+   no change, gate park, commit failure, triage NOT_READY): rows failed/parked as in a single run,
+   then `git::discard_uncommitted(repo, branch)` (`switch -f <branch>`, `reset --hard HEAD`, `clean
+   -fd`: earlier commits kept; INFO `work: parent batch dropped`); a gate park or already-done
+   claim in a batch never runs `discard_to` itself. A failed reset = ERROR `work: parent batch
+   reset failed`, every later parent `failed` note `batch reset: ..`, committed parents still
+   merge. No commit at all: `discard_to` deletes the branch, `⚠️ ไม่มี parent ไหนในชุดนี้ได้ commit`,
+   no push, no merge (INFO `work: parent batch done, nothing committed`). Else one sync-docs turn
+   (`sync_docs_turn` key) committed as `docs: sync docs (WI #P1, #P2)` (`batch_docs_commit`; no
+   change = no commit; commit failure = ERROR `work: docs commit failed`, docs dropped, merge goes
+   on), one `push_and_merge` with trailer `#P1 #c.. #P2 #c..` (committed parents only), then
+   `Work::land` per committed parent: `ArtifactLink` of the merge sha on P and its children, commit
+   link of the branch tip and `deploying` (sha = tip, note = merge sha) or Code Review when the gate
+   is off. One summary line (`### 🚀 merge เข้า ..` / `### 🔍 ส่งรีวิวแล้ว ..` + `⚠️ parent ที่ไม่ได้
+   merge` list); INFO `work: parent batch start|done`. A merge conflict fails every committed row.
+   Impediment / waiting rounds stay per parent (`rerun_group(parent)`, the stored batch thread,
+   own branch and merge). `poll_lock` is held for the whole batch. Tests
+   `daily_work::two_parents_in_one_poll_run_as_one_batch`,
+   `a_failed_second_parent_is_dropped_and_the_first_still_merges`,
+   `a_batch_whose_parents_all_fail_merges_and_pushes_nothing`,
+   `batch_parents_off_runs_each_parent_on_its_own`,
+   `a_batch_thread_is_deleted_only_once_every_row_sharing_it_is_done`.
 4. Settle (D2): per parent the open child id set must stay unchanged `AZDO_SETTLE_SECONDS` (or the
    parent is `AZDO_SETTLE_MAX_SECONDS` old); `0` = off; a solo group (no parent) does not settle.
    Forced polls skip it. Rank: 2+ ready parents get one rank turn over the parent items (`WI-<id>`
@@ -455,7 +487,10 @@ leaves it alone (owner 2026-11-20).
    group notice fires, every row shares that thread and every row is `done` (a `failed`/`stale`
    child keeps the thread and the `⚠️` notice there: INFO skipped `reason="group has failed/stale
    children"`, test `a_group_with_a_failed_child_keeps_its_thread`). Never main, never a row with no thread;
-   skip = INFO `work: thread delete skipped` (`reason` `key off` | `no thread` | `main channel`).
+   W18 D5: any thread is deleted only when every row holding it (`Store::thread_rows`) is `done`
+   (a batch thread shared by several parents; INFO `work: thread still shared by open rows`).
+   skip = INFO `work: thread delete skipped` (`reason` `key off` | `no thread` | `main channel` |
+   `rows sharing the thread are not done`).
    Deleted = INFO `work: thread deleted` (ids, thread) and the Done line / group notice goes to the
    main channel instead; failed = WARN `work: thread delete failed` (`next="thread left in place"`),
    the line goes to the thread, the row stays `done`. Code Review and every Impediment fix round
@@ -569,6 +604,8 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   before the commit (step 7d); false = no extra turn.
 - `delete_thread_on_done` default true (W13): delete the card's thread once it is Done (step 9);
   false = the thread stays and gets the Done line.
+- `batch_parents` default true (W18): one automatic poll's 2+ parents run as one batch (step 3b:
+  one thread, session, branch, merge, push); false = one run per parent.
 - `poll_seconds` 300 (60..86400); `max_cards_per_poll` 2 (1..20; caps parents per automatic poll,
   W17); `settle_seconds` 600
   (0..3600); `settle_max_seconds` 1800 (60..7200); `autostart` true.

@@ -460,6 +460,11 @@ autostart = true
 # ([profile_opencode_glm53flash], which declares no `efforts`, so there is no effort pick).
 backend = "anvil:opencode_glm53flash"
 base_branch = "main"
+# W18 (docs/designs/work-auto-batch.md D4/D6): when one automatic poll selects 2+ parents, they run
+# as one batch: one thread `WI-<P1> +<n-1>`, one session, one branch with one local commit per
+# parent (a failed parent's edits are dropped), one sync-docs commit, one merge and one push.
+# false = one run (thread, branch, merge) per parent.
+batch_parents = true
 branch_date_format = "%Y%m%d"
 branch_default_type = "feature"
 branch_format = "{type}/{ticket}-{date}{seq}"

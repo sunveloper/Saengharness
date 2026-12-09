@@ -25,6 +25,9 @@ is split by parent: 1 parent card = 1 approval card = 1 thread.
 - D4 (default): the automatic poll loop is unchanged (one target per card, `AZDO_AUTO_STATES` +
   `AZDO_AUTO_CREATOR`, settle, rank). It now skips a card that sits in an open approval card or in a
   group row (`group_id` set), so the 2 paths never run the same card.
+  Superseded (2026-12-10) by [work-auto-batch](work-auto-batch.md): the automatic loop runs per
+  parent (W17) and batches one poll's parents into one thread and merge (W18, `batch_parents`); the
+  skip is now "row of an approved group" (`approved_for`).
 - D5 (default): `!work now` no longer starts anything and no longer has a cap. Cards are cheap; runs
   happen one per approve, serialized by `poll_lock`. `AZDO_MAX_CARDS_PER_POLL`, `order_forced`
   and the forced-restart sweep apply to the automatic loop only, or are deleted where only `!work
