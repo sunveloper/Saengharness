@@ -592,12 +592,48 @@ fn thread_settings_switch_refuses_dirty_checkout() {
     assert_eq!(branch(&r), "feature");
 }
 
+/// To in-place never refuses: a dirty checkout is handed to the LLM and the return branch is not
+/// restored (nothing destructive).
+#[test]
+fn thread_settings_switch_to_in_place_hands_a_dirty_checkout_to_the_llm() {
+    use bot::thread_settings::switch_checkout;
+    let r = repo_on_feature();
+    std::fs::write(r.repo.join("a.txt"), "changed").unwrap();
+    let got = switch_checkout(&r.repo, &r.session, Workspace::InPlace, Some("main"), &[]).unwrap();
+    assert_eq!(got.return_branch, None);
+    let all = got.leftovers.join("\n");
+    assert!(all.contains("uncommitted"), "{all}");
+    assert!(all.contains("branch main"), "{all}");
+    assert_eq!(branch(&r), "feature");
+    assert_eq!(
+        std::fs::read_to_string(r.repo.join("a.txt")).unwrap(),
+        "changed"
+    );
+}
+
+/// A3: an in-place thread's orchestrator turn runs in the repo, never in the integration
+/// worktree an open task still records; a worktree thread keeps it.
+#[test]
+fn thread_settings_in_place_turn_cwd_ignores_the_task_worktree() {
+    use bot::orchestrator::phase::{on_owner_turn_at, state, work_cwd};
+    let r = repo_on_feature();
+    git(&r.repo, &["switch", "main"]);
+    on_owner_turn_at(&r.session, "task", Some(&r.repo), Workspace::Worktree);
+    let task = state(&r.session).unwrap();
+    assert!(!task.work_dir.is_empty());
+    assert_eq!(
+        work_cwd(&r.session, Workspace::Worktree),
+        Some(task.work_dir.clone())
+    );
+    assert_eq!(work_cwd(&r.session, Workspace::InPlace), None);
+}
+
 #[test]
 fn thread_settings_switch_round_trip_remembers_and_restores_the_branch() {
     use bot::thread_settings::switch_checkout;
     let r = repo_on_feature();
     let back = switch_checkout(&r.repo, &r.session, Workspace::Worktree, None, &[]).unwrap();
-    assert_eq!(back.as_deref(), Some("feature"));
+    assert_eq!(back.return_branch.as_deref(), Some("feature"));
     assert_eq!(branch(&r), "main");
     let none = switch_checkout(
         &r.repo,
@@ -607,7 +643,7 @@ fn thread_settings_switch_round_trip_remembers_and_restores_the_branch() {
         &[],
     )
     .unwrap();
-    assert_eq!(none, None);
+    assert_eq!(none, Default::default());
     assert_eq!(branch(&r), "feature");
 }
 
@@ -621,16 +657,22 @@ fn thread_settings_switch_shared_in_place_thread_needs_the_checkout_on_main() {
     git(&r.repo, &["switch", "main"]);
     assert_eq!(
         switch_checkout(&r.repo, &r.session, Workspace::Worktree, None, &[77]),
-        Ok(None)
+        Ok(Default::default())
     );
     assert_eq!(branch(&r), "main");
+    // To in-place off main beside a shared thread: switched, the branch left alone, reported.
+    git(&r.repo, &["switch", "feature"]);
+    let got =
+        switch_checkout(&r.repo, &r.session, Workspace::InPlace, Some("main"), &[77]).unwrap();
+    assert!(got.leftovers.join("\n").contains("77"), "{got:?}");
+    assert_eq!(branch(&r), "feature");
 }
 
 /// Worktree -> in-place: an empty integration worktree is removed and the branch restored; one
-/// with a commit not in main is kept and the switch refused.
+/// with a commit not in main is kept and handed to the LLM (the switch still succeeds).
 #[test]
-fn thread_settings_switch_back_removes_empty_integration_and_refuses_one_with_work() {
-    use bot::thread_settings::{Note, switch_checkout};
+fn thread_settings_switch_back_removes_empty_integration_and_hands_one_with_work() {
+    use bot::thread_settings::switch_checkout;
     let r = repo_on_feature();
     git(&r.repo, &["switch", "main"]);
     bot::orchestrator::phase::on_owner_turn_at(
@@ -651,15 +693,16 @@ fn thread_settings_switch_back_removes_empty_integration_and_refuses_one_with_wo
         Workspace::InPlace,
         Some("feature"),
         &[],
+    )
+    .unwrap();
+    let all = got.leftovers.join("\n");
+    assert!(
+        all.contains(&task.work_dir) && all.contains(&task.work_branch),
+        "{all}"
     );
-    assert_eq!(
-        got,
-        Err(Note::WorktreeHasWork {
-            dir: task.work_dir.clone()
-        })
-    );
-    assert!(wt.is_dir());
-    assert_eq!(branch(&r), "main");
+    assert!(all.contains("still holds work"), "{all}");
+    assert!(wt.is_dir(), "a worktree with work is never removed");
+    assert_eq!(branch(&r), "feature", "clean, not shared: restored");
     // Drop the work: an empty integration worktree goes away.
     git(&wt, &["reset", "--hard", "main"]);
     switch_checkout(
@@ -675,10 +718,38 @@ fn thread_settings_switch_back_removes_empty_integration_and_refuses_one_with_wo
 }
 
 #[test]
+fn thread_settings_mode_note_is_taken_once_and_line_names_the_task() {
+    use bot::thread_settings::{mode_line, save_mode_note, take_mode_note};
+    let (conn, _dir) = db();
+    assert_eq!(take_mode_note(&conn, 31), None);
+    save(&conn, 31, Choice::Direct).unwrap();
+    save_mode_note(&conn, 31, Mode::Direct).unwrap();
+    assert_eq!(take_mode_note(&conn, 31), Some(Mode::Direct));
+    assert_eq!(take_mode_note(&conn, 31), None);
+    let open = mode_line(Mode::Direct, "/r", Some(("implementing", "/r-wt/b", "b")));
+    assert_eq!(
+        open,
+        "[Mode switched: orchestrator -> direct. An orchestrator task is open (phase implementing, integration worktree /r-wt/b on branch b): you now work alone in /r; bring any work from that worktree in yourself, or switch back to Orchestrator to finish the task.]"
+    );
+    let back = mode_line(Mode::Orchestrator, "/r", Some(("intake", "", "")));
+    assert!(
+        back.starts_with(
+            "[Mode switched: direct -> orchestrator. An orchestrator task is open (phase intake)"
+        ),
+        "{back}"
+    );
+    assert_eq!(
+        mode_line(Mode::Direct, "/r", None),
+        "[Mode switched: orchestrator -> direct. You now work alone in /r.]"
+    );
+    assert!(mode_line(Mode::Orchestrator, "/r", None).contains("starts a new task"));
+}
+
+#[test]
 fn thread_settings_switch_note_is_taken_once_and_line_names_the_places() {
     use bot::thread_settings::{save_switch, switch_line, take_switch_note};
     let (conn, _dir) = db();
-    save_switch(&conn, 30, Workspace::Worktree, false, Some("feature")).unwrap();
+    save_switch(&conn, 30, Workspace::Worktree, false, Some("feature"), &[]).unwrap();
     let s = load(&conn, 30).unwrap();
     assert_eq!(
         (s.workspace, s.return_branch.as_deref(), s.switch_note),
@@ -688,19 +759,43 @@ fn thread_settings_switch_note_is_taken_once_and_line_names_the_places() {
             Some(Workspace::Worktree)
         )
     );
-    assert_eq!(take_switch_note(&conn, 30), Some(Workspace::Worktree));
+    assert_eq!(
+        take_switch_note(&conn, 30),
+        Some((Workspace::Worktree, vec![]))
+    );
     assert_eq!(take_switch_note(&conn, 30), None);
+    // Leftovers ride in the same one-shot note (newlines inside one are flattened).
+    let left = vec!["fix a\nnow".to_owned(), "fix b".to_owned()];
+    save_switch(&conn, 30, Workspace::InPlace, false, None, &left).unwrap();
+    assert_eq!(
+        load(&conn, 30).unwrap().switch_note,
+        Some(Workspace::InPlace)
+    );
+    let (to, got) = take_switch_note(&conn, 30).unwrap();
+    assert_eq!(
+        (to, got.clone()),
+        (
+            Workspace::InPlace,
+            vec!["fix a now".to_owned(), "fix b".to_owned()]
+        )
+    );
+    let l = switch_line(Workspace::InPlace, "/r", None, None, &got);
+    assert!(
+        l.contains("Resolve these leftovers yourself: fix a now; fix b."),
+        "{l}"
+    );
     let w = switch_line(
         Workspace::Worktree,
         "/r",
         Some("main"),
         Some(("/r-wt/b", "b")),
+        &[],
     );
     assert!(
         w.contains("in-place -> worktree") && w.contains("/r-wt/b") && w.contains("branch b"),
         "{w}"
     );
-    let i = switch_line(Workspace::InPlace, "/r", Some("feature"), None);
+    let i = switch_line(Workspace::InPlace, "/r", Some("feature"), None, &[]);
     assert!(
         i.contains("worktree -> in-place") && i.contains("/r on branch feature"),
         "{i}"

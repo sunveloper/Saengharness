@@ -396,5 +396,7 @@ pub const MIGRATIONS: common::store::Migrations = common::store::Migrations {
         crate::thread_settings::SWITCH_SCHEMA,
         // Owner 2026-12-09: `!work now` per-sprint run-all summaries (work-sprint-batch.md).
         crate::work::BATCH_SCHEMA,
+        // Owner 2026-12-09: mode switch any time, the one-shot `mode_switch` prompt flag.
+        crate::thread_settings::MODE_NOTE_SCHEMA,
     ],
 };

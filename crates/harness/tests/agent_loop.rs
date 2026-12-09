@@ -230,7 +230,15 @@ fn runner(base: &str) -> LlmRunner {
 }
 
 async fn turn(runner: &mut LlmRunner, previous: Option<RunState>) -> (RunState, TestHost) {
-    let agent = agent::resolve("base3", None).unwrap();
+    turn_as(runner, previous, "base3").await
+}
+
+async fn turn_as(
+    runner: &mut LlmRunner,
+    previous: Option<RunState>,
+    agent_id: &str,
+) -> (RunState, TestHost) {
+    let agent = agent::resolve(agent_id, None).unwrap();
     let dir = PathBuf::from(".");
     let mut host = TestHost::default();
     let state = runner
@@ -1146,16 +1154,20 @@ async fn system_prompt_is_built_once_then_frozen_with_a_fresh_date() {
         }),
     );
     let (first, _) = turn(&mut runner, None).await;
-    assert_eq!(first.system, "Date: {{HARNESS_CURRENT_DATE}}.");
+    assert_eq!(
+        harness::session::split_system(&first.system),
+        (Some("base3"), "Date: {{HARNESS_CURRENT_DATE}}.")
+    );
     assert!(
         first
             .messages
             .iter()
             .all(|m| !matches!(m, Message::System(_)))
     );
+    let first_system = first.system.clone();
     let (second, _) = turn(&mut runner, Some(first)).await;
     assert_eq!(*built.lock().unwrap(), 1);
-    assert_eq!(second.system, "Date: {{HARNESS_CURRENT_DATE}}.");
+    assert_eq!(second.system, first_system);
     let today = chrono::Local::now()
         .date_naive()
         .format("%B %-d, %Y")
@@ -1167,6 +1179,61 @@ async fn system_prompt_is_built_once_then_frozen_with_a_fresh_date() {
             format!("Date: {today}.")
         );
     }
+}
+
+/// A mode switch changes `--agent` on a live session: the template built for another agent is
+/// rebuilt for this one; an untagged template (a file from before the tag) is rebuilt once and
+/// tagged; a template tagged for this agent is reused.
+#[tokio::test]
+async fn system_prompt_is_rebuilt_when_the_agent_changes() {
+    let (base, mock) = serve(vec![
+        text_reply("one"),
+        text_reply("two"),
+        text_reply("three"),
+        text_reply("four"),
+    ])
+    .await;
+    let built = Arc::new(Mutex::new(0));
+    let count = built.clone();
+    let mut runner = LlmRunner::new(
+        connect_to(&base),
+        vec![],
+        Box::new(move |_cwd: &Path, _model: &str| {
+            let mut n = count.lock().unwrap();
+            *n += 1;
+            format!("build {n}")
+        }),
+    );
+    let (first, _) = turn_as(&mut runner, None, "orchestrator").await;
+    assert_eq!(
+        harness::session::split_system(&first.system),
+        (Some("orchestrator"), "build 1")
+    );
+    let (second, _) = turn_as(&mut runner, Some(first), "base3").await;
+    assert_eq!(*built.lock().unwrap(), 2);
+    assert_eq!(
+        harness::session::split_system(&second.system),
+        (Some("base3"), "build 2")
+    );
+    assert_eq!(mock.body(1)["messages"][0]["content"], "build 2");
+    // Untagged (old session file): rebuilt once for the turn's agent and tagged.
+    let old = RunState {
+        system: "old template".into(),
+        ..second
+    };
+    let (third, _) = turn_as(&mut runner, Some(old), "orchestrator").await;
+    assert_eq!(*built.lock().unwrap(), 3);
+    assert_eq!(
+        harness::session::split_system(&third.system),
+        (Some("orchestrator"), "build 3")
+    );
+    assert_eq!(mock.body(2)["messages"][0]["content"], "build 3");
+    // Same agent tag: reused, no build, the tag line never reaches the model.
+    let third_system = third.system.clone();
+    let (fourth, _) = turn_as(&mut runner, Some(third), "orchestrator").await;
+    assert_eq!(*built.lock().unwrap(), 3);
+    assert_eq!(fourth.system, third_system);
+    assert_eq!(mock.body(3)["messages"][0]["content"], "build 3");
 }
 
 fn overflow_reply() -> Reply {

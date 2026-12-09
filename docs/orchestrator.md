@@ -1053,7 +1053,18 @@ relayed through the orchestrator (a role child refuses a free `send_message`).
   stored `direct` (table `thread_settings.mode`) = `Direct`; stored `orchestrator`, unknown text
   (WARN) or no row = `orchestrator::mode(...)` above, so `[orchestrator] enabled = false`, a card
   thread and an `orchestrator = false` profile still force `Direct`. A pick applies from the next
-  turn. Card, hold of the first turn, `!settings`: [dispatch](dispatch.md) `!settings` and
+  turn, at any time, mid-task included (owner 2026-12-09). Mode switch: `Jobs::settings_press`
+  `Press::Pick` compares `agent_mode` before/after `save`; a change on a started thread stores the
+  one-shot `thread_settings.mode_note` (target `orchestrator|direct`, migration
+  `MODE_NOTE_SCHEMA`; a second change before the next turn clears it: back where the last turn
+  ran), INFO `op=thread_settings.mode`. The next turn injects block `mode_switch`
+  (`thread_settings::mode_line`, `take_mode_note`): `[Mode switched: orchestrator -> direct. An
+  orchestrator task is open (phase <p>, integration worktree <dir> on branch <b>): you now work
+  alone in <repo>; bring any work from that worktree in yourself, or switch back to Orchestrator
+  to finish the task.]`; no open task = the short line (`direct -> orchestrator`: `this message
+  starts a new task`). The task is the one open before the owner's message (no intake by it). A
+  Direct turn keeps cwd = the repo. The harness rebuilds the session's system prompt for the new
+  `--agent` ([harness](harness.md#system-prompt)). Card, hold of the first turn, `!settings`: [dispatch](dispatch.md) `!settings` and
   `bot::thread_settings` (key `[thread_settings] enabled`). In-place workspace (phase 2, built
   2026-12-07): [Workspace](#workspace).
 - `Backends::agent_mode(backend, cid)` (= `RunBackend::agent_mode`, default `Direct`) feeds it
@@ -1104,13 +1115,20 @@ Phase 2 of [thread-settings](designs/thread-settings.md) (P0-P10, built 2026-12-
   the P8 default, `started = 1` (`thread_settings::ensure_row`, existing row untouched); an
   explorer thread (`TurnKind::Bot`, new thread) also gets the card. The card's Workspace select
   runs `Jobs::apply_workspace` -> `thread_settings::switch_checkout` (git in `spawn_blocking`):
-  refused (`Note::Dirty|SharedOffMain|NoMain|WorktreeHasWork|GitFailed`) when tracked changes
-  exist, another in-place thread shares a checkout off main/master, or the integration worktree
-  holds work; in-place -> worktree stores `return_branch` and switches the checkout to
-  main/master; worktree -> in-place removes an empty integration worktree
-  (`phase::release_integration`) and restores `return_branch` when it still exists. Migration
-  `SWITCH_SCHEMA` adds `return_branch`, `switch_note`; the next turn injects the one-shot
-  `workspace_switch` line ([prompt-injections](prompt-injections.md)). `!work` threads: `WorkHost::ensure_settings_row` -> `JobControl::ensure_thread_row`, same row, no card.
+  in-place -> worktree is refused (`Note::Busy|Dirty|SharedOffMain|NoMain|GitFailed`) while the
+  task phase is not idle, tracked changes exist or another in-place thread shares a checkout off
+  main/master; else it stores `return_branch` and switches the checkout to main/master.
+  Worktree -> in-place is never refused (D5): it removes an empty integration worktree
+  (`phase::release_integration`), restores `return_branch` when it exists and the checkout is
+  clean and not shared, and hands every leftover (open task, dirty checkout, integration
+  worktree `<dir>` on branch `<b>` with work, shared checkout off main, failed restore) to the
+  LLM: `switch_checkout` returns `Switched { return_branch, leftovers }`, INFO
+  `op=thread_settings.switch outcome=handed_to_llm reason=...`, card `Note::Handed`. Migration
+  `SWITCH_SCHEMA` adds `return_branch`, `switch_note` (text: target workspace on line 1, one
+  leftover per further line); the next turn injects the one-shot `workspace_switch` line
+  ([prompt-injections](prompt-injections.md)) ending `Resolve these leftovers yourself: a; b.`.
+  The open task is kept; an in-place orchestrator turn runs in the repo, never in its old
+  `work_dir` (`phase::work_cwd`). `!work` threads: `WorkHost::ensure_settings_row` -> `JobControl::ensure_thread_row`, same row, no card.
 - Non-git thread repo in place: `on_owner_turn_at` stores no `base_tree` (INFO `orchestrator.workspace` reason=not a git repo, no ERROR); `in_place_notice` says the folder is not a git repo instead of `committed: no` (INFO `orchestrator.handover`).
 - Env: `bot::harness::orchestrator_env` passes `SAENGHARNESS_WORKSPACE=in_place|worktree`
   (`WORKSPACE_ENV`) to every harness turn, orchestrator and base3; children inherit it;

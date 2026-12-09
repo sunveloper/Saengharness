@@ -41,7 +41,7 @@ Owner gate answer A (2026-12-08). Extends [thread-settings](thread-settings.md) 
 ## Non-Goals
 - No worktree creation at switch time (owner gate A).
 - `!work` threads get the row but no card (automatic pipeline).
-- No switch while a task is open (existing `Note::Busy`).
+- No switch to Worktree while a task is open (existing `Note::Busy`). Superseded for In-place (owner 2026-12-09): a switch to In-place always lands; leftovers go to the LLM ([thread-settings](thread-settings.md) D5).
 - No change to how worktree tasks create/remove integration worktrees.
 
 ## Design

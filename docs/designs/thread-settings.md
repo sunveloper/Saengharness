@@ -53,9 +53,22 @@ Status: phase 1 implemented (2026-12-07: mode card, hold, `!settings`); phase 2 
   mode workspace`. Restart: a parked job comes back with the card (row not started). Config
   `[thread_settings] enabled = true` (off = no card, no hold, config defaults as today),
   `workspace = "worktree"`. No timeout (owner: the turn waits).
-- D5 `!settings` (thread with a repo, Anvil): posts the card again. Mode change: next turn.
-  Workspace change while the task phase is not `idle`: refused with a card line ("finish or
-  close the task first"), since the open task already has (or lacks) an integration worktree.
+- D5 `!settings` (thread with a repo, Anvil): posts the card again. Mode change: next turn, any
+  time, mid-task included (owner 2026-12-09); a pick that changes the resolved mode of a started
+  thread stores `mode_note`, the next turn's one-shot `mode_switch` line
+  (`[Mode switched: orchestrator -> direct. An orchestrator task is open (...)...]`) names the
+  open task; the harness rebuilds the system prompt for the new `--agent`
+  ([orchestrator](../orchestrator.md#mode)).
+  Workspace change to `worktree` while the task phase is not `idle`: refused (`Note::Busy`),
+  since the open task lacks an integration worktree. Change to `in_place` (select or collision
+  Confirm) is never refused (owner, 2026-12-09): it is stored, the task kept, and every leftover
+  (open task, dirty checkout, integration worktree with work, shared checkout off main, return
+  branch not restored) goes into `switch_note` for the next turn's `workspace_switch` line
+  (`... Resolve these leftovers yourself: ...`); card line `Note::Handed`; INFO
+  `op=thread_settings.switch outcome=handed_to_llm reason=...`. Nothing destructive: a worktree
+  with work stays on disk; `return_branch` is restored only when the checkout is clean and not
+  shared. An in-place thread's orchestrator turn runs in the repo even when the open task still
+  records a `work_dir` (`phase::work_cwd`).
 - D6 In-place workspace, bot side:
   - `phase::on_owner_turn_in` skips `integration_worktree` (`work_dir` stays empty, the turn
     runs in the repo = the checked-out branch). `drop_unused_integration` no-op.
@@ -315,7 +328,8 @@ Closes G-I1..G-I9. Replaces D6-D8 where they differ. Facts checked at base 8f846
   'in_place'` and `collisions_ok INTEGER NOT NULL DEFAULT 0` (existing rows: phase-1 threads
   get `worktree` in the migration, so their behaviour does not change); card gets the Workspace select, enabled in both modes (base3 honours P0/P4
   too); config `[thread_settings] workspace = "in_place"` (the default when P8 finds no earlier
-  thread). Switch refused while the task phase is not `idle` (D5).
+  thread). Switch to `worktree` refused while the task phase is not `idle`; to `in_place` never
+  refused, leftovers handed to the LLM (D5).
 - P11 One thread-presence function (rev 5, owner 2026-12-07: "one function across the
   system"). Today (base 8f846f3) the bot checks a thread three ways:
   `Out::channel_state` (`out.rs:493`, twilight impl `:1011`, `ChannelState::{Open, Closed, Gone}`) called directly

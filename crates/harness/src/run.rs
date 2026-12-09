@@ -1133,11 +1133,35 @@ impl Runner for LlmRunner {
         let mut client = (self.connect)(&turn.agent.model)?;
         // Set once a 400 dropped the optional fields: no extra_body, no images, no second retry.
         let mut plain = false;
-        let template = match turn.previous.as_ref() {
-            Some(prev) if !prev.system.is_empty() => prev.system.clone(),
-            _ => (self.build_prompt)(turn.cwd, &turn.agent.model),
+        // The stored template is reused only when tagged for this agent: the role identity lives
+        // in it, so another agent (a mode switch) or no tag (a file from before the tag, agent
+        // unknown) rebuilds once and tags it.
+        let stored = turn
+            .previous
+            .as_ref()
+            .map(|prev| prev.system.as_str())
+            .filter(|system| !crate::session::split_system(system).1.is_empty());
+        let template = match stored.map(|s| (s, crate::session::split_system(s).0)) {
+            Some((system, Some(built_for))) if built_for == agent_id => system.to_owned(),
+            stored => {
+                if let Some((_, built_for)) = stored {
+                    self.log.log(
+                        host,
+                        Level::Info,
+                        "op=harness.system_rebuilt",
+                        Some(json!({ "from": built_for.unwrap_or("untagged"), "to": agent_id })),
+                    );
+                }
+                crate::session::tag_system(
+                    &agent_id,
+                    &(self.build_prompt)(turn.cwd, &turn.agent.model),
+                )
+            }
         };
-        let system_prompt = crate::prompt::with_date(&template, chrono::Local::now().date_naive());
+        let system_prompt = crate::prompt::with_date(
+            crate::session::split_system(&template).1,
+            chrono::Local::now().date_naive(),
+        );
         let ended_at = turn.previous.as_ref().and_then(|s| s.ended_at);
         let previous = turn.previous.map(|s| s.messages).unwrap_or_default(); // silent-ok: no previous session (first turn) means empty history
         let shape_before = history_shape(&previous);

@@ -5789,16 +5789,17 @@ async fn thread_settings_confirm_stores_collisions_ok_and_starts() {
     );
 }
 
-/// P10/D5: a workspace switch is refused while the task phase is not idle (card says so, the
-/// store keeps the old workspace); once idle it is stored.
+/// P10/D5: a switch to in-place is never refused, even with an open task: it is stored, the card
+/// says the agent resolves the leftovers, and the next turn's `workspace_switch` line names the
+/// open task. The worktree direction is still refused while the phase is not idle.
 #[tokio::test]
-async fn thread_settings_workspace_switch_refused_when_phase_not_idle() {
+async fn thread_settings_workspace_switch_to_in_place_lands_when_phase_not_idle() {
     use bot::thread_settings::{Press, Workspace};
     let _en = bot::i18n::scoped(bot::i18n::Lang::En);
-    let r = rig(&[]);
-    settings_rig(&r);
+    let r = rig(&["done"]);
+    let repo = settings_rig(&r);
     let sessions = r.jobs.shared().sessions.clone();
-    sessions.save_pending_repo(CID, &r.tmp.path().join("repo").to_string_lossy());
+    sessions.save_pending_repo(CID, &repo.to_string_lossy());
     sessions
         .with_db(|c| bot::thread_settings::save_workspace(c, CID, Workspace::Worktree, false))
         .unwrap();
@@ -5810,16 +5811,65 @@ async fn thread_settings_workspace_switch_refused_when_phase_not_idle() {
         .await
         .unwrap();
     let text = card.embeds[0].description.clone().unwrap();
-    assert!(text.contains("Workspace not changed"), "{text}");
-    assert!(text.contains("Workspace: **Worktree**"), "{text}");
+    assert!(!text.contains("Workspace not changed"), "{text}");
+    assert!(text.contains("the agent resolves"), "{text}");
     assert_eq!(
         sessions.with_db(|c| bot::thread_settings::workspace(c, CID)),
-        Workspace::Worktree
+        Workspace::InPlace
+    );
+    assert!(!bot::orchestrator::phase::is_idle(&dir), "the task is kept");
+    // Back to worktree under the open task: still refused.
+    let back = r
+        .jobs
+        .thread_settings(CID, Some(Press::Workspace(Workspace::Worktree)))
+        .await
+        .unwrap();
+    let text = back.embeds[0].description.clone().unwrap();
+    assert!(text.contains("Workspace not changed"), "{text}");
+    r.jobs.start(anvil_in("go on", &repo), 0);
+    settle(&r.jobs).await;
+    let prompts = r.prompts();
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert!(
+        prompts[0].contains("Workspace switched: worktree -> in-place")
+            && prompts[0].contains("open task")
+            && prompts[0].contains("Resolve these leftovers yourself"),
+        "{}",
+        prompts[0]
+    );
+}
+
+/// P10/D5: the worktree direction is refused while the task phase is not idle (card says so,
+/// the store keeps the old workspace); once idle it is stored.
+#[tokio::test]
+async fn thread_settings_workspace_switch_to_worktree_refused_when_phase_not_idle() {
+    use bot::thread_settings::{Press, Workspace};
+    let _en = bot::i18n::scoped(bot::i18n::Lang::En);
+    let r = rig(&[]);
+    settings_rig(&r);
+    let sessions = r.jobs.shared().sessions.clone();
+    sessions.save_pending_repo(CID, &r.tmp.path().join("repo").to_string_lossy());
+    sessions
+        .with_db(|c| bot::thread_settings::save_workspace(c, CID, Workspace::InPlace, false))
+        .unwrap();
+    let dir = sessions.dir(CID);
+    bot::orchestrator::phase::on_owner_turn(&dir, "open task");
+    let card = r
+        .jobs
+        .thread_settings(CID, Some(Press::Workspace(Workspace::Worktree)))
+        .await
+        .unwrap();
+    let text = card.embeds[0].description.clone().unwrap();
+    assert!(text.contains("Workspace not changed"), "{text}");
+    assert!(text.contains("Workspace: **In-place**"), "{text}");
+    assert_eq!(
+        sessions.with_db(|c| bot::thread_settings::workspace(c, CID)),
+        Workspace::InPlace
     );
     // Same workspace again is no switch: never refused.
     let same = r
         .jobs
-        .thread_settings(CID, Some(Press::Workspace(Workspace::Worktree)))
+        .thread_settings(CID, Some(Press::Workspace(Workspace::InPlace)))
         .await
         .unwrap();
     assert!(
@@ -5832,12 +5882,12 @@ async fn thread_settings_workspace_switch_refused_when_phase_not_idle() {
     // Idle again: the switch lands.
     std::fs::remove_file(common::orchestrator_turn::path(&dir)).unwrap();
     r.jobs
-        .thread_settings(CID, Some(Press::Workspace(Workspace::InPlace)))
+        .thread_settings(CID, Some(Press::Workspace(Workspace::Worktree)))
         .await
         .unwrap();
     assert_eq!(
         sessions.with_db(|c| bot::thread_settings::workspace(c, CID)),
-        Workspace::InPlace
+        Workspace::Worktree
     );
 }
 
@@ -5899,6 +5949,7 @@ async fn thread_settings_switch_line_in_the_first_prompt_only() {
                 bot::thread_settings::Workspace::Worktree,
                 false,
                 Some("feature"),
+                &[],
             )
         })
         .unwrap();
@@ -5914,6 +5965,67 @@ async fn thread_settings_switch_line_in_the_first_prompt_only() {
         prompts[0]
     );
     assert!(!prompts[1].contains("Workspace switched"), "{}", prompts[1]);
+}
+
+/// Mode switch D5: a Mode pick that changes the resolved mode stores a one-shot note; the next
+/// turn carries exactly one `[Mode switched: ...]` line naming the open task, the turn after
+/// none; a pick that keeps the mode sets nothing; no open task = the short line.
+#[tokio::test]
+async fn thread_settings_mode_switch_line_once_and_names_the_open_task() {
+    use bot::thread_settings::{Choice, Press};
+    let _en = bot::i18n::scoped(bot::i18n::Lang::En);
+    let r = rig(&["done"]);
+    let repo = settings_rig(&r);
+    let sessions = r.jobs.shared().sessions.clone();
+    sessions.save_pending_repo(CID, &repo.to_string_lossy());
+    let dir = sessions.dir(CID);
+    bot::orchestrator::phase::on_owner_turn(&dir, "open task");
+    let pick = |c| r.jobs.thread_settings(CID, Some(Press::Pick(c)));
+    pick(Choice::Direct).await.unwrap();
+    assert_eq!(
+        r.backend.agent_mode("anvil", CID),
+        bot::orchestrator::Mode::Direct
+    );
+    // Same mode again: no change, the pending note stays as it is (one line, not two).
+    pick(Choice::Direct).await.unwrap();
+    r.jobs.start(anvil_in("first", &repo), 0);
+    settle(&r.jobs).await;
+    r.jobs.start(anvil_in("second", &repo), 0);
+    settle(&r.jobs).await;
+    let prompts = r.prompts();
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    assert_eq!(
+        prompts[0].matches("[Mode switched:").count(),
+        1,
+        "{}",
+        prompts[0]
+    );
+    assert!(
+        prompts[0].contains(
+            "[Mode switched: orchestrator -> direct. An orchestrator task is open (phase intake"
+        ) && prompts[0].contains("switch back to Orchestrator"),
+        "{}",
+        prompts[0]
+    );
+    assert!(!prompts[1].contains("Mode switched"), "{}", prompts[1]);
+    // A pick that keeps the mode sets nothing.
+    pick(Choice::Direct).await.unwrap();
+    assert_eq!(
+        sessions.with_db(|c| bot::thread_settings::take_mode_note(c, CID)),
+        None
+    );
+    // No open task: the short line, direct -> orchestrator.
+    std::fs::remove_file(common::orchestrator_turn::path(&dir)).unwrap();
+    pick(Choice::Orchestrator).await.unwrap();
+    r.jobs.start(anvil_in("third", &repo), 0);
+    settle(&r.jobs).await;
+    let prompts = r.prompts();
+    assert_eq!(prompts.len(), 3, "{prompts:?}");
+    assert!(
+        prompts[2].contains("[Mode switched: direct -> orchestrator. No orchestrator task is open"),
+        "{}",
+        prompts[2]
+    );
 }
 
 /// Workspace switch D1: an explorer-style first job (bot kind, new thread, repo) gets its row

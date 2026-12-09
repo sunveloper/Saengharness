@@ -149,7 +149,13 @@ Whole request order (system message parts + every user-message block): [prompt-i
   saved as `RunState.system` with `{{HARNESS_CURRENT_DATE}}` kept; every run sends
   `prompt::with_date` (local date `October 2, 2026`, FIRST placeholder only, so a diff quoting it
   stays literal). Resume reuses the stored template: knowledge, git, system info frozen; empty
-  `system` (older file) = build anew.
+  `system` (older file) = build anew. The stored text heads with `<!-- harness agent: <id> -->`
+  (`session::tag_system` / `split_system`; the tag line is never sent): a resume under another
+  `--agent` (a thread's Mode switch) rebuilds it for that agent, INFO
+  `op=harness.system_rebuilt {from, to}`; history kept. An untagged template (file from before
+  2026-12-09, agent unknown) is rebuilt once and tagged (`from=untagged`; one prompt-cache miss
+  per old session). Readers of `RunState.system` other than `LlmRunner::run`: none send or count
+  it (compaction counts messages only; snapshots copy the tagged text back). Test `agent_loop::system_prompt_is_rebuilt_when_the_agent_changes`.
 - Model system prompt (`prompt::with_system_file`, called by `build_for` only; design
   [D5](designs/model-system-prompts.md)): env `SAENGHARNESS_SYSTEM_PROMPT_FILE`
   (`prompt::SYSTEM_PROMPT_FILE_ENV`; the bot writes `<session dir>/system_prompt.md` and sets it)

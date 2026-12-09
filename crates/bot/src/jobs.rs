@@ -626,12 +626,13 @@ pub const HARNESS_CONTEXT_HEADER: &str = "[Harness context: standing rules, not 
 
 /// Fixed block order under [`HARNESS_CONTEXT_HEADER`] (docs/prompt-injections.md rows); the
 /// language anchor (`rules_fold`) stays the last line of the prompt.
-const BLOCK_ORDER: [&str; 13] = [
+const BLOCK_ORDER: [&str; 14] = [
     "memory",
     "goals",
     "multi_item",
     "workspace",
     "workspace_switch",
+    "mode_switch",
     "suite_gate",
     "owner_emails",
     "keeper",
@@ -1528,11 +1529,13 @@ impl Jobs {
         }
         let earlier = ts::earlier(self.p.queue.out(), &sessions, channel).await;
         let (mut note, mut shown, mut start) = (None, None, false);
-        // P10/D5: the workspace never changes under an open task.
+        // P10/D5: never to worktree under an open task; to in-place is never refused (the open
+        // task goes to the LLM in the `workspace_switch` line, see `apply_workspace`).
         let switch_refused = |to: Workspace| {
             let current = sessions.with_db(|c| ts::workspace(c, channel));
-            let refused =
-                to != current && !crate::orchestrator::phase::is_idle(&sessions.dir(channel));
+            let refused = to != current
+                && to == Workspace::Worktree
+                && !crate::orchestrator::phase::is_idle(&sessions.dir(channel));
             if refused {
                 tracing::info!(
                     op = "thread_settings.workspace",
@@ -1549,9 +1552,35 @@ impl Jobs {
         match press {
             None => {}
             Some(Press::Pick(choice)) => {
+                let before = self.p.backend.agent_mode(backend, channel);
+                // A held thread never ran a turn: its first turn is no switch.
+                let started = sessions
+                    .with_db(|c| ts::load(c, channel))
+                    .is_none_or(|s| s.started);
                 if sessions.with_db(|c| ts::save(c, channel, choice)).is_err() {
                     // silent-ok: `save` logged the ERROR with the channel and cause
                     note = Some(Note::NotSaved);
+                } else {
+                    let after = self.p.backend.agent_mode(backend, channel);
+                    tracing::info!(
+                        op = "thread_settings.mode",
+                        channel,
+                        from = before.label(),
+                        to = after.label(),
+                        started,
+                        "thread settings: mode picked"
+                    );
+                    // D5: the next turn's `mode_switch` line. Two modes only: a pending flag plus
+                    // another change is back where the last turn ran, so the flag goes.
+                    if before != after
+                        && started
+                        && sessions
+                            .with_db(|c| ts::take_mode_note(c, channel))
+                            .is_none()
+                    {
+                        // silent-ok: `save_mode_note` logged the ERROR; the mode itself is stored
+                        let _ = sessions.with_db(|c| ts::save_mode_note(c, channel, after));
+                    }
                 }
             }
             Some(Press::Workspace(to)) => {
@@ -1569,14 +1598,10 @@ impl Jobs {
                 }
             }
             Some(Press::Confirm) => {
-                if switch_refused(Workspace::InPlace) {
-                    note = Some(Note::Busy);
-                } else {
-                    note = self
-                        .apply_workspace(channel, Workspace::InPlace, true, &earlier)
-                        .await;
-                    start = note.is_none();
-                }
+                note = self
+                    .apply_workspace(channel, Workspace::InPlace, true, &earlier)
+                    .await;
+                start = note.is_none() || note == Some(Note::Handed);
             }
             Some(Press::Start) => start = true,
         }
@@ -1670,7 +1695,9 @@ impl Jobs {
 
     /// Stores workspace `to`; a real switch (design workspace-switch D3) first runs the git side
     /// off the async threads ([`crate::thread_settings::switch_checkout`]). `None` = stored; a
-    /// refusal or failure is the card note and nothing is stored.
+    /// refusal or failure is the card note and nothing is stored. To in-place never refuses (D5):
+    /// an open task and every git leftover are stored for the next turn's `workspace_switch` line
+    /// (`Note::Handed`).
     async fn apply_workspace(
         &self,
         channel: u64,
@@ -1678,7 +1705,7 @@ impl Jobs {
         confirmed: bool,
         earlier: &crate::thread_settings::Earlier,
     ) -> Option<crate::thread_settings::Note> {
-        use crate::thread_settings::{self as ts, Note};
+        use crate::thread_settings::{self as ts, Note, Workspace};
         let sessions = self.p.shared.sessions.clone();
         let row = sessions.with_db(|c| ts::load(c, channel));
         let current = row.as_ref().map(|s| s.workspace).unwrap_or_default(); // silent-ok: no row = worktree, the resolver's default
@@ -1687,10 +1714,21 @@ impl Jobs {
             .map(PathBuf::from)
             .filter(|p| p.is_dir());
         let mut return_branch = None;
+        let mut leftovers = Vec::new();
         let mut switched = false;
         if to != current {
+            let dir = sessions.dir(channel);
+            if to == Workspace::InPlace
+                && let Some(task) = crate::orchestrator::phase::state(&dir)
+                    .filter(|_| !crate::orchestrator::phase::is_idle(&dir))
+            {
+                tracing::info!(op = "thread_settings.switch", channel, to = to.as_str(), outcome = "handed_to_llm", reason = "task phase not idle", phase = %task.phase, title = %task.title, "thread settings: open task handed to the LLM");
+                leftovers.push(format!(
+                    "the task '{}' is still open (phase {}): carry it on in place",
+                    task.title, task.phase
+                ));
+            }
             if let Some(repo) = repo {
-                let dir = sessions.dir(channel);
                 let back = row.and_then(|s| s.return_branch);
                 let shared = earlier.in_place();
                 let result = tokio::task::spawn_blocking(move || {
@@ -1698,8 +1736,15 @@ impl Jobs {
                 })
                 .await;
                 match result {
-                    Ok(Ok(branch)) => return_branch = branch,
+                    Ok(Ok(done)) => {
+                        return_branch = done.return_branch;
+                        leftovers.extend(done.leftovers);
+                    }
                     Ok(Err(note)) => return Some(note),
+                    Err(error) if to == Workspace::InPlace => {
+                        tracing::error!(op = "thread_settings.switch", channel, to = to.as_str(), %error, outcome = "handed_to_llm", next = "workspace stored; the LLM checks the checkout", "thread settings: switch task failed");
+                        leftovers.push(format!("the git side of the switch did not run ({error}): check the checkout and any integration worktree yourself"));
+                    }
                     Err(error) => {
                         tracing::error!(op = "thread_settings.switch", channel, to = to.as_str(), %error, next = "workspace unchanged", "thread settings: switch task failed");
                         return Some(Note::GitFailed {
@@ -1711,13 +1756,25 @@ impl Jobs {
             switched = true;
         }
         let saved = if switched {
-            sessions
-                .with_db(|c| ts::save_switch(c, channel, to, confirmed, return_branch.as_deref()))
+            sessions.with_db(|c| {
+                ts::save_switch(
+                    c,
+                    channel,
+                    to,
+                    confirmed,
+                    return_branch.as_deref(),
+                    &leftovers,
+                )
+            })
         } else {
             sessions.with_db(|c| ts::save_workspace(c, channel, to, confirmed))
         };
-        // silent-ok: the save fns logged the ERROR with the channel and cause
-        saved.err().map(|_| Note::NotSaved)
+        match saved {
+            // silent-ok: the save fns logged the ERROR with the channel and cause
+            Err(_) => Some(Note::NotSaved),
+            Ok(()) if !leftovers.is_empty() => Some(Note::Handed),
+            Ok(()) => None,
+        }
     }
 
     /// D4: a new Anvil thread's first owner turn posts the settings card and parks until Start
@@ -2203,6 +2260,9 @@ impl Jobs {
         // intake, the multi-item block and the per-turn line follow it.
         let workspace = sessions.with_db(|c| crate::thread_settings::workspace(c, cid));
         let in_place = workspace == crate::thread_settings::Workspace::InPlace;
+        // The open task before this message may open one: the `mode_switch` line names it.
+        let task_before = crate::orchestrator::phase::state(&sessions.dir(cid))
+            .filter(|_| !crate::orchestrator::phase::is_idle(&sessions.dir(cid)));
         // The owner's message opens the orchestrator's task (`idle` -> `intake`) before the
         // harness reads `orchestrator/turn.json` into the Notebook (docs/orchestrator.md#phase).
         if orchestrated
@@ -2413,7 +2473,8 @@ impl Jobs {
         }
         // Workspace switch G3/D4: the first turn after a switch says so once (flag cleared here).
         if let Some(repo) = sessions.load_pending_repo(cid)
-            && let Some(to) = sessions.with_db(|c| crate::thread_settings::take_switch_note(c, cid))
+            && let Some((to, leftovers)) =
+                sessions.with_db(|c| crate::thread_settings::take_switch_note(c, cid))
         {
             let task = crate::orchestrator::phase::state(&sessions.dir(cid));
             let work = task
@@ -2421,9 +2482,30 @@ impl Jobs {
                 .filter(|t| !t.work_dir.is_empty())
                 .map(|t| (t.work_dir.as_str(), t.work_branch.as_str()));
             let branch = self.repo_branch(cid).await;
-            let line = crate::thread_settings::switch_line(to, &repo, branch.as_deref(), work);
-            tracing::info!(op = "thread_settings.switch_note", job = %id, channel = cid, workspace = to.as_str(), "thread settings: switch line injected");
+            let line =
+                crate::thread_settings::switch_line(to, &repo, branch.as_deref(), work, &leftovers);
+            tracing::info!(op = "thread_settings.switch_note", job = %id, channel = cid, workspace = to.as_str(), leftovers = leftovers.len(), "thread settings: switch line injected");
             injected.add("workspace_switch", &line);
+        }
+        // Mode switch D5: the first turn after a Mode pick that changed the mode says so once,
+        // naming the open orchestrator task (a Direct turn keeps cwd = the repo).
+        if let Some(repo) = sessions.load_pending_repo(cid)
+            && let Some(to) = sessions.with_db(|c| crate::thread_settings::take_mode_note(c, cid))
+        {
+            let task = &task_before;
+            let line = crate::thread_settings::mode_line(
+                to,
+                &repo,
+                task.as_ref().map(|t| {
+                    (
+                        t.phase.as_str(),
+                        t.work_dir.as_str(),
+                        t.work_branch.as_str(),
+                    )
+                }),
+            );
+            tracing::info!(op = "thread_settings.mode_note", job = %id, channel = cid, to = to.label(), task = task.is_some(), "thread settings: mode switch line injected");
+            injected.add("mode_switch", &line);
         }
         // The suite gate up front (feedback theme 22): one line from the flag the rule hook reads
         // (`allow_suite` above + the owner's own words), so the model does not find the R6 block

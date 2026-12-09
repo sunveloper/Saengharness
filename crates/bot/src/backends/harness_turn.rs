@@ -777,12 +777,10 @@ impl Backends {
             "orchestrator: mode resolved"
         );
         // D1: an orchestrator turn runs in the task's integration worktree when it has one
-        // (docs/orchestrator.md#phase); every other mode keeps the thread's repo.
+        // (docs/orchestrator.md#phase); every other mode, and an in-place thread, keeps the repo.
         let cwd = (mode == crate::orchestrator::Mode::Orchestrator)
-            .then(|| crate::orchestrator::phase::state(&dir))
+            .then(|| crate::orchestrator::phase::work_cwd(&dir, workspace))
             .flatten()
-            .map(|t| t.work_dir)
-            .filter(|w| !w.is_empty() && Path::new(w).is_dir())
             .or_else(|| repo.clone());
         // ponytail: no step-cap auto-resume yet.
         let spec_for = |force_new: bool, stdin: String, log_tag: &str| RunSpec {

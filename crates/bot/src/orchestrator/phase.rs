@@ -431,10 +431,26 @@ fn drop_unused_integration(session_dir: &Path) {
     }
 }
 
-/// Workspace switch worktree -> in-place (design workspace-switch D3): the idle task's integration
+/// The cwd of an orchestrator turn (D1): the task's integration worktree when it has one on disk;
+/// `None` = the thread's repo. In place never uses it, even when an open task still records one
+/// from before a switch (the task is kept, only the cwd moves).
+pub fn work_cwd(
+    session_dir: &Path,
+    workspace: crate::thread_settings::Workspace,
+) -> Option<String> {
+    if workspace == crate::thread_settings::Workspace::InPlace {
+        return None;
+    }
+    state(session_dir)
+        .map(|t| t.work_dir)
+        .filter(|w| !w.is_empty() && Path::new(w).is_dir())
+}
+
+/// Workspace switch worktree -> in-place (design workspace-switch D3): the task's integration
 /// worktree is removed (and `work_dir`/`work_branch` cleared) when clean and commit-free. `Ok` =
-/// none existed or it was removed; `Err(dir)` = it holds work or could not be checked, so it stays.
-pub fn release_integration(session_dir: &Path) -> Result<(), String> {
+/// none existed or it was removed; `Err((dir, branch))` = it holds work or could not be checked,
+/// so it stays (the switch hands it to the LLM).
+pub fn release_integration(session_dir: &Path) -> Result<(), (String, String)> {
     let Some(task) = state(session_dir) else {
         return Ok(());
     };
@@ -451,7 +467,7 @@ pub fn release_integration(session_dir: &Path) -> Result<(), String> {
             store(session_dir, &task.phase, &next);
             Ok(())
         }
-        _ => Err(task.work_dir),
+        _ => Err((task.work_dir, task.work_branch)),
     }
 }
 

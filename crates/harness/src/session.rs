@@ -28,12 +28,32 @@ pub struct RunState {
     pub messages: Vec<Message>,
     pub output: Output,
     /// System prompt template built at the session's first turn, date placeholder kept
-    /// (docs/harness.md#system-prompt); empty = build a new one.
+    /// (docs/harness.md#system-prompt), headed by [`tag_system`]'s agent line; empty = build a new
+    /// one, a tag naming another agent = rebuild for the turn's agent.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub system: String,
     /// Unix ms the turn ended (or was snapshotted); the next turn's prompt-cache gap starts here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<i64>,
+}
+
+/// Head line of [`RunState::system`] naming the agent the template was built for.
+/// ponytail: kept inside `system`, not a new field, so every `RunState { .. }` literal stays valid;
+/// upgrade to a `system_agent` field when those literals move to a constructor.
+const AGENT_TAG: (&str, &str) = ("<!-- harness agent: ", " -->\n");
+
+/// `template` tagged with the agent it was built for (stored as [`RunState::system`]).
+pub fn tag_system(agent: &str, template: &str) -> String {
+    format!("{}{agent}{}{template}", AGENT_TAG.0, AGENT_TAG.1)
+}
+
+/// `(agent, template)` of a stored [`RunState::system`]; `None` agent = untagged (a file from
+/// before the tag), the whole text is the template.
+pub fn split_system(system: &str) -> (Option<&str>, &str) {
+    system
+        .strip_prefix(AGENT_TAG.0)
+        .and_then(|rest| rest.split_once(AGENT_TAG.1))
+        .map_or((None, system), |(agent, template)| (Some(agent), template))
 }
 
 /// `<dir>/<id>.json`; `id` must have passed [`check_id`].
