@@ -4,9 +4,9 @@
 //! module-purity AST check (Rust module has no I/O besides the state file helpers).
 
 use bot::claude::rollover::{
-    CLAUDE_STATE_FILE, HANDOFF_PROMPT_TEMPLATE, Limits, RolloverReason, RolloverState, SeedInput,
-    build_seed, fit_seed, handoff_prompt, load_state, repo_reread_directive, save_state,
-    seed_digest, should_rollover,
+    CLAUDE_STATE_FILE, HANDOFF_PROMPT_TEMPLATE, Limits, ROLLOVER_TOKENS_DEFAULT, RolloverReason,
+    RolloverState, SeedInput, build_seed, fit_seed, handoff_prompt, load_state,
+    repo_reread_directive, save_state, seed_digest, should_rollover,
 };
 use serde_json::json;
 
@@ -26,7 +26,10 @@ fn should_rollover_turns() {
 
 #[test]
 fn should_rollover_tokens() {
-    assert_eq!(sr(5, Some(120_000)), Some(RolloverReason::Tokens));
+    assert_eq!(
+        sr(5, Some(ROLLOVER_TOKENS_DEFAULT)),
+        Some(RolloverReason::Tokens)
+    );
     assert_eq!(sr(5, Some(999_999)), Some(RolloverReason::Tokens));
 }
 
@@ -72,7 +75,10 @@ fn should_rollover_disabled_limits() {
 #[test]
 fn should_rollover_turns_wins() {
     assert_eq!(sr(200, Some(500_000)), Some(RolloverReason::Turns));
-    assert_eq!(sr(100, Some(120_000)), Some(RolloverReason::Turns));
+    assert_eq!(
+        sr(100, Some(ROLLOVER_TOKENS_DEFAULT)),
+        Some(RolloverReason::Turns)
+    );
 }
 
 #[test]
@@ -107,7 +113,7 @@ fn should_rollover_size_wins_over_pushed() {
         Some(RolloverReason::Turns)
     );
     assert_eq!(
-        should_rollover(5, Some(120_000), true, &push),
+        should_rollover(5, Some(ROLLOVER_TOKENS_DEFAULT), true, &push),
         Some(RolloverReason::Tokens)
     );
 }

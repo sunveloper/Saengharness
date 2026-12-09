@@ -2981,7 +2981,7 @@ fn claude_sdk_argv_carries_autocompact_flags_add_dir_and_mcp_config() {
     let log = log.lock().unwrap();
     let args = &log[0].0.args;
     assert_eq!(args[..8], bot::claude::sdk::SDK_ARGS.map(String::from));
-    assert_eq!(flag(args, "--autocompact"), Some("160000"));
+    assert_eq!(flag(args, "--autocompact"), Some("300000"));
     assert!(args.iter().any(|a| a == "--foo"), "{args:?}");
     let repo_dir = repo.path().to_string_lossy().into_owned();
     let added: Vec<&str> = args
