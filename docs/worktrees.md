@@ -6,11 +6,12 @@ Shortcut (2026-11-25): `cargo xtask worktree [<branch>]` in the main checkout do
 copies `.dev/config.toml` + `.dev/config.local.toml` ([worktree](dev-scripts.md#worktree)).
 
 - Every code change (owner, 2026-10-26): branch `YYYY-MM-DD-HHMMSS` in its own worktree; the
-  main checkout `C:\1\_Rust\Saengharness` stays on `main` (owner's view; never `git switch`
+  main checkout `F:\1\_Rust\Saengharness` stays on `main` (owner's view; never `git switch`
   there). Commit + `git push -u origin <branch>` in the worktree.
-- Merge only on the owner's order, in the main checkout: `cargo xtask merge <branch>`
+- Always merge on completion (owner, 2026-12-09), in the main checkout: `cargo xtask merge <branch>`
   ([merge](dev-scripts.md#merge)): pull, `merge --no-ff`, push main, then deletes the remote
   branch, the worktree (refused while its `.dev` is a link, see below) and the local branch.
+  Never leave any branch or worktree other than `main` once the task is done.
   Hooks: [check-branch](dev-scripts.md#check-branch).
 
 - Shared target, automatic (2026-10-24): machine file `C:\1\_Rust\saengharness-wt\.cargo\config.toml`

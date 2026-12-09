@@ -9,16 +9,19 @@ line endings, hook output, coverage seams); add a lesson there when one bites yo
 - `origin` = `https://github.com/sunveloper/Saengharness` (public; recreated 2026-12-04, its history starts there with one commit).
 - Commit ids written in docs and comments up to 2026-12-04 belong to deleted history and resolve nowhere:
   search the text or the date instead.
-- Own branch per task (owner, 2026-10-26; worktree threads only): before the first code edit, create a branch named
-  `YYYY-MM-DD-HHMMSS` (local time) in its own worktree:
-  `git worktree add ../saengharness-wt/<branch> -b <branch> origin/main` ([worktrees](docs/worktrees.md)).
-  Never `git switch` in the main checkout: it stays on `main` for the owner. Work, commit and
-  push on the branch until the owner orders the merge.
-- `main` takes no direct commit or push. Only on the owner's order: in the main checkout
-  `cargo xtask merge <branch>` (merge `--no-ff`, push main, then delete the remote branch,
-  worktree and local branch; [merge](docs/dev-scripts.md#merge)). Hooks enforce
-  it: `check-branch` (pre-commit) and `check-push` (pre-push)
-  ([check-branch](docs/dev-scripts.md#check-branch)).
+- Own branch per task (owner, 2026-10-26; auto-merge rule 2026-12-09; worktree threads only):
+  before the first code edit, create a branch named `YYYY-MM-DD-HHMMSS` (local time) in its own
+  worktree: `git worktree add ../saengharness-wt/<branch> -b <branch> origin/main`
+  ([worktrees](docs/worktrees.md)). Never `git switch` in the main checkout: it stays on `main` for
+  the owner.
+- Always merge and clean up on completion (owner, 2026-12-09): `main` takes no direct commit or
+  push, enforced by `check-branch` (pre-commit) and `check-push` (pre-push)
+  ([check-branch](docs/dev-scripts.md#check-branch)). Whenever a branch or worktree is created, once
+  the work is verified and finished, always merge it into `main` from the main checkout via
+  `cargo xtask merge <branch>` (rebase if behind, `merge --no-ff`, push `main`, then delete the
+  remote branch, worktree and local branch; [merge](docs/dev-scripts.md#merge)). Never leave any
+  extra branch or worktree behind — only `main` may remain (remove any helper/sub-agent branch or
+  worktree too once merged).
   Exception (owner, 2026-12-07): an in-place thread (Saengharness thread settings, env
   `SAENGHARNESS_WORKSPACE=in_place`) commits on the checked-out branch, `main` included, and
   pushes only after the owner's push card.

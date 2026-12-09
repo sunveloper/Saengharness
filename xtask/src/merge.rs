@@ -1,4 +1,4 @@
-//! `cargo xtask merge <branch>`: owner-ordered merge of a work branch into `main`, then cleanup.
+//! `cargo xtask merge <branch>`: merge a finished work branch into `main`, push, then delete the branch and worktree.
 //! Usage: cargo xtask merge 2026-10-26-105737 (run in the main checkout, on `main`)
 //! (docs/dev-scripts.md#merge). Steps, each stops the run on failure: `git fetch origin`, rebase
 //! the branch onto `origin/main` when behind (in its worktree, else a temp one; refused while the
