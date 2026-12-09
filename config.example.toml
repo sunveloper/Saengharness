@@ -475,8 +475,14 @@ code_review_state = "Code Review"
 deploy_pipeline_id = 0
 # Stage (or job) name in the build timeline, any case.
 deploy_stage = "Deploy Dev to Gitops Repo information"
-# Seconds a row may stay `deploying` before it fails (`!work deploy <id>` re-arms it).
+# Deploy gate v2 (docs/designs/work-deploy-decouple.md): seconds the newest build containing the
+# commit may run (since its `startTime`, queue time not counted) before the rows fail
+# (`!work deploy <id>` re-arms them).
 deploy_timeout_s = 3600.0
+# Seconds after the merge (arm time) a row may wait for any build containing its commit to start.
+deploy_queue_timeout_s = 7200.0
+# Interval of the deploy watcher, its own loop off the card lock, any hour (min 10).
+deploy_poll_seconds = 60
 # `ref=value;..` written with the Code Review state on bug children only. Empty = state only.
 review_fields = "Custom.Fixedstatus=2-Ready to test;Custom.RootCauseValue=Coding Issue"
 # ROADMAP3 M1: when the target repo's git hook rejects the bot's commit or push, one fix turn per

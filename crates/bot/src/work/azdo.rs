@@ -426,6 +426,8 @@ pub struct Build {
     /// The commit the build ran on (full sha).
     pub source_version: String,
     pub queue_time: String,
+    /// ISO 8601; empty while queued (the deploy gate's running-time clock).
+    pub start_time: String,
 }
 
 /// The configured stage's timeline record: `state` `pending|inProgress|completed`, `result`
@@ -458,6 +460,7 @@ pub fn to_builds(reply: &Value) -> Vec<Build> {
                 result: text(&raw["result"]),
                 source_version: text(&raw["sourceVersion"]),
                 queue_time: text(&raw["queueTime"]),
+                start_time: text(&raw["startTime"]),
             })
         })
         .collect()

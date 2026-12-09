@@ -188,8 +188,12 @@ pub struct Config {
     pub deploy_pipeline_id: i64,
     /// Stage (or job) of that pipeline that must succeed before Code Review.
     pub deploy_stage: String,
-    /// How long a row may stay [`DEPLOYING`].
+    /// Running time (since `startTime`) the newest build containing a sha may take.
     pub deploy_timeout: Duration,
+    /// How long after arm a row waits for a containing build to start.
+    pub deploy_queue_timeout: Duration,
+    /// Interval of [`Work::deploy_loop`].
+    pub deploy_poll_seconds: u64,
     /// `(field ref name, value)` written with the Code Review state on bug children (gate on).
     pub review_fields: Vec<(String, String)>,
     pub done_state: String,
@@ -306,6 +310,8 @@ impl Config {
             deploy_pipeline_id: int(keys::AZDO_DEPLOY_PIPELINE_ID, 0, i64::MAX),
             deploy_stage: text(keys::AZDO_DEPLOY_STAGE),
             deploy_timeout: secs(keys::AZDO_DEPLOY_TIMEOUT_S, 0.0),
+            deploy_queue_timeout: secs(keys::AZDO_DEPLOY_QUEUE_TIMEOUT_S, 0.0),
+            deploy_poll_seconds: int(keys::AZDO_DEPLOY_POLL_SECONDS, 10, 86_400) as u64,
             // Set-but-empty stays empty: the documented "state only".
             review_fields: parse_fields(&s.str(keys::AZDO_REVIEW_FIELDS)),
             done_state: text(keys::AZDO_DONE_STATE),
@@ -438,6 +444,115 @@ fn parse_window(raw: &str) -> Option<(NaiveTime, NaiveTime)> {
     let (a, b) = raw.split_once('-')?;
     let t = |s: &str| NaiveTime::parse_from_str(s.trim(), "%H:%M").ok(); // silent-ok: caller warns "work: work hours ignored" when None
     Some((t(a)?, t(b)?))
+}
+
+/// Stage (timeline) reads per sha per tick: the newest containing builds only.
+pub const DEPLOY_STAGE_READS: usize = 5;
+
+/// Who broke a failed deploy ([`deploy_verdict`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Culprit {
+    /// A timeout: nobody is blamed.
+    None,
+    /// The sha's own (oldest containing) build failed: this card.
+    Own,
+    /// Only later builds failed; the `sourceVersion` of the oldest failed one.
+    Later(String),
+}
+
+/// The deploy gate's call on one sha (docs/designs/work-deploy-decouple.md D2).
+#[derive(Clone, Debug, PartialEq)]
+pub enum DeployVerdict {
+    Pass {
+        build: i64,
+    },
+    Wait,
+    Fail {
+        build: Option<i64>,
+        /// The stage result (`failed`, ...), `timeout` or `queue timeout`.
+        result: String,
+        culprit: Culprit,
+    },
+}
+
+/// Unix seconds of an AzDO ISO 8601 time; None = empty or unparsable.
+fn iso_ts(text: &str) -> Option<f64> {
+    chrono::DateTime::parse_from_rfc3339(text.trim())
+        .ok() // silent-ok: empty while queued; an unparsable time has no running clock
+        .map(|t| t.timestamp_millis() as f64 / 1000.0)
+}
+
+/// The deploy verdict of one sha (pure; docs/designs/work-deploy-decouple.md D2). `containing` =
+/// the pipeline's base-branch builds whose `sourceVersion` contains the sha, newest first, each
+/// with its stage record (None = no such record). Pass = any stage succeeded (a later failure
+/// does not undo a deploy). Wait = some build still running. Fail = all ended, none green, at
+/// least one failed (canceled/skipped alone wait for a newer build). Timeouts: running time
+/// since the newest build's `startTime` > `timeout`; no containing build (or the newest never
+/// started) `queue_timeout` after `armed_at`.
+pub fn deploy_verdict(
+    containing: &[(azdo::Build, Option<azdo::StageState>)],
+    armed_at: f64,
+    now: f64,
+    timeout: Duration,
+    queue_timeout: Duration,
+) -> DeployVerdict {
+    if let Some((b, _)) = containing
+        .iter()
+        .find(|(_, s)| s.as_ref().is_some_and(azdo::StageState::succeeded))
+    {
+        return DeployVerdict::Pass { build: b.id };
+    }
+    let failed = |b: &azdo::Build, s: &Option<azdo::StageState>| match s {
+        Some(s) if s.completed() => !matches!(
+            s.result.to_ascii_lowercase().as_str(),
+            "canceled" | "cancelled" | "skipped"
+        ),
+        // No stage record: the build failed before reaching it.
+        None => {
+            b.status.eq_ignore_ascii_case("completed") && b.result.eq_ignore_ascii_case("failed")
+        }
+        Some(_) => false,
+    };
+    let ended = |b: &azdo::Build, s: &Option<azdo::StageState>| {
+        b.status.eq_ignore_ascii_case("completed") || s.as_ref().is_some_and(|s| s.completed())
+    };
+    let all_ended = containing.iter().all(|(b, s)| ended(b, s));
+    if !containing.is_empty() && all_ended {
+        // Oldest failed first: the commit that broke the pipeline.
+        if let Some((b, s)) = containing.iter().rev().find(|(b, s)| failed(b, s)) {
+            let own = containing.last().is_some_and(|(o, _)| o.id == b.id);
+            let result = s
+                .as_ref()
+                .map(|s| s.result.clone())
+                .filter(|r| !r.is_empty())
+                .unwrap_or_else(|| "failed".to_owned());
+            return DeployVerdict::Fail {
+                build: Some(b.id),
+                result,
+                culprit: if own {
+                    Culprit::Own
+                } else {
+                    Culprit::Later(b.source_version.clone())
+                },
+            };
+        }
+    }
+    let started = containing.first().and_then(|(b, _)| iso_ts(&b.start_time));
+    match (containing.first(), started) {
+        (Some((b, _)), Some(start)) if now - start >= timeout.as_secs_f64() => {
+            DeployVerdict::Fail {
+                build: Some(b.id),
+                result: "timeout".into(),
+                culprit: Culprit::None,
+            }
+        }
+        (newest, None) if now - armed_at >= queue_timeout.as_secs_f64() => DeployVerdict::Fail {
+            build: newest.map(|(b, _)| b.id),
+            result: "queue timeout".into(),
+            culprit: Culprit::None,
+        },
+        _ => DeployVerdict::Wait,
+    }
 }
 
 /// Inside `AZDO_WORK_HOURS` on an `AZDO_WORK_DAYS` day. A window that wraps midnight belongs to
@@ -1337,6 +1452,8 @@ pub async fn run_loop(slot: Arc<std::sync::OnceLock<Arc<Work>>>) {
         tracing::info!(reason = "not configured", "work: poll loop off");
         return;
     }
+    let deployer = work.clone();
+    tokio::spawn(async move { deployer.deploy_loop().await });
     let every = Duration::from_secs(work.cfg.poll_seconds);
     tracing::info!(secs = every.as_secs(), "work: poll loop start");
     loop {
@@ -1371,6 +1488,9 @@ pub struct Work {
     /// Deploy gate: commit sha -> the last `build/stage` state logged, so `work: deploy wait`
     /// logs once per change, not every poll. In memory only (a restart logs once more).
     deploy_seen: Mutex<HashMap<String, String>>,
+    /// One deploy check at a time ([`Work::deploy_tick`]); never `poll_lock`, so a long card or
+    /// batch never starves the watcher (docs/designs/work-deploy-decouple.md D1).
+    deploy_lock: tokio::sync::Mutex<()>,
 }
 
 /// Least spacing of the progress card's repaints (a step change repaints at once).
@@ -1517,6 +1637,7 @@ impl Work {
             board: std::sync::OnceLock::new(),
             approval_titles: Mutex::new(HashMap::new()),
             deploy_seen: Mutex::new(HashMap::new()),
+            deploy_lock: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -1958,10 +2079,6 @@ impl Work {
             return reason;
         }
         if !force && !within_work_hours(&self.cfg, now) {
-            // Deploy gate: CI reads and the owner-approved review write run outside work hours too.
-            if let Ok(_guard) = self.poll_lock.try_lock() {
-                self.watch_deploys().await;
-            }
             tracing::info!(reason = "outside work hours", "work: poll skipped");
             return t!(
                 th: "อยู่นอกเวลาทำงาน — ข้ามรอบนี้",
@@ -1978,7 +2095,6 @@ impl Work {
             .into();
         };
         tracing::info!(force, "work: poll start");
-        self.watch_deploys().await;
         let groups = match self.work_plan().await {
             Ok(groups) => groups,
             Err(summary) => return summary,
@@ -2029,11 +2145,29 @@ impl Work {
         summary
     }
 
-    /// Deploy gate (docs/designs/work-deploy-gate.md): every [`DEPLOYING`] row, grouped by commit
-    /// sha (a group's children move together). One builds list per poll; the newest base-branch
-    /// build whose `sourceVersion` contains the sha decides: stage succeeded = Code Review write,
-    /// stage completed otherwise = rows `failed`, else wait until `deploy_timeout`. Gate off with
-    /// rows still `deploying` (the owner turned it off): they go to Code Review at once.
+    /// Deploy watcher (docs/designs/work-deploy-decouple.md D1): one [`Work::deploy_tick`] every
+    /// `deploy_poll_seconds`, at any hour, off `poll_lock`.
+    pub async fn deploy_loop(self: Arc<Self>) {
+        let every = Duration::from_secs(self.cfg.deploy_poll_seconds);
+        tracing::info!(secs = every.as_secs(), "work: deploy loop start");
+        loop {
+            self.deploy_tick().await;
+            tokio::time::sleep(every).await;
+        }
+    }
+
+    /// One deploy check under `deploy_lock` (never `poll_lock`: a running card must not starve it).
+    pub async fn deploy_tick(&self) {
+        let _guard = self.deploy_lock.lock().await;
+        self.watch_deploys().await;
+    }
+
+    /// Deploy gate (docs/designs/work-deploy-gate.md, v2 work-deploy-decouple.md D2/D3): every
+    /// [`DEPLOYING`] row, grouped by commit sha (a group's children move together). One builds
+    /// list per tick; every base-branch build whose `sourceVersion` contains the sha (newest
+    /// first, at most [`DEPLOY_STAGE_READS`]) goes to [`deploy_verdict`]. One build moving more
+    /// than one card posts one summary line in the main channel. Gate off with rows still
+    /// `deploying` (the owner turned it off): they go to Code Review at once.
     async fn watch_deploys(&self) {
         let rows = self.store.rows_with_status(DEPLOYING);
         if rows.is_empty() {
@@ -2090,68 +2224,149 @@ impl Work {
             }
         };
         let mut fetched = false;
+        // One timeline read per build per tick: a green build containing many shas is read once.
+        let mut stages: HashMap<i64, Option<azdo::StageState>> = HashMap::new();
+        // Build id -> cards it moved to Code Review this tick (D3 summary line).
+        let mut moved: Vec<(i64, Vec<i64>)> = Vec::new();
         for (sha, rows) in by_sha {
             let ids: Vec<i64> = rows.iter().map(|r| r.work_item_id).collect();
-            let build = self.deploy_build(&sha, &builds, &mut fetched).await;
-            let stage = match build {
-                Some(b) => match self.azdo.build_stage(b.id, &self.cfg.deploy_stage).await {
-                    Ok(s) => s,
-                    Err(e) => {
-                        if let AzdoError::Auth(msg) = &e {
-                            self.report_auth(msg).await;
+            let mut containing: Vec<(azdo::Build, Option<azdo::StageState>)> = Vec::new();
+            for b in self.deploy_builds(&sha, &builds, &mut fetched).await {
+                let stage = if let Some(s) = stages.get(&b.id) {
+                    s.clone()
+                } else {
+                    match self.azdo.build_stage(b.id, &self.cfg.deploy_stage).await {
+                        Ok(s) => {
+                            stages.insert(b.id, s.clone());
+                            s
                         }
-                        tracing::warn!(ids = ?ids, sha = %sha, build = b.id, error = %e, next = "rows stay deploying, next poll retries", "work: builds read failed");
-                        None
+                        Err(e) => {
+                            if let AzdoError::Auth(msg) = &e {
+                                self.report_auth(msg).await;
+                            }
+                            tracing::warn!(ids = ?ids, sha = %sha, build = b.id, error = %e, next = "build counts as running, next tick retries", "work: builds read failed");
+                            // Unknown = still running: a read error never passes nor fails a row.
+                            Some(azdo::StageState {
+                                state: "unknown".into(),
+                                result: String::new(),
+                            })
+                        }
                     }
-                },
-                None => None,
-            };
-            let build_id = build.map(|b| b.id);
-            let seen = format!(
-                "{}/{}",
-                build_id.map_or_else(|| "-".to_owned(), |b| b.to_string()),
-                stage
-                    .as_ref()
-                    .map_or_else(|| "-".to_owned(), |s| format!("{}:{}", s.state, s.result))
-            );
-            match (&stage, build_id) {
-                (Some(s), Some(b)) if s.succeeded() => {
-                    tracing::info!(ids = ?ids, sha = %sha, build = b, "work: deploy passed");
-                    self.deploy_review(&rows, Some(b)).await;
-                    self.forget_deploy(&sha);
-                    continue;
+                };
+                let green = stage.as_ref().is_some_and(azdo::StageState::succeeded);
+                containing.push((b.clone(), stage));
+                if green {
+                    // Pass already decided: older builds need no timeline read.
+                    break;
                 }
-                (Some(s), Some(b)) if s.completed() => {
-                    let result = if s.result.is_empty() {
-                        "unknown"
-                    } else {
-                        &s.result
-                    };
-                    self.deploy_failed(&rows, &sha, Some(b), result).await;
-                    self.forget_deploy(&sha);
-                    continue;
-                }
-                _ => {}
             }
-            let waited = ids
+            let armed_at = ids
                 .iter()
                 .filter_map(|id| armed.get(id))
-                .map(|at| now - at)
-                .fold(0.0, f64::max);
-            if waited >= self.cfg.deploy_timeout.as_secs_f64() {
-                self.deploy_failed(&rows, &sha, build_id, "timeout").await;
-                self.forget_deploy(&sha);
+                .copied()
+                .fold(now, f64::min);
+            match deploy_verdict(
+                &containing,
+                armed_at,
+                now,
+                self.cfg.deploy_timeout,
+                self.cfg.deploy_queue_timeout,
+            ) {
+                DeployVerdict::Pass { build } => {
+                    tracing::info!(ids = ?ids, sha = %sha, build, containing = containing.len(), "work: deploy passed");
+                    let reviewed = self.deploy_review(&rows, Some(build)).await;
+                    self.forget_deploy(&sha);
+                    match moved.iter_mut().find(|(b, _)| *b == build) {
+                        Some((_, list)) => list.extend(reviewed),
+                        None => moved.push((build, reviewed)),
+                    }
+                }
+                DeployVerdict::Fail {
+                    build,
+                    result,
+                    culprit,
+                } => {
+                    let blame = match culprit {
+                        Culprit::None => None,
+                        Culprit::Own => Some("this card".to_owned()),
+                        Culprit::Later(source) => Some(self.blame(&source)),
+                    };
+                    self.deploy_failed(&rows, &sha, build, &result, blame.as_deref())
+                        .await;
+                    self.forget_deploy(&sha);
+                }
+                DeployVerdict::Wait => {
+                    let seen = if containing.is_empty() {
+                        "-".to_owned()
+                    } else {
+                        containing
+                            .iter()
+                            .map(|(b, s)| {
+                                let stage = s.as_ref().map_or_else(
+                                    || "-".to_owned(),
+                                    |s| format!("{}:{}", s.state, s.result),
+                                );
+                                format!("{}/{}/{stage}", b.id, b.status)
+                            })
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    };
+                    let changed = self
+                        .deploy_seen
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(sha.clone(), seen.clone())
+                        .is_none_or(|old| old != seen);
+                    if changed {
+                        tracing::info!(ids = ?ids, sha = %sha, builds = %seen, waited_s = (now - armed_at) as i64, "work: deploy wait");
+                    }
+                }
+            }
+        }
+        for (build, ids) in moved {
+            if ids.len() < 2 {
                 continue;
             }
-            let changed = self
-                .deploy_seen
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(sha.clone(), seen.clone())
-                .is_none_or(|old| old != seen);
-            if changed {
-                tracing::info!(ids = ?ids, sha = %sha, build = ?build_id, stage_state = %seen, waited_s = waited as i64, "work: deploy wait");
-            }
+            tracing::info!(build, ids = ?ids, "work: deploy batch moved");
+            let Some(main) = self.main else {
+                continue;
+            };
+            let list = format!(
+                "WI {}",
+                ids.iter()
+                    .map(|c| format!("#{c}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            let state = &self.cfg.code_review_state;
+            self.say(
+                main,
+                &t!(
+                    th: format!("🚀 build {build}: {list} → {state} แล้ว"),
+                    en: format!("🚀 build {build}: {list} → {state}")
+                ),
+            )
+            .await;
+        }
+    }
+
+    /// Blame text of a failure first seen in a later build on `source`: the work item whose
+    /// deploy row carries that commit, else the sha alone.
+    fn blame(&self, source: &str) -> String {
+        let short = source.get(..9).unwrap_or(source);
+        let id = self
+            .store
+            .all_rows()
+            .into_iter()
+            .find(|r| {
+                r.sha
+                    .as_deref()
+                    .is_some_and(|s| !s.is_empty() && source.starts_with(s))
+            })
+            .map(|r| r.work_item_id);
+        match id {
+            Some(id) => format!("broken after WI #{id} (sha {short})"),
+            None => format!("broken after sha {short}"),
         }
     }
 
@@ -2162,15 +2377,20 @@ impl Work {
             .remove(sha);
     }
 
-    /// The newest of `builds` whose `sourceVersion` has `sha` as an ancestor. A commit git does
-    /// not know yet gets one `git fetch origin` per poll (`fetched`).
-    async fn deploy_build<'b>(
+    /// The `builds` whose `sourceVersion` has `sha` as an ancestor, in the list's order (newest
+    /// first), at most [`DEPLOY_STAGE_READS`]. A commit git does not know yet gets one
+    /// `git fetch origin` per tick (`fetched`; remote refs only, never the work tree).
+    async fn deploy_builds<'b>(
         &self,
         sha: &str,
         builds: &'b [azdo::Build],
         fetched: &mut bool,
-    ) -> Option<&'b azdo::Build> {
+    ) -> Vec<&'b azdo::Build> {
+        let mut found = Vec::new();
         for b in builds {
+            if found.len() >= DEPLOY_STAGE_READS {
+                break;
+            }
             if b.source_version.is_empty() {
                 continue;
             }
@@ -2197,21 +2417,22 @@ impl Work {
                 answer = ask(repo, s, of).await;
             }
             match answer {
-                Ok(true) => return Some(b),
+                Ok(true) => found.push(b),
                 Ok(false) => {}
                 Err(e) => {
                     tracing::warn!(sha, build = b.id, source = %b.source_version, error = %e, next = "build skipped", "work: deploy ancestor check failed");
                 }
             }
         }
-        None
+        found
     }
 
     /// The stage passed (or the gate is off): Code Review (+ `review_fields` on bug children) in
     /// one PATCH per row, rows `codes_review` with the read-back rev, one thread message.
-    async fn deploy_review(&self, rows: &[Row], build: Option<i64>) {
+    /// Returns the cards now in Code Review.
+    async fn deploy_review(&self, rows: &[Row], build: Option<i64>) -> Vec<i64> {
         let Some(first) = rows.first() else {
-            return;
+            return Vec::new();
         };
         let head = first.group_id.unwrap_or(first.work_item_id);
         let thread = rows.iter().find_map(|r| r.thread_id).or(self.main);
@@ -2245,7 +2466,7 @@ impl Work {
             );
         }
         let Some(thread) = thread else {
-            return;
+            return reviewed;
         };
         if !reviewed.is_empty() {
             let list = reviewed
@@ -2267,15 +2488,25 @@ impl Work {
         }
         let ids: Vec<i64> = rows.iter().map(|r| r.work_item_id).collect();
         self.say_not_reviewed(thread, &ids, &reviewed).await;
+        reviewed
     }
 
-    /// The stage failed / was canceled / skipped, or the wait timed out: rows `failed`, cards
-    /// stay In Progress, one thread message with the build link; `!work deploy <id>` re-arms.
-    async fn deploy_failed(&self, rows: &[Row], sha: &str, build: Option<i64>, result: &str) {
+    /// Every containing build failed, or a timeout ([`deploy_verdict`]): rows `failed`, cards
+    /// stay In Progress, one thread message with the build link and the blame (`this card` /
+    /// `broken after WI #<id> (sha <later>)`); `!work deploy <id>` re-arms.
+    async fn deploy_failed(
+        &self,
+        rows: &[Row],
+        sha: &str,
+        build: Option<i64>,
+        result: &str,
+        blame: Option<&str>,
+    ) {
         let ids: Vec<i64> = rows.iter().map(|r| r.work_item_id).collect();
         let build_text = build.map_or_else(|| "none".to_owned(), |b| b.to_string());
-        tracing::error!(ids = ?ids, sha, build = %build_text, result, stage = %self.cfg.deploy_stage, pipeline = self.cfg.deploy_pipeline_id, next = "rows failed, cards stay In Progress; `!work deploy <id>` re-checks", "work: deploy gate failed");
-        let note = format!("deploy: {result} build {build_text}");
+        let blame_text = blame.map_or_else(String::new, |b| format!(" · {b}"));
+        tracing::error!(ids = ?ids, sha, build = %build_text, result, blame = blame.unwrap_or("-"), stage = %self.cfg.deploy_stage, pipeline = self.cfg.deploy_pipeline_id, next = "rows failed, cards stay In Progress; `!work deploy <id>` re-checks", "work: deploy gate failed");
+        let note = format!("deploy: {result} build {build_text}{blame_text}");
         for id in &ids {
             self.patch(*id, &Patch::status(FAILED, &note));
         }
@@ -2294,11 +2525,11 @@ impl Work {
             thread,
             &t!(
                 th: format!(
-                    "❌ CI stage \"{}\" ไม่ผ่าน (`{result}`) — ไม่ส่งรีวิว, การ์ดยังเป็น `{}`\ncommit `{sha}` · build: {url}\nแก้ CI แล้วสั่ง `!work deploy {first}` เพื่อตรวจใหม่",
+                    "❌ CI stage \"{}\" ไม่ผ่าน (`{result}`{blame_text}) — ไม่ส่งรีวิว, การ์ดยังเป็น `{}`\ncommit `{sha}` · build: {url}\nแก้ CI แล้วสั่ง `!work deploy {first}` เพื่อตรวจใหม่",
                     self.cfg.deploy_stage, self.cfg.in_progress_state
                 ),
                 en: format!(
-                    "❌ CI stage \"{}\" did not pass (`{result}`) — not sent for review, the card stays `{}`\ncommit `{sha}` · build: {url}\nFix CI, then run `!work deploy {first}` to check again",
+                    "❌ CI stage \"{}\" did not pass (`{result}`{blame_text}) — not sent for review, the card stays `{}`\ncommit `{sha}` · build: {url}\nFix CI, then run `!work deploy {first}` to check again",
                     self.cfg.deploy_stage, self.cfg.in_progress_state
                 )
             ),
@@ -5113,10 +5344,7 @@ impl Work {
                         )
                         .await;
                         let me = self.clone();
-                        self.spawn(async move {
-                            let _guard = me.poll_lock.lock().await;
-                            me.watch_deploys().await;
-                        });
+                        self.spawn(async move { me.deploy_tick().await });
                     }
                     Err(why) => {
                         tracing::warn!(channel = ch, arg = %rest, reason = %why, "work: deploy re-arm refused");

@@ -56,8 +56,9 @@ leaves it alone (owner 2026-11-20).
 - `!work deploy <WI id>` (deploy gate, [design](designs/work-deploy-gate.md)): `Work::rearm_deploy`
   sets the row (status `deploying`, or `failed` with note `deploy: ...`) and every such row with the
   same `sha` back to `deploying` (note `re-armed by !work deploy`, fresh `updated_at` = new timeout
-  clock), replies `🚀 ตรวจ CI ใหม่: WI #a, WI #b`, then runs one `watch_deploys` under `poll_lock` in
-  the background. Refused (gate off, bad id, row not a deploy row): `❌ <reason>` + WARN
+  clock), replies `🚀 ตรวจ CI ใหม่: WI #a, WI #b`, then runs one `Work::deploy_tick` (under
+  `deploy_lock`, never `poll_lock`) in the background. Refused (gate off, bad id, row not a
+  deploy row): `❌ <reason>` + WARN
   `work: deploy re-arm refused`. Test `daily_work::deploy_command_rearms_a_failed_row`.
 - Pick rule = one resolver (ROADMAP §1 P3, 2026-11-23): `work::pick(cfg, card, forced) ->
   Result<(), Skip>` is what `auto_groups` applies (auto loop: `AZDO_AUTO_STATES` +
@@ -307,24 +308,39 @@ leaves it alone (owner 2026-11-20).
    only `add_links` runs; `arm_deploy` sets every target row `deploying` (`sha` = commit, `note` =
    merge sha, `attempts`/`last_comment_id` as step 8), INFO `work: deploy armed`, thread message
    `### 🚀 merge เข้า <base> แล้ว — รอ CI stage "<stage>" ก่อนส่งรีวิว — WI #id` + stat + diff; the card
-   stays `In Progress`. `watch_deploys` (every `poll_at`, before `work_plan`/`watch_reviews`; also
-   outside work hours, then only when `poll_lock` is free): rows grouped by `sha`; ONE
-   `Azdo::builds_for(definition, base, minTime)` per poll (`GET _apis/build/builds?definitions=..
+   stays `In Progress`; the next card may start at once. v2 ([decouple design](designs/work-deploy-decouple.md)):
+   `run_loop` spawns `Work::deploy_loop` (INFO `work: deploy loop start secs=`), which calls
+   `Work::deploy_tick` every `deploy_poll_seconds` (min 10) at any hour under its own
+   `deploy_lock`, never `poll_lock`; `poll_at` no longer runs it, so a long card or batch never
+   starves it. `watch_deploys`: rows grouped by `sha`; ONE
+   `Azdo::builds_for(definition, base, minTime)` per tick (`GET _apis/build/builds?definitions=..
    &branchName=refs/heads/<base>&minTime=<oldest arm time - 1 day>&queryOrder=queueTimeDescending
-   &$top=20`); the newest build whose `sourceVersion` has the sha as ancestor
-   (`git::is_ancestor`, one `git::fetch_origin` per poll when git cannot answer) is read with
-   `Azdo::build_stage` (`GET _apis/build/builds/<id>/timeline`, record `type` Stage, else Job,
-   `name`/`identifier` = `deploy_stage` any case). `completed`+`succeeded`: `deploy_review` =
+   &$top=20`); `deploy_builds` = every build whose `sourceVersion` has the sha as ancestor
+   (`git::is_ancestor`, one `git::fetch_origin` per tick when git cannot answer), newest first, cap
+   `DEPLOY_STAGE_READS` = 5; each is read with `Azdo::build_stage` (`GET _apis/build/builds/<id>/timeline`,
+   record `type` Stage, else Job, `name`/`identifier` = `deploy_stage` any case; one read per build
+   per tick, stops at the first green). Pure `work::deploy_verdict` decides: Pass = any containing
+   build's stage `succeeded`; Wait = any not ended, or canceled/skipped only, or none yet; Fail =
+   all ended, none green, one failed (a build without the stage record counts when the build
+   result is `failed`); blame = oldest failed: own (oldest containing) build = `this card`, else
+   `broken after WI #<id> (sha <9 chars>)` (`Work::blame`: the row whose `sha` prefixes that
+   `sourceVersion`) or `broken after sha <9>`. Timeout = running time since the newest containing
+   build's `startTime` >= `deploy_timeout_s`; queue timeout = no containing build, or the newest
+   has no `startTime`, `deploy_queue_timeout_s` after arm (`updated_at`). Pass: `deploy_review` =
    `send_to_review` with `review_fields` on bug children (`prompt::is_bug` on the row's type), one
    `Azdo::set_review` PATCH per child, rows `codes_review` (rev read back, note cleared), thread
-   `### 🔍 ส่งรีวิวแล้ว — WI #a, WI #b` + build link. `completed` + other result, or no decision after
-   `deploy_timeout_s` since `updated_at`: rows `failed` note `deploy: <result|timeout> build <id|none>`,
-   ERROR `work: deploy gate failed`, thread `❌ CI stage ... ไม่ผ่าน` + build URL
+   `### 🔍 ส่งรีวิวแล้ว — WI #a, WI #b` + build link; one build moving 2+ cards in one tick also
+   posts `🚀 build <id>: WI #a, #b, #c → <code_review_state>` in the main channel (INFO
+   `work: deploy batch moved`). Fail: rows `failed` note
+   `deploy: <result|timeout|queue timeout> build <id|none>[ · <blame>]`,
+   ERROR `work: deploy gate failed` (`blame=`), thread `❌ CI stage ... ไม่ผ่าน` + build URL
    (`{org}/{project}/_build/results?buildId=<id>`) + `!work deploy <id>` hint; cards untouched.
-   Builds read error: WARN `work: builds read failed`, rows stay (401/403 also posts the one 🔑
-   notice). Gate turned off with rows still `deploying`: next poll sends them to review. Recover
+   Wait: INFO `work: deploy wait` only when the `builds=<id>/<status>/<state:result>,..` string
+   changes. Timeline read error: WARN `work: builds read failed`, that build counts as running
+   (401/403 also posts the one 🔑 notice). Gate turned off with rows still `deploying`: next tick
+   sends them to review. Recover
    leaves `deploying` rows alone. `SAENGHARNESS_ALREADY_DONE` keeps the direct Code Review write.
-   Tests `daily_work::deploy_*`.
+   Tests `daily_work::deploy_*` (v2: `deploy_v2_*`).
 9. `watch_reviews` (every poll, `fetch_by_ids([id])` only, never WIQL): `done_state` (or Closed) =
    `done`, one notice; `impediment_states` with nothing written since the card went to
    `Code Review` (`rev` <= the stored review watermark and no comment `id` > `last_comment_id`) =
@@ -432,7 +448,9 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   `""` (= any creator; set it to one account's e-mail); `in_progress_state` `In Progress`;
   `code_review_state` `Code Review`; `done_state` `Done`;  `impediment_states` `["Impediment"]`; `max_attempts` 3 (1..10).
 - Deploy gate (step 8b): `deploy_pipeline_id` 0 (= off; AzDO build definition id), `deploy_stage`
-  `Deploy Dev to Gitops Repo information`, `deploy_timeout_s` 3600, `review_fields`
+  `Deploy Dev to Gitops Repo information`, `deploy_timeout_s` 3600 (running time of the newest
+  containing build), `deploy_queue_timeout_s` 7200 (arm to first containing build started),
+  `deploy_poll_seconds` 60 (watcher interval, 10..86400), `review_fields`
   `Custom.Fixedstatus=2-Ready to test;Custom.RootCauseValue=Coding Issue` (`ref=value;..`, bug
   children only, empty = state only). Gate on: the PAT needs `Build (Read)` too.
 - `backend` default `anvil:opencode_glm53flash` (owner 2026-11-20: Anvil, provider `OpenCode Go

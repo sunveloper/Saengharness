@@ -311,7 +311,7 @@ impl Taskboard {
 /// `(id, records)` entry (none = empty records). Any other path: None.
 #[derive(Clone, Default)]
 pub struct Pipeline {
-    /// Raw build rows `{id, status, result, sourceVersion, queueTime}`, newest first.
+    /// Raw build rows `{id, status, result, sourceVersion, queueTime[, startTime]}`, newest first.
     pub builds: Vec<Value>,
     pub timelines: Vec<(i64, Vec<Value>)>,
 }
@@ -352,6 +352,12 @@ pub fn build_json(id: i64, status: &str, result: &str, source_version: &str) -> 
         "sourceVersion": source_version,
         "queueTime": "2026-12-08T03:00:00.000Z",
     })
+}
+
+/// `build` with `startTime` set (ISO 8601): the deploy gate's running-time clock.
+pub fn started(mut build: Value, start: &str) -> Value {
+    build["startTime"] = json!(start);
+    build
 }
 
 /// One timeline record (`type` `Stage` or `Job`).

@@ -5816,11 +5816,6 @@ fn build_reads(fake: &FakeAzdo) -> usize {
         .count()
 }
 
-/// Saturday 10:00: outside work hours (the gate runs anyway).
-fn saturday() -> NaiveDateTime {
-    day(5, 10, 0)
-}
-
 #[test]
 fn deploy_parsers_read_builds_and_the_stage_record() {
     let builds = azdo::to_builds(&json!({"value": [
@@ -5932,7 +5927,7 @@ async fn deploy_stage_succeeded_writes_state_and_fields_on_a_bug_and_state_only_
         store.clone(),
         tmp,
     );
-    r.work.poll_at(false, work::mono_now(), saturday()).await;
+    r.work.deploy_tick().await;
     for id in [42, 43] {
         assert_eq!(
             store.get(id).unwrap().status,
@@ -6015,11 +6010,15 @@ async fn deploy_stage_failed_fails_the_rows_and_leaves_the_cards() {
         store.clone(),
         tmp,
     );
-    r.work.poll_at(false, work::mono_now(), saturday()).await;
+    r.work.deploy_tick().await;
     for id in [42, 43] {
         let row = store.get(id).unwrap();
         assert_eq!(row.status, work::FAILED, "{row:?}");
-        assert_eq!(row.note.as_deref(), Some("deploy: failed build 501"));
+        assert_eq!(
+            row.note.as_deref(),
+            Some("deploy: failed build 501 · this card"),
+            "its own build failed: the card is the suspect"
+        );
     }
     assert!(patch_bodies(&fake).is_empty(), "cards untouched");
     let texts = r.texts();
@@ -6036,13 +6035,21 @@ async fn deploy_wait_past_the_timeout_fails_the_rows() {
     let (tmp, store) = store();
     let head = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
     deploying_rows(&store, &head);
-    let cfg = gate_cfg(&fake.url, &clone, &[("AZDO_DEPLOY_TIMEOUT_S", "0")]);
+    // v2: no containing build at all is the queue timeout (deploy_timeout_s is running time).
+    let cfg = gate_cfg(
+        &fake.url,
+        &clone,
+        &[
+            ("AZDO_DEPLOY_TIMEOUT_S", "0"),
+            ("AZDO_DEPLOY_QUEUE_TIMEOUT_S", "0"),
+        ],
+    );
     let r = rig_on(cfg, Host::plans(), store.clone(), tmp);
-    r.work.poll_at(false, work::mono_now(), saturday()).await;
+    r.work.deploy_tick().await;
     let row = store.get(42).unwrap();
     assert_eq!(
         (row.status.as_str(), row.note.as_deref()),
-        (work::FAILED, Some("deploy: timeout build none"))
+        (work::FAILED, Some("deploy: queue timeout build none"))
     );
     assert!(patch_bodies(&fake).is_empty());
 }
@@ -6067,7 +6074,7 @@ async fn deploy_a_build_without_the_commit_is_ignored() {
         store.clone(),
         tmp,
     );
-    r.work.poll_at(false, work::mono_now(), saturday()).await;
+    r.work.deploy_tick().await;
     assert_eq!(store.get(42).unwrap().status, work::DEPLOYING);
     assert!(patch_bodies(&fake).is_empty());
     assert!(
@@ -6095,7 +6102,7 @@ async fn deploy_command_rearms_a_failed_row() {
         store.clone(),
         tmp,
     );
-    r.work.poll_at(false, work::mono_now(), saturday()).await;
+    r.work.deploy_tick().await;
     assert_eq!(store.get(42).unwrap().status, work::FAILED);
     *shared.lock().unwrap() = pipeline(&head, "completed", Some("succeeded"));
     r.work.handle_command(Id::new(MAIN), "deploy 42").await;
@@ -6114,6 +6121,477 @@ async fn deploy_command_rearms_a_failed_row() {
         "{}",
         r.texts()
     );
+}
+
+// ── Deploy gate v2 (docs/designs/work-deploy-decouple.md) ──
+
+/// A build on `source` (`status` `completed|inProgress|notStarted`) for [`work::deploy_verdict`].
+fn v2_build(id: i64, status: &str, source: &str, start: &str) -> azdo::Build {
+    azdo::Build {
+        id,
+        status: status.into(),
+        source_version: source.into(),
+        start_time: start.into(),
+        ..azdo::Build::default()
+    }
+}
+
+fn v2_stage(state: &str, result: &str) -> Option<azdo::StageState> {
+    Some(azdo::StageState {
+        state: state.into(),
+        result: result.into(),
+    })
+}
+
+const V2_START: &str = "2026-12-08T03:00:00Z";
+
+/// `V2_START` plus `secs`, as unix seconds.
+fn v2_at(secs: f64) -> f64 {
+    chrono::DateTime::parse_from_rfc3339(V2_START)
+        .unwrap()
+        .timestamp() as f64
+        + secs
+}
+
+fn v2_verdict(containing: &[(azdo::Build, Option<azdo::StageState>)]) -> work::DeployVerdict {
+    // Armed just now, 10 s after the builds started: no clock runs out.
+    work::deploy_verdict(
+        containing,
+        v2_at(0.0),
+        v2_at(10.0),
+        Duration::from_secs(3600),
+        Duration::from_secs(7200),
+    )
+}
+
+#[test]
+fn deploy_v2_verdict_table() {
+    use work::{Culprit, DeployVerdict as V};
+    let done = |id, source, result: &str| {
+        (
+            v2_build(id, "completed", source, V2_START),
+            v2_stage("completed", result),
+        )
+    };
+    let running = |id, source| {
+        (
+            v2_build(id, "inProgress", source, V2_START),
+            v2_stage("inProgress", ""),
+        )
+    };
+    let queued = |id, source| (v2_build(id, "notStarted", source, ""), None);
+    // Own succeeded, a later one failed: deployed, a later failure does not undo it.
+    assert_eq!(
+        v2_verdict(&[done(2, "bbb", "failed"), done(1, "aaa", "succeeded")]),
+        V::Pass { build: 1 }
+    );
+    // Own canceled (superseded), a later one succeeded.
+    assert_eq!(
+        v2_verdict(&[done(2, "bbb", "succeeded"), done(1, "aaa", "canceled")]),
+        V::Pass { build: 2 }
+    );
+    // Canceled / skipped alone: a newer build will contain the sha.
+    assert_eq!(v2_verdict(&[done(1, "aaa", "canceled")]), V::Wait);
+    assert_eq!(v2_verdict(&[done(1, "aaa", "skipped")]), V::Wait);
+    // All failed: the oldest failed build is the culprit; own = this card.
+    assert_eq!(
+        v2_verdict(&[done(2, "bbb", "failed"), done(1, "aaa", "failed")]),
+        V::Fail {
+            build: Some(1),
+            result: "failed".into(),
+            culprit: Culprit::Own
+        }
+    );
+    // Own canceled, a later one failed: broken after that later commit.
+    assert_eq!(
+        v2_verdict(&[done(2, "bbb", "failed"), done(1, "aaa", "canceled")]),
+        V::Fail {
+            build: Some(2),
+            result: "failed".into(),
+            culprit: Culprit::Later("bbb".into())
+        }
+    );
+    // A build that died before the stage (no record) and ended failed counts as failed.
+    assert_eq!(
+        v2_verdict(&[(
+            azdo::Build {
+                result: "failed".into(),
+                ..v2_build(1, "completed", "aaa", V2_START)
+            },
+            None
+        )]),
+        V::Fail {
+            build: Some(1),
+            result: "failed".into(),
+            culprit: Culprit::Own
+        }
+    );
+    // Queued or running: wait, even beside a failed one.
+    assert_eq!(v2_verdict(&[queued(2, "bbb")]), V::Wait);
+    assert_eq!(
+        v2_verdict(&[running(2, "bbb"), done(1, "aaa", "failed")]),
+        V::Wait
+    );
+    // No containing build yet, young: wait.
+    assert_eq!(v2_verdict(&[]), V::Wait);
+}
+
+#[test]
+fn deploy_v2_verdict_timeouts_count_running_time_not_queue_time() {
+    use work::{Culprit, DeployVerdict as V};
+    let hour = Duration::from_secs(3600);
+    let two_hours = Duration::from_secs(7200);
+    let running = [(
+        v2_build(5, "inProgress", "aaa", V2_START),
+        v2_stage("inProgress", ""),
+    )];
+    // Armed 3 h before the build started (queued behind others): the running clock is 59 min.
+    assert_eq!(
+        work::deploy_verdict(&running, v2_at(-10_800.0), v2_at(3540.0), hour, two_hours),
+        V::Wait
+    );
+    assert_eq!(
+        work::deploy_verdict(&running, v2_at(0.0), v2_at(3600.0), hour, two_hours),
+        V::Fail {
+            build: Some(5),
+            result: "timeout".into(),
+            culprit: Culprit::None
+        }
+    );
+    // No containing build within the queue timeout of arm.
+    assert_eq!(
+        work::deploy_verdict(&[], v2_at(0.0), v2_at(7199.0), hour, two_hours),
+        V::Wait
+    );
+    assert_eq!(
+        work::deploy_verdict(&[], v2_at(0.0), v2_at(7200.0), hour, two_hours),
+        V::Fail {
+            build: None,
+            result: "queue timeout".into(),
+            culprit: Culprit::None
+        }
+    );
+    // A containing build still queued (no startTime) past the queue timeout fails too.
+    let queued = [(v2_build(6, "notStarted", "aaa", ""), None)];
+    assert_eq!(
+        work::deploy_verdict(&queued, v2_at(0.0), v2_at(7200.0), hour, two_hours),
+        V::Fail {
+            build: Some(6),
+            result: "queue timeout".into(),
+            culprit: Culprit::None
+        }
+    );
+}
+
+/// D3 example: pushes A, B, C give b1 (A), b2 (A+B), b3 (A+B+C).
+#[test]
+fn deploy_v2_design_examples_b1_b2_b3() {
+    use work::{Culprit, DeployVerdict as V};
+    let b = |id, status: &str, state: &str, result: &str| {
+        let source = ["", "A", "B", "C"][id as usize];
+        (
+            v2_build(id, status, source, V2_START),
+            v2_stage(state, result),
+        )
+    };
+    let green = |id| b(id, "completed", "completed", "succeeded");
+    let red = |id| b(id, "completed", "completed", "failed");
+    let run = |id| b(id, "inProgress", "inProgress", "");
+    // Containing lists per sha, newest first: A in b3,b2,b1; B in b3,b2; C in b3.
+    let judge = |b1: (azdo::Build, Option<azdo::StageState>), b2: (_, _), b3: (_, _)| {
+        (
+            v2_verdict(&[b3.clone(), b2.clone(), b1]),
+            v2_verdict(&[b3.clone(), b2]),
+            v2_verdict(&[b3]),
+        )
+    };
+    // b3 green: A, B, C pass on b3; b1 and b2 do not matter.
+    assert_eq!(
+        judge(red(1), red(2), green(3)),
+        (
+            V::Pass { build: 3 },
+            V::Pass { build: 3 },
+            V::Pass { build: 3 }
+        )
+    );
+    // b3 running, b2 green: A and B pass now, C waits.
+    assert_eq!(
+        judge(run(1), green(2), run(3)),
+        (V::Pass { build: 2 }, V::Pass { build: 2 }, V::Wait)
+    );
+    // b3 red, b2 green: A and B pass, C fails on its own build.
+    assert_eq!(
+        judge(green(1), green(2), red(3)),
+        (
+            V::Pass { build: 2 },
+            V::Pass { build: 2 },
+            V::Fail {
+                build: Some(3),
+                result: "failed".into(),
+                culprit: Culprit::Own
+            }
+        )
+    );
+    // b2 red (B broke it), b3 green (C fixed it): all pass.
+    assert_eq!(
+        judge(green(1), red(2), green(3)),
+        (
+            V::Pass { build: 3 },
+            V::Pass { build: 3 },
+            V::Pass { build: 3 }
+        )
+    );
+}
+
+/// A `deploying` row `id` on `sha` (its own group).
+fn deploying_row(store: &Store, id: i64, sha: &str) {
+    store.upsert(&card(id), work::DEPLOYING);
+    store
+        .update(
+            id,
+            &Patch {
+                sha: Some(sha.into()),
+                note: Some("m".into()),
+                ..Patch::default()
+            },
+        )
+        .unwrap();
+}
+
+fn green_timeline(id: i64) -> (i64, Vec<Value>) {
+    (
+        id,
+        vec![azdo_fake::record_json(
+            "Stage",
+            DEPLOY_STAGE,
+            "completed",
+            Some("succeeded"),
+        )],
+    )
+}
+
+#[tokio::test]
+async fn deploy_v2_one_green_build_moves_three_shas_in_one_tick() {
+    let (_tmp, clone) = repo();
+    let mut shas = Vec::new();
+    for n in 0..3 {
+        std::fs::write(clone.join("apps/api/a.txt"), format!("{n}\n")).unwrap();
+        git(&clone, &["commit", "-q", "-a", "-m", &format!("c{n}")]);
+        shas.push(git(&clone, &["rev-parse", "HEAD"]).trim().to_owned());
+    }
+    // Only the newest build (on C) is green; the older ones are still running.
+    let (fake, _) = deploy_server(
+        Board::default(),
+        azdo_fake::Pipeline {
+            builds: vec![
+                azdo_fake::build_json(503, "completed", "succeeded", &shas[2]),
+                azdo_fake::build_json(502, "inProgress", "", &shas[1]),
+                azdo_fake::build_json(501, "inProgress", "", &shas[0]),
+            ],
+            timelines: vec![green_timeline(503)],
+        },
+    );
+    let (tmp, store) = store();
+    for (id, sha) in [(60, &shas[0]), (61, &shas[1]), (62, &shas[2])] {
+        deploying_row(&store, id, sha);
+    }
+    let r = rig_on(
+        gate_cfg(&fake.url, &clone, &[]),
+        Host::plans(),
+        store.clone(),
+        tmp,
+    );
+    r.work.deploy_tick().await;
+    for id in [60, 61, 62] {
+        assert_eq!(
+            store.get(id).unwrap().status,
+            work::CODES_REVIEW,
+            "WI #{id}"
+        );
+    }
+    assert_eq!(
+        build_reads(&fake),
+        2,
+        "one builds list + one timeline: the green build is read once for all three shas"
+    );
+    let main: Vec<String> = r
+        .sent()
+        .into_iter()
+        .filter(|(c, t)| *c == MAIN && t.starts_with("🚀 build 503"))
+        .map(|(_, t)| t)
+        .collect();
+    assert_eq!(main.len(), 1, "{}", r.texts());
+    assert!(
+        main[0].contains("WI #60, #61, #62 → Code Review"),
+        "{}",
+        main[0]
+    );
+}
+
+#[tokio::test]
+async fn deploy_v2_later_build_failure_blames_the_later_card() {
+    let (_tmp, clone) = repo();
+    let a = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+    std::fs::write(clone.join("apps/api/a.txt"), "b\n").unwrap();
+    git(&clone, &["commit", "-q", "-a", "-m", "b"]);
+    let b = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+    // A's own run was canceled (superseded); B's run, which contains A, failed.
+    let failed = |id| {
+        (
+            id,
+            vec![azdo_fake::record_json(
+                "Stage",
+                DEPLOY_STAGE,
+                "completed",
+                Some("failed"),
+            )],
+        )
+    };
+    let (fake, _) = deploy_server(
+        Board::default(),
+        azdo_fake::Pipeline {
+            builds: vec![
+                azdo_fake::build_json(502, "completed", "failed", &b),
+                azdo_fake::build_json(501, "completed", "canceled", &a),
+            ],
+            timelines: vec![
+                failed(502),
+                (
+                    501,
+                    vec![azdo_fake::record_json(
+                        "Stage",
+                        DEPLOY_STAGE,
+                        "completed",
+                        Some("canceled"),
+                    )],
+                ),
+            ],
+        },
+    );
+    let (tmp, store) = store();
+    deploying_row(&store, 60, &a);
+    deploying_row(&store, 61, &b);
+    let r = rig_on(
+        gate_cfg(&fake.url, &clone, &[]),
+        Host::plans(),
+        store.clone(),
+        tmp,
+    );
+    r.work.deploy_tick().await;
+    let note = |id| store.get(id).unwrap().note.unwrap_or_default();
+    assert_eq!(store.get(60).unwrap().status, work::FAILED);
+    assert_eq!(
+        note(60),
+        format!(
+            "deploy: failed build 502 · broken after WI #61 (sha {})",
+            &b[..9]
+        )
+    );
+    assert_eq!(note(61), "deploy: failed build 502 · this card");
+}
+
+#[tokio::test]
+async fn deploy_v2_running_past_the_timeout_fails_the_rows() {
+    let (_tmp, clone) = repo();
+    let head = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+    let (fake, _) = deploy_server(
+        Board::default(),
+        azdo_fake::Pipeline {
+            builds: vec![azdo_fake::started(
+                azdo_fake::build_json(501, "inProgress", "", &head),
+                "2020-01-01T00:00:00.000Z",
+            )],
+            timelines: vec![(
+                501,
+                vec![azdo_fake::record_json(
+                    "Stage",
+                    DEPLOY_STAGE,
+                    "inProgress",
+                    None,
+                )],
+            )],
+        },
+    );
+    let (tmp, store) = store();
+    deploying_rows(&store, &head);
+    let r = rig_on(
+        gate_cfg(&fake.url, &clone, &[]),
+        Host::plans(),
+        store.clone(),
+        tmp,
+    );
+    r.work.deploy_tick().await;
+    let row = store.get(42).unwrap();
+    assert_eq!(
+        (row.status.as_str(), row.note.as_deref()),
+        (work::FAILED, Some("deploy: timeout build 501")),
+        "started years ago: running time past deploy_timeout_s"
+    );
+}
+
+#[tokio::test]
+async fn deploy_v2_queue_timeout_fails_only_after_its_own_clock() {
+    let (_tmp, clone) = repo();
+    let head = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+    let (fake, _) = deploy_server(Board::default(), azdo_fake::Pipeline::default());
+    let (tmp, store) = store();
+    deploying_rows(&store, &head);
+    // deploy_timeout_s 0 no longer fails a row with no build: that is the queue clock's job.
+    let cfg = gate_cfg(&fake.url, &clone, &[("AZDO_DEPLOY_TIMEOUT_S", "0")]);
+    let r = rig_on(cfg, Host::plans(), store.clone(), tmp);
+    r.work.deploy_tick().await;
+    assert_eq!(store.get(42).unwrap().status, work::DEPLOYING);
+    assert!(patch_bodies(&fake).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deploy_v2_watcher_ticks_while_a_card_holds_the_poll_lock() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (_tmp, clone) = repo();
+    let head = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+    let (fake, _) = deploy_server(
+        auto_board("New", CREATOR),
+        pipeline(&head, "completed", Some("succeeded")),
+    );
+    let (tmp, store) = store();
+    deploying_row(&store, 60, &head);
+    let (entered, release) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (e, rel) = (entered.clone(), release.clone());
+    // The card turn blocks until the test releases it: the poll holds `poll_lock` meanwhile.
+    let host = Host::new(move |_, _| {
+        e.store(true, Ordering::SeqCst);
+        for _ in 0..1000 {
+            if rel.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        "done".into()
+    });
+    let r = rig_on(gate_cfg(&fake.url, &clone, &[]), host, store.clone(), tmp);
+    let work = r.work.clone();
+    let poll = tokio::spawn(async move { work.poll_at(true, work::mono_now(), thu()).await });
+    for _ in 0..1000 {
+        if entered.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(entered.load(Ordering::SeqCst), "the card turn started");
+    let skipped = r.work.poll_at(true, work::mono_now(), thu()).await;
+    assert!(
+        skipped.contains("รอบก่อนยังไม่เสร็จ"),
+        "poll_lock held: {skipped}"
+    );
+    tokio::time::timeout(Duration::from_secs(10), r.work.deploy_tick())
+        .await
+        .expect("deploy_tick never waits on poll_lock");
+    assert_eq!(store.get(60).unwrap().status, work::CODES_REVIEW);
+    release.store(true, Ordering::SeqCst);
+    poll.await.unwrap();
 }
 
 // ── `!work now` sprint batch: run all / stop / resume (docs/designs/work-sprint-batch.md) ──
