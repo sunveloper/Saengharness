@@ -363,6 +363,29 @@ pub fn cancels(requests: &[Request]) -> Vec<i64> {
     requests.iter().filter_map(cancel_id).collect()
 }
 
+/// The queue call (`POST _apis/build/builds`, `!work deploy`): HTTP `status`; a 2xx answers
+/// build `id` on `source_version`, anything else a `{"message"}` body. Any other request: None.
+pub fn queue_reply(req: &Request, status: u16, id: i64, source_version: &str) -> Option<Reply> {
+    if req.method != "POST" || !req.path().ends_with("/_apis/build/builds") {
+        return None;
+    }
+    let body = if status < 300 {
+        json!({"id": id, "buildNumber": "20261210.1", "status": "notStarted", "sourceVersion": source_version})
+    } else {
+        json!({"message": "queue refused"})
+    };
+    Some((status, "application/json".to_owned(), body.to_string()))
+}
+
+/// The JSON bodies of every queue call in `requests`, in order.
+pub fn queues(requests: &[Request]) -> Vec<Value> {
+    requests
+        .iter()
+        .filter(|q| q.method == "POST" && q.path().ends_with("/_apis/build/builds"))
+        .map(|q| serde_json::from_str(&q.body).unwrap_or(Value::Null))
+        .collect()
+}
+
 /// One build row as `_apis/build/builds` returns it.
 pub fn build_json(id: i64, status: &str, result: &str, source_version: &str) -> Value {
     json!({

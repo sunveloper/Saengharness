@@ -603,19 +603,6 @@ fn is_deploy_row(r: &Row) -> bool {
         || (r.status == FAILED && r.note.as_deref().is_some_and(|n| n.starts_with("deploy:")))
 }
 
-/// The newest card commit still waiting on the deploy gate: the first deploy row
-/// ([`is_deploy_row`]) with a non-empty `sha` in `rows`, ordered newest first as
-/// [`Store::all_rows`] returns them (`updated_at DESC, work_item_id DESC`). Only deploy rows
-/// compete, so a later write to an older card (Code Review, Done, a note) never hides a newer
-/// waiting one; a deploy row is written only when it is armed.
-pub fn newest_deploy_row(rows: &[Row]) -> Option<&Row> {
-    rows.iter().find(|r| is_deploy_row(r) && has_sha(r))
-}
-
-fn has_sha(r: &Row) -> bool {
-    r.sha.as_deref().is_some_and(|s| !s.is_empty())
-}
-
 /// A partial row update: `None` leaves a column alone.
 #[derive(Clone, Debug, Default)]
 pub struct Patch {
@@ -1558,6 +1545,9 @@ pub struct Work {
     /// Deploy gate: build ids a cancel was sent for (ok or not), so each is tried once per
     /// process (docs/designs/work-deploy-cancel.md).
     deploy_cancelled: Mutex<HashSet<i64>>,
+    /// Build ids `!work deploy` / `last` queued ([`Work::redeploy_latest`]): never cancelled by
+    /// `deploy_cancel_after_pass`, even when their sha is a card's merge sha. In memory.
+    deploy_queued: Mutex<HashSet<i64>>,
     /// One deploy check at a time ([`Work::deploy_tick`]); never `poll_lock`, so a long card or
     /// batch never starves the watcher (docs/designs/work-deploy-decouple.md D1).
     deploy_lock: tokio::sync::Mutex<()>,
@@ -1699,10 +1689,10 @@ fn help(cfg: &Config) -> String {
     let days = work_days_text(&cfg.work_days);
     let lines = t!(
         th: format!(
-            "**`!work`** — งาน Azure DevOps ประจำวัน (ทำงานเองทั้งวงจร)\n- `!work` / `!work help` — คำสั่งทั้งหมด (ข้อความนี้)\n- `!work status` — สถานะการ์ดทั้งหมด\n- `!work now` — ส่งการ์ดขออนุมัติ 1 ใบต่อ parent เดี๋ยวนี้ (ข้ามเวลาทำงาน)\n- `!work on` / `!work off` — เปิด/ปิดรอบอัตโนมัติ (จำค่าไว้ข้าม restart) ขณะเปิด ทุก {poll}s ช่วง {hours} วัน {days} (UTC{utc:+}) รอบหนึ่ง: ตรวจการ์ด Code Review ว่าได้ Impediment ไหม, ทำการ์ดที่ค้างต่อ, แล้วเริ่มการ์ดใหม่ตามกฎด้านล่างไม่เกิน {max} ใบ (การ์ดใต้ parent เดียวกันรอให้นิ่ง {settle}s ก่อน)\n  นอกเวลานั้นข้ามทั้งรอบ; การตรวจ deploy gate ทำทุก {deploy_every}s ทุกเวลา ไม่ว่าจะเปิดหรือปิด\n- `!work sync` — ดึง Sprint Taskboard จาก Azure Boards มาที่หน้า `/work`\n- `!work deploy <id>` — ตรวจ deploy gate ของการ์ดนั้นเดี๋ยวนี้: การ์ดนั้นและการ์ดของ commit เดียวกันกลับไปรอ (`deploying`) แล้วตรวจ CI 1 รอบทันที; การ์ดไป Code Review เมื่อ build ที่มี commit นี้ผ่าน stage `{stage}` เท่านั้น — คำสั่งนี้ไม่บังคับให้ผ่าน (build พังไม่ทำให้การ์ด fail)\n- `!work deploy` / `!work deploy last` — เหมือนกัน แต่ใช้ commit การ์ดล่าสุดที่ merge แล้ว"
+            "**`!work`** — งาน Azure DevOps ประจำวัน (ทำงานเองทั้งวงจร)\n- `!work` / `!work help` — คำสั่งทั้งหมด (ข้อความนี้)\n- `!work status` — สถานะการ์ดทั้งหมด\n- `!work now` — ส่งการ์ดขออนุมัติ 1 ใบต่อ parent เดี๋ยวนี้ (ข้ามเวลาทำงาน)\n- `!work on` / `!work off` — เปิด/ปิดรอบอัตโนมัติ (จำค่าไว้ข้าม restart) ขณะเปิด ทุก {poll}s ช่วง {hours} วัน {days} (UTC{utc:+}) รอบหนึ่ง: ตรวจการ์ด Code Review ว่าได้ Impediment ไหม, ทำการ์ดที่ค้างต่อ, แล้วเริ่มการ์ดใหม่ตามกฎด้านล่างไม่เกิน {max} ใบ (การ์ดใต้ parent เดียวกันรอให้นิ่ง {settle}s ก่อน)\n  นอกเวลานั้นข้ามทั้งรอบ; การตรวจ deploy gate ทำทุก {deploy_every}s ทุกเวลา ไม่ว่าจะเปิดหรือปิด\n- `!work sync` — ดึง Sprint Taskboard จาก Azure Boards มาที่หน้า `/work`\n- `!work deploy <id>` — ตรวจ deploy gate ของการ์ดนั้นเดี๋ยวนี้: การ์ดนั้นและการ์ดของ commit เดียวกันกลับไปรอ (`deploying`) แล้วตรวจ CI 1 รอบทันที; การ์ดไป Code Review เมื่อ build ที่มี commit นี้ผ่าน stage `{stage}` เท่านั้น — คำสั่งนี้ไม่บังคับให้ผ่าน (build พังไม่ทำให้การ์ด fail)\n- `!work deploy` / `!work deploy last` — สั่ง pipeline รันใหม่บน commit ล่าสุดของ base branch (ของใครก็ได้; แม้ผ่านแล้วก็ได้ เช่น เพื่อ restart service)"
         ),
         en: format!(
-            "**`!work`** — daily Azure DevOps work (fully automatic)\n- `!work` / `!work help` — all commands (this text)\n- `!work status` — all cards' status\n- `!work now` — post one card per parent for you to confirm (ignores work hours)\n- `!work on` / `!work off` — turn the automatic loop on/off (saved across restarts). While on, every {poll}s during {hours} on {days} (UTC{utc:+}) one round checks Code Review cards for Impediment, resumes parked cards, then starts up to {max} new card(s) per the rule below (cards under one parent first wait {settle}s to settle)\n  Outside those hours the whole round is skipped; the deploy gate check runs every {deploy_every}s at any hour, on or off\n- `!work sync` — pull the Azure Boards Sprint Taskboards into the `/work` page\n- `!work deploy <id>` — check that card's deploy gate now: it and every card of the same commit go back to waiting (`deploying`) and one CI check runs at once; a card moves to Code Review only when a build containing its commit has stage `{stage}` green — the command never forces a pass (a failed build never fails a card)\n- `!work deploy` / `!work deploy last` — the same for your newest merged card commit"
+            "**`!work`** — daily Azure DevOps work (fully automatic)\n- `!work` / `!work help` — all commands (this text)\n- `!work status` — all cards' status\n- `!work now` — post one card per parent for you to confirm (ignores work hours)\n- `!work on` / `!work off` — turn the automatic loop on/off (saved across restarts). While on, every {poll}s during {hours} on {days} (UTC{utc:+}) one round checks Code Review cards for Impediment, resumes parked cards, then starts up to {max} new card(s) per the rule below (cards under one parent first wait {settle}s to settle)\n  Outside those hours the whole round is skipped; the deploy gate check runs every {deploy_every}s at any hour, on or off\n- `!work sync` — pull the Azure Boards Sprint Taskboards into the `/work` page\n- `!work deploy <id>` — check that card's deploy gate now: it and every card of the same commit go back to waiting (`deploying`) and one CI check runs at once; a card moves to Code Review only when a build containing its commit has stage `{stage}` green — the command never forces a pass (a failed build never fails a card)\n- `!work deploy` / `!work deploy last` — queue a new pipeline run of the newest base-branch commit (anyone's; also when already green, e.g. to restart the service)"
         )
     );
     format!("{lines}\n{}", pick_rule_text(cfg))
@@ -1736,6 +1726,7 @@ impl Work {
             deploy_failed_seen: Mutex::new(HashSet::new()),
             deploy_unfound: Mutex::new(HashSet::new()),
             deploy_cancelled: Mutex::new(HashSet::new()),
+            deploy_queued: Mutex::new(HashSet::new()),
             deploy_lock: tokio::sync::Mutex::new(()),
             repo_ids: tokio::sync::OnceCell::new(),
         })
@@ -2592,6 +2583,15 @@ impl Work {
             tracing::info!(ids = ?ids, sha = %sha, build, reason = "completed", "work: deploy cancel skipped");
             return;
         }
+        let queued = self
+            .deploy_queued
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&build);
+        if queued {
+            tracing::info!(ids = ?ids, sha = %sha, build, reason = "queued by !work deploy", "work: deploy cancel skipped");
+            return;
+        }
         let first = self
             .deploy_cancelled
             .lock()
@@ -2794,44 +2794,9 @@ impl Work {
     /// `!work deploy <id>`: a `deploying` row (or a legacy `failed` deploy-gate row) and every
     /// such row of the same commit go back to `deploying` (fresh `updated_at`, the sha's failure
     /// notices forgotten), then the caller runs one gate check. It never passes a card: only a
-    /// green containing build does. `!work deploy` / `!work deploy last` pick the row of
-    /// [`newest_deploy_row`] instead of an id.
+    /// green containing build does.
     fn rearm_deploy(&self, arg: &str) -> Result<Vec<i64>, String> {
-        if self.cfg.deploy_pipeline_id <= 0 {
-            return Err(t!(
-                th: "ไม่ได้เปิด deploy gate (`deploy_pipeline_id = 0`)",
-                en: "The deploy gate is off (`deploy_pipeline_id = 0`)"
-            )
-            .into());
-        }
-        let arg = arg.trim();
-        if arg.is_empty() || arg.eq_ignore_ascii_case("last") {
-            let rows = self.store.all_rows();
-            if let Some(row) = newest_deploy_row(&rows) {
-                return Ok(self.rearm_row(row, "last"));
-            }
-            // Info only: the newest merged card, whatever its status.
-            let newest = rows.iter().find_map(|r| {
-                let sha = r.sha.as_deref().filter(|s| !s.is_empty())?;
-                Some((
-                    r.work_item_id,
-                    sha.chars().take(7).collect::<String>(),
-                    &r.status,
-                ))
-            });
-            tracing::info!(newest = ?newest, "work: deploy last skipped, no card commit waiting on the deploy gate");
-            return Err(match newest {
-                Some((id, sha7, status)) => t!(
-                    th: format!("ไม่มี commit ของการ์ดที่รอ deploy gate (commit ล่าสุด `{sha7}` WI #{id} เป็น `{status}`)"),
-                    en: format!("No card commit is waiting on the deploy gate (newest commit `{sha7}` WI #{id} is `{status}`)")
-                ),
-                None => t!(
-                    th: "ไม่มี commit ของการ์ดที่รอ deploy gate",
-                    en: "No card commit is waiting on the deploy gate"
-                )
-                .into(),
-            });
-        }
+        self.deploy_gate_on()?;
         let Some(id) = arg
             .trim()
             .trim_start_matches('#')
@@ -2855,8 +2820,61 @@ impl Work {
         Ok(self.rearm_row(&row, "id"))
     }
 
+    /// The `!work deploy` refusal when the gate is off (`deploy_pipeline_id <= 0`).
+    fn deploy_gate_on(&self) -> Result<(), String> {
+        if self.cfg.deploy_pipeline_id <= 0 {
+            return Err(t!(
+                th: "ไม่ได้เปิด deploy gate (`deploy_pipeline_id = 0`)",
+                en: "The deploy gate is off (`deploy_pipeline_id = 0`)"
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    /// `!work deploy` / `!work deploy last`: queues a new run of the deploy pipeline on the head
+    /// of the base branch (anyone's commit, even one already green: restarts the service).
+    /// Returns the reply text. The queued id joins `deploy_queued` so the cancel-after-pass
+    /// switch never cancels it.
+    async fn redeploy_latest(&self) -> Result<String, String> {
+        self.deploy_gate_on().inspect_err(|why| {
+            tracing::warn!(reason = %why, next = "set [azdo] deploy_pipeline_id", "work: redeploy refused");
+        })?;
+        let (pipeline, branch) = (self.cfg.deploy_pipeline_id, &self.cfg.base_branch);
+        match self.azdo.queue_build(pipeline, branch).await {
+            Ok(b) => {
+                self.deploy_queued
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(b.id);
+                let sha7: String = b.source_version.chars().take(7).collect();
+                tracing::info!(build = b.id, sha = %b.source_version, branch = %branch, pipeline, "work: redeploy queued");
+                let url = self.azdo.build_url(b.id);
+                let sha = if sha7.is_empty() {
+                    "?".to_owned()
+                } else {
+                    sha7
+                };
+                Ok(t!(
+                    th: format!("🚀 สั่ง deploy ใหม่แล้ว: build {} · `{branch}` @ `{sha}` · {url}", b.id),
+                    en: format!("🚀 Redeploy queued: build {} · `{branch}` @ `{sha}` · {url}", b.id)
+                ))
+            }
+            Err(e) => {
+                if let AzdoError::Auth(msg) = &e {
+                    self.report_auth(msg).await;
+                }
+                tracing::warn!(pipeline, branch = %branch, error = %e, next = "needs Build (Read & execute) on the PAT; nothing queued, owner may retry `!work deploy`", "work: redeploy failed");
+                Err(t!(
+                    th: format!("สั่ง deploy ใหม่ไม่สำเร็จ: {e}"),
+                    en: format!("Redeploy failed: {e}")
+                ))
+            }
+        }
+    }
+
     /// Re-arms `row` (a deploy row with a non-empty sha) and every deploy row of its commit;
-    /// returns their ids. `via` = which `!work deploy` form picked it (`id` | `last`).
+    /// returns their ids. `via` = which `!work deploy` form picked it (`id`).
     fn rearm_row(&self, row: &Row, via: &str) -> Vec<i64> {
         let id = row.work_item_id;
         let sha = row.sha.clone().unwrap_or_default(); // silent-ok: callers pass only rows with a non-empty sha
@@ -5806,6 +5824,14 @@ impl Work {
             }
             "deploy" => {
                 let rest = arg.split_whitespace().nth(1).unwrap_or("");
+                if rest.is_empty() || rest.eq_ignore_ascii_case("last") {
+                    let text = match self.redeploy_latest().await {
+                        Ok(text) => text,
+                        Err(why) => format!("❌ {why}"),
+                    };
+                    self.say(ch, &text).await;
+                    return;
+                }
                 match self.rearm_deploy(rest) {
                     Ok(ids) => {
                         let list = ids

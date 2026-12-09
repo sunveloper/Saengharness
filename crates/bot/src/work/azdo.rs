@@ -459,20 +459,20 @@ pub struct Timeline {
 
 /// The `value` list of a builds reply, in the API's order; a row without an id is skipped.
 pub fn to_builds(reply: &Value) -> Vec<Build> {
+    values(reply, "value").iter().filter_map(to_build).collect()
+}
+
+/// One build object (a builds list row or the queue reply); None without an id.
+pub fn to_build(raw: &Value) -> Option<Build> {
     let text = |v: &Value| v.as_str().unwrap_or("").trim().to_owned();
-    values(reply, "value")
-        .iter()
-        .filter_map(|raw| {
-            Some(Build {
-                id: opt_int(&raw["id"])?,
-                status: text(&raw["status"]),
-                result: text(&raw["result"]),
-                source_version: text(&raw["sourceVersion"]),
-                queue_time: text(&raw["queueTime"]),
-                start_time: text(&raw["startTime"]),
-            })
-        })
-        .collect()
+    Some(Build {
+        id: opt_int(&raw["id"])?,
+        status: text(&raw["status"]),
+        result: text(&raw["result"]),
+        source_version: text(&raw["sourceVersion"]),
+        queue_time: text(&raw["queueTime"]),
+        start_time: text(&raw["startTime"]),
+    })
 }
 
 /// The record named `stage` (its `name` or `identifier`, trimmed, any case) in a build
@@ -1085,6 +1085,24 @@ impl Azdo {
         )
         .await
         .map(|_| ())
+    }
+
+    /// Queues a new run of pipeline `definition` on the head of `refs/heads/<branch>` (`POST
+    /// build/builds`, no `sourceVersion`; needs PAT scope `Build (Read & execute)`). The reply's
+    /// `sourceVersion` may be empty until the agent resolves the head.
+    pub async fn queue_build(&self, definition: i64, branch: &str) -> Result<Build, AzdoError> {
+        self.require()?;
+        let url = format!(
+            "{}?{}",
+            self.api_url(false, "build/builds"),
+            query(&[("api-version", &self.cfg.api_version)])
+        );
+        let body = json!({
+            "definition": { "id": definition },
+            "sourceBranch": format!("refs/heads/{branch}"),
+        });
+        let reply = self.call(Method::POST, &url, Some(&body)).await?;
+        to_build(&reply).ok_or_else(|| other("Azure DevOps queued a build but returned no id"))
     }
 
     /// The build's results page (the thread line of a failed deploy gate).

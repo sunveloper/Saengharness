@@ -66,18 +66,24 @@ leaves it alone (owner 2026-11-20).
   `deploy_lock`, never `poll_lock`) in the background. Refused (gate off, bad id, row not a
   deploy row): `❌ <reason>` + WARN
   `work: deploy re-arm refused`. Test `daily_work::deploy_command_rearms_a_failed_row`.
-  INFO `work: deploy re-armed` carries `via="id"|"last"`.
-- `!work deploy` / `!work deploy last` (case-insensitive): same re-arm (`Work::rearm_row`) for
-  `work::newest_deploy_row(store.all_rows())` = the first deploy row (`deploying`, or `failed`
-  with note `deploy:`) with a non-empty `sha` in `updated_at DESC, work_item_id DESC` order.
-  Only deploy rows compete: a later write to an older card (Code Review, Done) bumps its
-  `updated_at` and must never hide a newer waiting commit. None: `❌ No card commit is waiting
-  on the deploy gate (newest commit `<sha7>` WI #id is `<status>`)` (the tail only when a sha row
-  exists; INFO `work: deploy last skipped, ...`). Tests
-  `daily_work::deploy_command_bare_and_last_rearm_the_newest_commit`,
-  `deploy_command_last_without_a_merged_commit_says_so`,
-  `deploy_command_bare_ignores_a_later_write_on_an_older_card`,
-  `newest_deploy_row_skips_rows_outside_the_gate`.
+  INFO `work: deploy re-armed` carries `via="id"`.
+- `!work deploy` / `!work deploy last` (case-insensitive; owner 2026-12-09, replaces W16's
+  re-arm of the newest card commit): `Work::redeploy_latest` queues a NEW run of pipeline
+  `deploy_pipeline_id` on the head of `base_branch`, whoever authored it and even when it already
+  deployed green (used to restart the service). `azdo::Azdo::queue_build(definition, branch)` =
+  `POST {org}/{project}/_apis/build/builds?api-version=<api_version>` body
+  `{"definition":{"id":<id>},"sourceBranch":"refs/heads/<base_branch>"}` (no `sourceVersion`:
+  AzDO builds the branch head); PAT scope `Build (Read & execute)`. Reply
+  `🚀 Redeploy queued: build <id> · `<branch>` @ `<sha7>` · <build_url>` (`?` when the reply has no
+  `sourceVersion` yet), INFO `work: redeploy queued build= sha= branch=`. Gate off: `❌ The deploy
+  gate is off ...` + WARN `work: redeploy refused`, no call. AzDO error: `❌ Redeploy failed:
+  <error>` + WARN `work: redeploy failed` (`next=`); 401/403 also `report_auth`. Card rows are
+  untouched: a `deploying` row whose sha the new build contains passes through the normal gate.
+  The queued id is kept in memory (`deploy_queued`) and `deploy_cancel` skips it (INFO
+  `work: deploy cancel skipped reason="queued by !work deploy"`), even when its `sourceVersion`
+  equals a card's merge sha. Tests `daily_work::deploy_command_bare_and_last_queue_a_build_of_the_base_branch`,
+  `deploy_command_bare_with_the_gate_off_queues_nothing`,
+  `deploy_command_bare_reports_an_azdo_error`, `deploy_cancel_skips_a_build_queued_by_redeploy`.
 - Pick rule = one resolver (ROADMAP §1 P3, 2026-11-23): `work::pick(cfg, card, forced) ->
   Result<(), Skip>` is what `auto_groups` applies (auto loop: `AZDO_AUTO_STATES` +
   `AZDO_AUTO_CREATOR`; forced: any card not `AZDO_DONE_STATE`), and `work::pick_rule_text(cfg)`
