@@ -28,6 +28,9 @@ inside `merge_into_base`; the row note is `merge: merge conflict: <files> (<reas
 - No conflict fix in the base branch's working copy (fix happens on the feature branch only).
 - No semantic-conflict detection (build/test after merge): the repo's hooks are the only judge.
 - No change to the deploy gate, links or states after a successful merge.
+- No `!work merge <WI id>` re-merge of a card that already failed on a conflict (owner
+  2026-12-10, rejected): the owner asks the LLM in the card's thread to rebase, fix and merge the
+  pushed branch; AzDO links/state and the store row are then not updated by the bot.
 
 ## Design
 ### D1. Rebase before merge (always)
