@@ -652,7 +652,7 @@ fn apply_top_level_window(
 
 pub struct ReadFiles;
 
-const READ_FILES_DESCRIPTION: &str = "Read files from disk; paths relative to the project root.";
+const READ_FILES_DESCRIPTION: &str = "Read files from disk; paths relative to the project root. A whole-file read of a big source file may return a folded outline; read the part you need with offset/limit.";
 
 impl Tool for ReadFiles {
     fn aliases(&self) -> &'static [&'static str] {

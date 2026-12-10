@@ -2864,7 +2864,19 @@ async fn in_place_drift_uses_base_tree() {
         "{:?}",
         brief.context
     );
-    // No base_sha, but base_tree set: the handover still needs the drift review.
+    // No base_sha (no approved design): no drift review, even with base_tree set.
+    let mut task = common::orchestrator_turn::read(&r.session).unwrap();
+    task.base_sha = String::new();
+    common::orchestrator_turn::write(&r.session, &task).unwrap();
+    let out = r.notebook(json!({"action": "handover"})).await;
+    assert!(!out.contains("drift review"), "{out}");
+    assert!(out.contains("not needed"), "{out}");
+    // Approved design (base_sha set) and base_tree: refused without a drift pass, names base_tree.
+    std::fs::write(
+        &path,
+        json!({"title": "t", "phase": "implementing", "design_doc": "docs/designs/x.md", "base_sha": "96aba64", "base_tree": "feedc0de"}).to_string(),
+    )
+    .unwrap();
     let out = r.notebook(json!({"action": "handover"})).await;
     let e = error_of(&out);
     assert!(e.contains("against base feedc0de"), "{e}");

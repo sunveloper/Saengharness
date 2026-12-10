@@ -237,7 +237,8 @@ impl RgOpts {
                     "unrestricted" => unrestricted += 1,
                     "line-number" | "no-line-number" | "no-heading" | "heading"
                     | "with-filename" | "no-filename" | "json" | "no-config" | "color"
-                    | "colors" | "binary" | "no-messages" => {}
+                    | "colors" | "binary" | "no-messages" | "recursive" => {}
+                    "only-matching" => return Err(ONLY_MATCHING_ERR.into()),
                     _ => return Err(format!("unrecognized flag {flag}")),
                 }
                 continue;
@@ -288,7 +289,8 @@ impl RgOpts {
                     'l' => o.mode = Mode::FilesWithMatches,
                     'c' => o.mode = Mode::Count,
                     'u' => unrestricted += 1,
-                    'n' | 'N' | 'H' | 'I' => {}
+                    'n' | 'N' | 'H' | 'I' | 'r' => {}
+                    'o' => return Err(ONLY_MATCHING_ERR.into()),
                     'P' => return Err("PCRE2 is not available in this build of ripgrep.".into()),
                     _ => return Err(format!("unrecognized flag -{c}")),
                 }
@@ -1001,10 +1003,13 @@ impl Tool for CodeSearch {
     }
 }
 
+const ONLY_MATCHING_ERR: &str = "-o (only-matching) is not supported; matches return whole lines";
+
 const DESCRIPTION: &str = r#"Search the project's files (content and names) with ripgrep for a regex: references to a symbol, code patterns, strings, imports, config keys. Matches come with line numbers, so in a big file search first, then read a window with read_files { path, offset, limit }.
 
 Tips:
 - Rust-style regex: escape special characters like { and }. Constrain the pattern: "(function foo|const foo)" or "def foo", not "foo"; `` or "-w" for whole words.
 - Narrow with `cwd`; skips binary, hidden and .gitignored files.
+- Recursive by default (no -r needed); unsupported: -o, -P.
 - flags examples: "-i" (case-insensitive), "-t ts -t js" / "--type-not py" (file types), "-g *.ts" / "-g !*.test.ts" (globs), "-A 3" / "-B 2" / "-C 2" (context), "-l" (filenames only), "-c" (counts), "-F" (literal).
 - Results: `maxResults` per file (default 15), 250 overall; a truncation notice says how many matched."#;

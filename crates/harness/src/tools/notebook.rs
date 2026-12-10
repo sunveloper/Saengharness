@@ -1627,11 +1627,17 @@ pub(super) fn drift_verdict(
     override_reason: Option<&str>,
     base_tree: Option<&str>,
 ) -> Result<String, String> {
-    // In place the drift base is the intake snapshot (P3), else the approved design's sha.
-    let base = base_tree.unwrap_or(&nb.task.base_sha);
-    if base.is_empty() {
+    // No approved design (empty base_sha): no drift review, in place too (owner 2026-12-10).
+    if nb.task.base_sha.is_empty() {
+        log(
+            Level::Info,
+            "notebook: handover drift not needed",
+            json!({"op": "notebook.handover", "drift": "not_needed", "reason": "no_approved_design"}),
+        );
         return Ok("not needed".into());
     }
+    // In place the drift base is the intake snapshot (P3), else the approved design's sha.
+    let base = base_tree.unwrap_or(&nb.task.base_sha);
     let passed = nb.items.iter().filter(|i| i.drift).any(|i| {
         i.last_review
             .as_ref()

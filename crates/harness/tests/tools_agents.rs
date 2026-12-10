@@ -1672,6 +1672,49 @@ async fn a_spawned_child_reports_its_cwd_and_branch() {
         .unwrap();
 }
 
+/// Design feedback-1210-fixes D5: a concrete `files.write` path missing under the child's cwd
+/// gets one warning line in the spawn result; an existing path and a glob get none.
+#[tokio::test]
+async fn a_missing_concrete_write_path_warns_in_the_spawn_result() {
+    let tmp = tempfile::tempdir().unwrap();
+    let wt = repo_and_worktree(tmp.path());
+    let c = ctx(tmp.path());
+    agents::set_parent_for(
+        &AgentDef {
+            id: "orchestrator".into(),
+            model: String::new(),
+        },
+        &c.session_dir,
+    );
+    let out = AgentTool
+        .call(
+            json!({"agent": "coder", "description": "d", "run_in_background": true,
+                "cwd": wt.to_string_lossy(),
+                "work_item": "W1", "kind": "new", "goal": "Add x.",
+                "files": {"read": [], "write": ["a.txt", "src/nope.rs", "gone/**"]},
+                "acceptance": [{"id": "A1", "criterion": "x", "verify": "cargo test x::"}]}),
+            &c,
+        )
+        .await;
+    agents::set_parent(&AgentDef {
+        id: "base3".into(),
+        model: String::new(),
+    });
+    let out = out.unwrap();
+    assert!(
+        out.contains("\"status\":\"running\"") || out.contains("running"),
+        "{out}"
+    );
+    assert!(
+        out.contains("warning: files.write path src/nope.rs does not exist (fine for a new file; check the name)"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("path a.txt") && !out.contains("gone/**"),
+        "{out}"
+    );
+}
+
 /// D-W2: `cwd: "new"` from an integration worktree makes `<main>-wt/<ts>` on a new branch at the
 /// caller's HEAD, copies the includes and records that dir/branch; a second spawn in the same
 /// second gets the next free name.

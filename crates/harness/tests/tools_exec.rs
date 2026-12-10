@@ -584,7 +584,7 @@ mod bash {
         let v = parse(
             &run(
                 dir.path(),
-                json!({"command": "export SAENGHARNESS_PROBE=1; env | grep '^SAENGHARNESS_' | grep -vc '^SAENGHARNESS_CTX_EXE=\\|^SAENGHARNESS_KEEP_URL=\\|^SAENGHARNESS_KEEP_TOKEN=\\|^SAENGHARNESS_KEEP_EXE=\\|^SAENGHARNESS_SCRATCH='; env | grep -c '^ANVIL_\\|^HARNESS_\\|^DISCORD_BOT_TOKEN='"}),
+                json!({"command": "export SAENGHARNESS_PROBE=1; env | grep '^SAENGHARNESS_' | grep -vc '^SAENGHARNESS_CTX_EXE=\\|^SAENGHARNESS_KEEP_URL=\\|^SAENGHARNESS_KEEP_TOKEN=\\|^SAENGHARNESS_KEEP_EXE=\\|^SAENGHARNESS_HOOK_IN_PLACE=\\|^SAENGHARNESS_SCRATCH='; env | grep -c '^ANVIL_\\|^HARNESS_\\|^DISCORD_BOT_TOKEN='"}),
             )
             .await,
         );
@@ -1126,6 +1126,25 @@ async fn search_invalid_cwd() {
 }
 
 #[tokio::test]
+async fn code_search_recursive_flag_is_noop_and_only_matching_rejected() {
+    let dir = tree();
+    let plain = search(dir.path(), json!({"pattern": "foo"})).await;
+    for f in ["-r", "--recursive"] {
+        let v = search(dir.path(), json!({"pattern": "foo", "flags": f})).await;
+        assert_eq!(v["stdout"], plain["stdout"], "flag {f}");
+        assert_eq!(v["message"], plain["message"], "flag {f}");
+    }
+    for f in ["-o", "--only-matching"] {
+        let v = search(dir.path(), json!({"pattern": "foo", "flags": f})).await;
+        assert_eq!(
+            v["stderr"],
+            "rg: -o (only-matching) is not supported; matches return whole lines\n"
+        );
+        assert_eq!(v["message"], "Exit code: 2");
+    }
+}
+
+#[tokio::test]
 async fn search_bad_flag_and_regex_exit_2() {
     let dir = tree();
     let v = search(dir.path(), json!({"pattern": "foo", "flags": "--bogus"})).await;
@@ -1495,21 +1514,21 @@ async fn code_search_rejects_a_non_numeric_context_count() {
     }
 }
 
-/// check-branch reads `SAENGHARNESS_WORKSPACE` from the shell env (in-place exception).
+/// The shell child never sees `SAENGHARNESS_WORKSPACE`; an in-place parent yields the
+/// hook-only `SAENGHARNESS_HOOK_IN_PLACE=1` for check-branch.
 #[test]
-fn scrub_env_keeps_workspace_marker_but_drops_other_bot_vars() {
-    let base = [
-        ("SAENGHARNESS_WORKSPACE", "in_place"),
-        ("saengharness_workspace", "in_place"),
-        ("SAENGHARNESS_FOO", "x"),
-    ];
-    let (kept, _) = terminal::scrub_env(base.iter().map(|(k, v)| (k.to_string(), v.to_string())));
-    let kept: Vec<&str> = kept.iter().map(|(k, _)| k.as_str()).collect();
-    // Lower case is the same var on Windows only.
-    let want: &[&str] = if cfg!(windows) {
-        &["SAENGHARNESS_WORKSPACE", "saengharness_workspace"]
-    } else {
-        &["SAENGHARNESS_WORKSPACE"]
+fn scrub_env_drops_workspace_and_sets_hook_marker_when_in_place() {
+    let run = |base: &[(&str, &str)]| {
+        terminal::scrub_env(base.iter().map(|(k, v)| (k.to_string(), v.to_string()))).0
     };
-    assert_eq!(kept, want);
+    let kept = run(&[
+        ("SAENGHARNESS_WORKSPACE", "in_place"),
+        ("SAENGHARNESS_FOO", "x"),
+    ]);
+    assert_eq!(
+        kept,
+        vec![("SAENGHARNESS_HOOK_IN_PLACE".to_string(), "1".to_string())]
+    );
+    assert!(run(&[("SAENGHARNESS_WORKSPACE", "worktree")]).is_empty());
+    assert!(run(&[("SAENGHARNESS_FOO", "x")]).is_empty());
 }

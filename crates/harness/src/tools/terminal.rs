@@ -710,15 +710,18 @@ pub fn echoed_command(command: &str) -> String {
 const SCRUBBED_ENV_PREFIXES: [&str; 3] = ["SAENGHARNESS_", "ANVIL_", "HARNESS_"];
 const SCRUBBED_ENV_VARS: [&str; 3] = ["DISCORD_BOT_TOKEN", "AZDO_PAT", "CLAUDE_CONFIG_DIR"];
 /// Bot-namespace vars the harness tools read from their own children, kept.
-/// `WORKSPACE_ENV` stays so the repo's check-branch hook sees the in-place exception
-/// (owner, 2026-12-08).
-const KEPT_ENV_VARS: [&str; 5] = [
+/// `WORKSPACE_ENV` is NOT kept (test binaries read it as in-place mode); `scrub_env` sets
+/// [`HOOK_IN_PLACE_ENV`] instead when the parent is in-place (owner, 2026-12-10).
+const KEPT_ENV_VARS: [&str; 4] = [
     CTX_EXE_ENV,
-    common::rule_hook::WORKSPACE_ENV,
     "SAENGHARNESS_KEEP_URL",
     "SAENGHARNESS_KEEP_TOKEN",
     "SAENGHARNESS_KEEP_EXE",
 ];
+
+/// `1` on a shell child when the parent thread is in-place. Hook-only: just the repo's
+/// check-branch hook (`xtask`) reads it; no library code may.
+pub const HOOK_IN_PLACE_ENV: &str = "SAENGHARNESS_HOOK_IN_PLACE";
 
 /// `base` minus the scrubbed names, secret-named vars (`common::redact` naming: a `_` segment
 /// ending in TOKEN/KEY/SECRET/PAT/PASSWORD/WEBHOOK) and the bot namespace; returns the kept
@@ -727,7 +730,16 @@ pub fn scrub_env(
     base: impl IntoIterator<Item = (String, String)>,
 ) -> (Vec<(String, String)>, usize) {
     let mut dropped = 0;
-    let kept = base
+    let base: Vec<(String, String)> = base.into_iter().collect();
+    let in_place = base.iter().any(|(k, v)| {
+        let same = if cfg!(windows) {
+            k.eq_ignore_ascii_case(common::rule_hook::WORKSPACE_ENV)
+        } else {
+            k == common::rule_hook::WORKSPACE_ENV
+        };
+        same && v.trim() == "in_place"
+    });
+    let mut kept: Vec<(String, String)> = base
         .into_iter()
         .filter(|(k, _)| {
             let upper = k.to_ascii_uppercase();
@@ -744,6 +756,9 @@ pub fn scrub_env(
             keep
         })
         .collect();
+    if in_place {
+        kept.push((HOOK_IN_PLACE_ENV.to_owned(), "1".to_owned()));
+    }
     (kept, dropped)
 }
 

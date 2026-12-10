@@ -525,7 +525,9 @@ Spec (gitignored): `spikes/ts-tools-files.md`,
   (`ToolCtx` has no abort signal). Description's commit steps say no attribution trailer unless
   the repo's own rules give one (`assets/prompts/backend_rules.md`); no trailer in the example.
 - `tools/search.rs`: `code_search` in-process (grep-regex, grep-searcher, ignore), no rg
-  spawn; `-P` errors; `-l`/`-c` print plain rg-style lines; positional token in `flags` =
+  spawn; `-P` errors; `-r`/`--recursive` accepted and ignored (recursion is the default);
+  `-o`/`--only-matching` errors `-o (only-matching) is not supported; matches return whole lines`
+  (exit 2); DESCRIPTION Tips state both; `-l`/`-c` print plain rg-style lines; positional token in `flags` =
   exit 2; length limits in chars, not UTF-16 units. Every walked file passes the `read_files`
   policy (`Job::blocked`): `.env` secrets (`ignore::is_sensitive_env`) never; a file ignored by
   defaults + `.gitignore`/`.saengharnessignore` (`ignore::IgnoreCache`, chain cached per dir) only
@@ -1422,6 +1424,8 @@ steps", `FOLLOWUP_STYLE_GUIDANCE`) under the ask_user bullet: end the final answ
   Trim S11.124-S11.126 `cargo test --test all smoke_harness_images:: -- --ignored --nocapture`.
 
 ## Read gate
+- `READ_FILES_DESCRIPTION` tells the model a whole-file read of a big source file may return a folded
+  outline (gate note); read the part needed with `offset`/`limit`.
 - Seam: `harness::tools::files::set_read_gate(ReadGate)` (process-global `OnceLock`, set once).
   `ReadGate = Fn(&[abs path], cwd) -> {abs path: note}`; must fail open itself.
 - `get_files` (read_files only): one gate call per read_files call with the absolute, deduped

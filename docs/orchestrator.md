@@ -1188,7 +1188,8 @@ Phase 2 of [thread-settings](designs/thread-settings.md) (P0-P10, built 2026-12-
   `orchestrator/turn.json` at intake (INFO/ERROR `op=orchestrator.workspace`). Harness
   `notebook::task_base_tree` reads it raw (`common::orchestrator_turn::Task` has no such field);
   `drift_brief` gives `git diff <tree>` and `drift_verdict(nb, override, base_tree)` uses it over
-  `task.base_sha`.
+  `task.base_sha` in the refusal text, but only with an approved design: empty `task.base_sha` = drift
+  `not needed`, in place too (owner 2026-12-10; INFO `op=notebook.handover drift=not_needed`).
 - `notebook verdict accept` in place sets the item `merged` directly (reviewer pass or `override_reason`
   as always; also an item with no agent); worktree mode still sets `accepted`.
 - `merge_branch` in place: `notebook::merge_in_place` marks any still-`accepted` item of the agent `merged`
@@ -1442,8 +1443,8 @@ Phase 2 of [thread-settings](designs/thread-settings.md) (P0-P10, built 2026-12-
 - `notebook {action: "handover", override_reason?}`: refused `handover refused: ... [guard:
   merge]` while an owned item is not `merged`/closed or an unowned one is still working; after
   an approved design (`task.base_sha` set) it needs a drift item whose `last_review` is a pass
-  with >= 1 verified evidence, or `override_reason` (`drift: "override: <why>"`); no design =
-  `not needed`. Writes `orchestrator/handover.json` = `common::orchestrator_turn::Handover {ts,
+  with >= 1 verified evidence, or `override_reason` (`drift: "override: <why>"`); no approved design
+  (empty `base_sha`) = `not needed`, in place too (owner 2026-12-10). Writes `orchestrator/handover.json` = `common::orchestrator_turn::Handover {ts,
   title, design_doc, base_sha, head, items: ["<id> <status>"], drift, overrides, branch, main,
   leftovers}`; event `handover`. The bot closes the task after the turn ([phase](#phase) `on_turn_end`).
   Before writing, the handover cleans every agent row with a worktree (`cleanup_agent`; a row
@@ -1774,6 +1775,9 @@ branch flow of [Merge and handover](#merge-and-handover) unchanged.
   writes nothing, or a glob that is absolute, has a drive or `..`, or does not compile
   (`common::policy::Scope`); an acceptance row without id or criterion; a revision without
   `of_report` and a defect.
+- Missing write path (`agents::missing_write_warnings`, design feedback-1210-fixes D5): a concrete
+  `files.write` entry (no `* ? [ {`) absent under the child's cwd never refuses; the spawn result
+  (foreground and background) gets one line `warning: files.write path <p> does not exist (fine for a new file; check the name)`; INFO `op=agent.brief.missing_write_path`.
 - `brief::render(brief, role, revision)`: English text, `# Brief W1 — coder (new)` (a revision:
   `(revision <n>)`; a resume: `(resume)` + a fixed state-check block before `## Goal`), `## Goal`, `## Context`, `## Files` (read first / may change), `## Acceptance`
   (id, criterion, `verify` command), `## Constraints`, `## Defects to fix` (revision only),

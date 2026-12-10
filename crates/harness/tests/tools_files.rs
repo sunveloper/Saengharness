@@ -591,7 +591,7 @@ async fn str_replace_multiple_partial_and_no_change() {
     .await;
     assert_eq!(
         got["message"],
-        "1 of 2 replacements NOT applied: The old string \"nope\" was not found in the file, skipping. Please try again with a different old string that matches the file content exactly."
+        "1 of 2 replacements NOT applied: The old string \"nope\" was not found in the file, skipping. Please try again with a different old string that matches the file content exactly. File EOL: lf."
     );
     assert_eq!(read(root, "m.txt"), "y y\n");
 
@@ -620,9 +620,40 @@ async fn str_replace_whitespace_only_old_is_not_found_and_file_untouched() {
     .await;
     assert_eq!(
         got["errorMessage"],
-        "The old string \"   \" was not found in the file, skipping. Please try again with a different old string that matches the file content exactly.\n\nNo change to the file"
+        "The old string \"   \" was not found in the file, skipping. Please try again with a different old string that matches the file content exactly. File EOL: lf.\n\nNo change to the file"
     );
     assert_eq!(read(root, "s.txt"), "abc\n");
+}
+
+#[tokio::test]
+async fn str_replace_not_found_hints_literal_backslash_n_and_names_eol() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "e.txt", "one\ntwo\n");
+    let got = replace(
+        root,
+        "e.txt",
+        json!([{"oldString": "one\\ntwo", "newString": "X"}]),
+    )
+    .await;
+    let msg = got["errorMessage"].as_str().unwrap();
+    assert!(
+        msg.contains("oldString contains literal \\n escapes; send real newlines."),
+        "{msg}"
+    );
+    assert!(msg.contains("File EOL: lf."), "{msg}");
+    assert_eq!(read(root, "e.txt"), "one\ntwo\n");
+
+    write(root, "c.txt", "a\r\nb\r\n");
+    let got = replace(
+        root,
+        "c.txt",
+        json!([{"oldString": "zzz", "newString": "X"}]),
+    )
+    .await;
+    let msg = got["errorMessage"].as_str().unwrap();
+    assert!(msg.contains("File EOL: crlf."), "{msg}");
+    assert!(!msg.contains("literal"), "{msg}");
 }
 
 #[tokio::test]

@@ -1123,6 +1123,8 @@ this page is only for what bites every task. Append; correct a fact only with "(
 - Fixed 2026-12-08 (owner decision): `common::rule_hook::WORKSPACE_ENV` is in `terminal::KEPT_ENV_VARS`; test
   `scrub_env_keeps_workspace_marker_but_drops_other_bot_vars` (`crates/harness/tests/tools_exec.rs`) keeps it and
   still drops `SAENGHARNESS_FOO`.
+- Fixed 2026-12-10: shell passes `SAENGHARNESS_HOOK_IN_PLACE` instead of `SAENGHARNESS_WORKSPACE`, tests no longer need `env -u`
+  (test renamed `scrub_env_drops_workspace_and_sets_hook_marker_when_in_place`).
 - Lesson: in place, plan for the branch route; never set the env by hand to get past the hook.
 
 ## Tracked asset files changed tests that read the build-time embed (2026-12-07)
@@ -1191,6 +1193,7 @@ this page is only for what bites every task. Append; correct a fact only with "(
 - `cargo test -p harness --test all shell_guard` with `SAENGHARNESS_WORKSPACE` / `SAENGHARNESS_ORCH_MAIN_ONLY`
   set (in-place or main-only thread) fails 2 unrelated tests: run it under
   `env -u SAENGHARNESS_WORKSPACE -u SAENGHARNESS_ORCH_MAIN_ONLY`.
+  Fixed 2026-12-10: shell passes `SAENGHARNESS_HOOK_IN_PLACE` instead of `SAENGHARNESS_WORKSPACE`, tests no longer need `env -u` (for the workspace var; ORCH_MAIN_ONLY is still scrubbed from shell children).
 - `shell_guard::a_background_unnamed_branch_move_is_struck_with_its_reflog_subject` failed once in the
   filtered run (`shell_guard.rs:1282`), passed alone and on rerun: suspected timing (polls a background
   ref move 200 x 100 ms). Not fixed.
@@ -1258,6 +1261,7 @@ this page is only for what bites every task. Append; correct a fact only with "(
 - Lesson: a test that asserts on captured `tracing` events in a binary with parallel tests must make sure a global
   dispatcher exists. Running `cargo test` from an agent shell with `SAENGHARNESS_*` env set fails 10 `rule_hook_r7`
   tests: scrub it (`env -u ...`) for the whole target.
+  Fixed 2026-12-10: shell passes `SAENGHARNESS_HOOK_IN_PLACE` instead of `SAENGHARNESS_WORKSPACE`, tests no longer need `env -u` for it.
 
 ## In-place orchestrator loop: what cost revision rounds (2026-12-10, memory-upstream-picks)
 - Config key not wired (W12 R1): the coder added `[memory] read_gate_min_bytes` and its reader, but the

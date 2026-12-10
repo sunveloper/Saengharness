@@ -4,7 +4,8 @@
 //! (docs/dev-scripts.md#check-branch). Work branches are named `YYYY-MM-DD-HHMMSS`; `main` takes
 //! no direct commit: only a merge commit (`git merge --no-ff <branch>`); a work branch push must
 //! contain `origin/main` (fetched first; else rebase + `--force-with-lease`). Env
-//! `SAENGHARNESS_WORKSPACE=in_place` (an in-place thread) allows direct commits on `main` and
+//! `SAENGHARNESS_WORKSPACE=in_place` or `SAENGHARNESS_HOOK_IN_PLACE=1` (the harness shell's
+//! hook-only marker) (an in-place thread) allows direct commits on `main` and
 //! their push. Checks the git repo of
 //! the cwd, so the hook smoke can run it on a temp repo.
 
@@ -55,11 +56,20 @@ pub fn run_push(_root: &Path, args: &[String]) -> Result<i32, String> {
 }
 
 /// In-place thread (docs/designs/thread-settings.md P7 rev 5): the harness turn's shell, and so
-/// every hook it runs, inherits `SAENGHARNESS_WORKSPACE=in_place`.
+/// every hook it runs, gets `SAENGHARNESS_HOOK_IN_PLACE=1` (the harness scrubs
+/// `SAENGHARNESS_WORKSPACE` from shell children); non-harness backends still pass
+/// `SAENGHARNESS_WORKSPACE=in_place`.
 /// ponytail: the env is a convention, not a secret; the harness push card is the hard gate.
 fn in_place() -> bool {
-    // config-ok: per-turn signal the bot sets for a harness turn, not a setting
-    std::env::var("SAENGHARNESS_WORKSPACE").is_ok_and(|v| v == "in_place")
+    // config-ok: per-turn signals the bot sets for a harness turn, not settings
+    in_place_from(
+        std::env::var("SAENGHARNESS_WORKSPACE").ok().as_deref(), // config-ok: per-turn harness signal, not a setting
+        std::env::var("SAENGHARNESS_HOOK_IN_PLACE").ok().as_deref(), // config-ok: per-turn harness signal, not a setting
+    )
+}
+
+fn in_place_from(workspace: Option<&str>, hook_marker: Option<&str>) -> bool {
+    workspace == Some("in_place") || hook_marker == Some("1")
 }
 
 /// The per-line push verdicts of [`run_push`]: one failure line per rejected ref update.
@@ -197,6 +207,14 @@ fn non_merges(rev_list: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_place_from_workspace_or_hook_marker() {
+        assert!(in_place_from(Some("in_place"), None));
+        assert!(in_place_from(None, Some("1")));
+        assert!(!in_place_from(None, None));
+        assert!(!in_place_from(Some("worktree"), Some("0")));
+    }
 
     #[test]
     fn branch_name_is_a_timestamp() {

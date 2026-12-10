@@ -654,7 +654,7 @@ fn match_old(content: &str, old: &str, allow_multiple: bool) -> Result<(Ranges, 
             "str_replace: whitespace-only oldString not found",
             json!({}),
         );
-        return Err(not_found(old));
+        return Err(not_found(old, content));
     }
     let chars: Vec<(usize, char)> = content.char_indices().collect();
     // Char index (into `chars`) of each non-whitespace char, in order.
@@ -696,7 +696,7 @@ fn match_old(content: &str, old: &str, allow_multiple: bool) -> Result<(Ranges, 
         );
         return Ok((hits, Strategy::Whitespace));
     }
-    Err(not_found(old))
+    Err(not_found(old, content))
 }
 
 /// The indentation arm's `newString`: when the model wrote `new` at `old`'s own indentation
@@ -713,9 +713,17 @@ fn reindent_new(old: &str, new: &str, prefix: &str) -> (String, &'static str) {
     }
 }
 
-fn not_found(old: &str) -> String {
+fn not_found(old: &str, content: &str) -> String {
+    // Hint only when un-escaping the literal `\n` would make the text appear (never applied).
+    let escaped =
+        old.contains("\\n") && !old.contains('\n') && content.contains(&old.replace("\\n", "\n"));
+    let hint = if escaped {
+        " oldString contains literal \\n escapes; send real newlines."
+    } else {
+        ""
+    };
     format!(
-        "The old string {} was not found in the file, skipping. Please try again with a different old string that matches the file content exactly.",
+        "The old string {} was not found in the file, skipping. Please try again with a different old string that matches the file content exactly.{hint}",
         Value::String(old.into())
     )
 }
@@ -800,8 +808,12 @@ fn process_str_replace(initial: Option<&str>, reps: &[Replacement]) -> Result<Pl
                 next.push_str(&current[last..]);
                 current = next;
             }
-            Err(e) => {
+            Err(mut e) => {
                 failed += 1;
+                // `folded` is CRLF-normalised, so the file's real EOL is named here.
+                if e.contains("was not found in the file") {
+                    e.push_str(&format!(" File EOL: {}.", eol_label(&current)));
+                }
                 messages.push(e);
             }
         }

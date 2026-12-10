@@ -466,6 +466,9 @@ cargo xtask check-push     # .githooks/pre-push, git's push lines on stdin
   Fixed 2026-12-08 (gap observed 2026-12-07): the harness shell's `terminal::scrub_env` drops every
   `SAENGHARNESS_` var not in `KEPT_ENV_VARS`; `SAENGHARNESS_WORKSPACE` is now in that list, so an agent's
   `git commit` hook sees the env (history: [lesson](agent-lessons.md#in-place-commit-on-main-refused-the-harness-shell-scrubs-saengharness_workspace-2026-12-07)).
+  Changed 2026-12-10: `scrub_env` no longer keeps `SAENGHARNESS_WORKSPACE` (test binaries read it as in-place mode); when the parent is
+  `in_place` it sets the hook-only `SAENGHARNESS_HOOK_IN_PLACE=1` (`terminal::HOOK_IN_PLACE_ENV`), and `check-branch`/`check-push` treat
+  `SAENGHARNESS_WORKSPACE=in_place` (non-harness backends) OR `SAENGHARNESS_HOOK_IN_PLACE=1` as in-place.
 - `check-push`, per stdin line `<local ref> <local oid> <remote ref> <remote oid>`:
   `refs/heads/main` — deletion rejected; every commit of
   `git rev-list --first-parent --parents <local> --not <remote oid>` (new remote main:

@@ -1840,6 +1840,10 @@ impl Tool for AgentTool {
                 super::notebook::set_base_tree(&ctx.session_dir, &name, &base_tree);
             }
             let notice = editor.as_ref().and_then(|g| g.notice()).map(str::to_owned);
+            let missing = brief.as_ref().map_or_else(String::new, |b| {
+                let tree = meta.cwd.as_deref().map_or(ctx.cwd.clone(), PathBuf::from);
+                missing_write_warnings(&name, &tree, &b.files.write)
+            });
             let briefed = brief.map(|b| {
                 let tree = meta.cwd.as_deref().map_or(ctx.cwd.clone(), PathBuf::from);
                 record_brief(
@@ -1866,12 +1870,37 @@ impl Tool for AgentTool {
                 Some(n) => format!("{out}\n{n}"),
                 None => out,
             };
+            let out = if missing.is_empty() {
+                out
+            } else {
+                format!("{out}\n{missing}")
+            };
             Ok(match note {
                 Some(note) => format!("{note}\n{out}"),
                 None => out,
             })
         })
     }
+}
+
+/// One warning line per concrete (no glob metacharacter) `files.write` path missing under the
+/// child's `tree` (design feedback-1210-fixes D5). Never refuses: a new file is fine.
+fn missing_write_warnings(agent: &str, tree: &Path, write: &[String]) -> String {
+    let mut lines = Vec::new();
+    for p in write {
+        if p.contains(['*', '?', '[', '{']) || tree.join(p).exists() {
+            continue;
+        }
+        log(
+            Level::Info,
+            "agent: brief files.write path missing",
+            json!({"op": "agent.brief.missing_write_path", "agent": agent, "path": p, "cwd": tree.display().to_string()}),
+        );
+        lines.push(format!(
+            "warning: files.write path {p} does not exist (fine for a new file; check the name)"
+        ));
+    }
+    lines.join("\n")
 }
 
 /// The orchestrator's `agent` (D8): the same tool with no `profile` property, so a per-call
