@@ -37,7 +37,7 @@ context injection read. SQLite store and search modelled on the memory worker.
 ## Public API (store)
 - `memory_session_id(channel, project)`: `saengharness-{channel}-{sha1(normcase(project) ASCII-lowercased)[:12]}`;
   channel non-alphanumeric runs become `-`, trimmed, empty = `unknown`. normcase = Windows only.
-- `normalize_path`: `\` to `/`, collapse `//`, drop trailing `/`, strip leading `./` (repeated too; `../` kept). `lookup::observations_by_file` also matches the `./`-prefixed form of each asked path (rows stored before the strip; no rewrite).
+- `normalize_path`: `\` to `/`, collapse `//`, drop trailing `/`, strip leading `./` (repeated too; `../` kept). `lookup::observations_by_file` also matches the `./`-prefixed form of each asked path (rows stored before the strip; no rewrite). An asked folder also matches direct child files (`dir/a.rs`, not `dir/sub/b.rs`): SQL `LIKE 'dir/%' ESCAPE '\'` (`%`, `_`, `\` literal) plus a Rust no-further-`/` filter; the same `./` spelling applies.
 - `create_session` (idempotent, first prompt wins), `get_session`.
 - `clean(text, max)`: privacy strip, trim, clip to `2 * max` chars (char-safe; bounds the redaction scan), redact (global redactor, then `scrub_keyed` when `[memory] redact_keyed_values`, set by `set_redact_keyed`), cap to `max`. A secret straddling the clip is cut, not leaked.
 - `insert_observation -> Option<i64>`: None = empty title after cleaning (skipped). Duplicate

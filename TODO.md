@@ -20,7 +20,7 @@ result with measured numbers; a fully ticked section moves verbatim to `docs/don
 - [x] UP.11 W11 P27 context header — done 2026-12-10 in 0fc072d; `inject` 26 passed.
 - [x] UP.12 W12 P28, P29 read gate — verify: `cargo test -p bot --test all read_gate`. Result 2026-12-10: bot read_gate 24, memory_ 83 passed; check-config 320 keys.
 - [x] UP.13 W13 P30 forget one observation — verify: `cargo test -p bot --test all forget`. Result 2026-12-10: bot forget 14, memory_ui 16, commands 155, memory_ 84 passed.
-- [ ] UP.14 W14 P31 folder lookup — optional, only on owner order.
+- [x] UP.14 W14 P31 folder lookup — verify: `cargo test -p memory --test all lookup`. Result 2026-12-10: memory lookup 19, bot memory_ 84, read_gate 24 passed.
 - [x] UP.D drift review + milestone close — 2026-12-10: reviewer drift pass, 29 of 30 picks match, P5 log frequency differed (doc corrected to per turn); `cargo xtask test --all` on 2a14d67: 6682 passed, 0 failed, 502 ignored, wall 542 s.
 
 ## Open work — same-turn `SAENGHARNESS_OBS` marker (owner 2026-12-10, design approved: docs/designs/obs-marker.md, base 30c0ef2)

@@ -512,3 +512,45 @@ fn backend_reports_sql_errors_as_strings() {
     let e = observations_by_file(&conn, &["a.rs".to_string()], &[], 5).unwrap_err();
     assert!(e.to_string().contains("observations"), "{e}");
 }
+
+fn dir_ids(conn: &Connection, dir: &str) -> Vec<i64> {
+    observations_by_file(conn, &[dir.to_string()], &[], 10)
+        .unwrap()
+        .iter()
+        .map(|o| o.id)
+        .collect()
+}
+
+#[test]
+fn by_file_folder_matches_direct_children_only() {
+    let (_dir, mut conn) = db();
+    let child = file_obs(&mut conn, "s1", EPOCH, &["dir/a.rs"], &[]);
+    let _grand = file_obs(&mut conn, "s2", EPOCH + 1, &["dir/sub/b.rs"], &[]);
+    let _sibling = file_obs(&mut conn, "s3", EPOCH + 2, &["dirx/a.rs"], &[]);
+    let exact = file_obs(&mut conn, "s4", EPOCH + 3, &["dir"], &[]);
+    assert_eq!(dir_ids(&conn, "dir"), vec![exact, child]);
+    assert_eq!(dir_ids(&conn, "./dir/"), vec![exact, child]);
+    // legacy `./` spelling of a child row
+    conn.execute("UPDATE obs_files SET path = './' || path", [])
+        .unwrap();
+    assert_eq!(dir_ids(&conn, "dir"), vec![exact, child]);
+}
+
+#[test]
+fn by_file_folder_wildcards_are_literal() {
+    let (_dir, mut conn) = db();
+    let pct = file_obs(&mut conn, "s1", EPOCH, &["a%b/x.rs"], &[]);
+    let _other = file_obs(&mut conn, "s2", EPOCH + 1, &["aZZb/x.rs"], &[]);
+    let us = file_obs(&mut conn, "s3", EPOCH + 2, &["a_b/x.rs"], &[]);
+    let _other2 = file_obs(&mut conn, "s4", EPOCH + 3, &["aXb/x.rs"], &[]);
+    assert_eq!(dir_ids(&conn, "a%b"), vec![pct]);
+    assert_eq!(dir_ids(&conn, "a_b"), vec![us]);
+}
+
+#[test]
+fn by_file_modified_child_scores_for_folder_query() {
+    let (_dir, mut conn) = db();
+    let modified = file_obs(&mut conn, "s1", EPOCH, &[], &["dir/a.rs"]);
+    let read = file_obs(&mut conn, "s2", EPOCH + 1, &["dir/a.rs"], &[]);
+    assert_eq!(dir_ids(&conn, "dir"), vec![modified, read]);
+}

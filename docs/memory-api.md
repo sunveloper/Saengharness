@@ -37,7 +37,7 @@ the read-gate hook. Code: `crates/bot/src/{memory_api,mcp_memory,read_gate}.rs`;
 | Route | In | Out |
 |---|---|---|
 | `POST /api/memory/mem-search` | mem_search tool arguments (JSON) | 200 `{"content":[{"type":"text","text"}],"isError":bool}`; contract/backend errors are `isError:true`, still 200 |
-| `GET /api/memory/observations/by-file` | `path` (repeatable, any spelling), `projects` (repeatable or comma list; none = all), `limit` (default 20, 1..=100) | `{"observations":[observation_json...],"count"}` ranked: modified path +2, <= 3 files +2 (<= 8: +1), one per session, ties newest first; pool = newest max(40, limit) |
+| `GET /api/memory/observations/by-file` | `path` (repeatable, any spelling; a folder also matches its direct child files, not deeper), `projects` (repeatable or comma list; none = all), `limit` (default 20, 1..=100) | `{"observations":[observation_json...],"count"}` ranked: modified path (or direct child of a folder path) +2, <= 3 files +2 (<= 8: +1), one per session, ties newest first; pool = newest max(40, limit) |
 
 - mem-search continuation scope is `api/global` (one bearer per launch); HMAC key random per
   launch (`MemSearch::random`), so continuations die on restart.

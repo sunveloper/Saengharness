@@ -370,6 +370,7 @@ only, no parity (AGENTS.md "Repo memory stays native").
 - Native today: `observations_by_file` is an exact path match; `Filters.files` is a substring.
 - Change: a folder path matches direct children only (`LIKE 'dir/%'` then a Rust filter).
 - Token effect: none. Low value; build only if the read gate or `mem_search` gets folder queries.
+- Status: done 2026-12-10 (W14).
 
 ## Implementation plan
 Each step is one coder item; tests in the named files (`--test all <filter>`).
@@ -401,7 +402,7 @@ Each step is one coder item; tests in the named files (`--test all <filter>`).
     (`read_gate_min_bytes`); tests bot read-gate tests.
 13. W13 forget one (P30): `crates/bot/src/forget.rs`, `memory_ui.rs`; tests
     `crates/bot/tests/forget.rs`.
-14. W14 folder lookup (P31): optional, only on owner order.
+14. W14 folder lookup (P31): `crates/memory/src/lookup.rs`; tests `crates/memory/tests/lookup.rs`. Built on owner order 2026-12-10.
 Independent groups (disjoint files): W10, W12, W13 can run beside W1-W9; the rest share
 `obs.rs`/`inject.rs`/`search.rs` and run in order.
 Each step updates `docs/memory-feed.md` / `memory-inject.md` / `memory-store.md` /

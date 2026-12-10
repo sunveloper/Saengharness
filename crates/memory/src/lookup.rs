@@ -49,9 +49,10 @@ pub fn prompt_json(p: &UserPrompt) -> Value {
 /// Newest matching rows fetched before ranking (at least `limit`).
 const CANDIDATE_POOL: usize = 40;
 
-/// Observations that read or modified any of `paths` (normalized, exact match), best first.
-/// Candidates are the newest `max(40, limit)` matches; score = +2 when a queried path is in
-/// `files_modified`, +2 when the row touches <= 3 distinct files (else +1 when <= 8); one row per
+/// Observations that read or modified any of `paths` (normalized): a path matches a stored file
+/// exactly or, when it is a folder, a direct child of it (`dir/a.rs`, not `dir/sub/b.rs`), best first.
+/// Candidates are the newest `max(40, limit)` matches; score = +2 when a queried path or a direct
+/// child of one is in `files_modified`, +2 when the row touches <= 3 distinct files (else +1 when <= 8); one row per
 /// `memory_session_id` (best score, tie newest); sorted by score desc, then newest first.
 /// `projects` empty: every project; else any of them (case-insensitive).
 pub fn observations_by_file(
@@ -79,33 +80,62 @@ pub fn observations_by_file(
             vec!["lower(?)"; projects.len()].join(", ")
         )
     };
+    // Direct-child LIKE patterns (`dir/%`); the Rust filter below drops grandchildren.
+    let like = |p: &str| {
+        let esc = p
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        format!("{esc}/%")
+    };
     let sql = format!(
-        "SELECT o.id FROM observations o JOIN obs_files f ON f.observation_id = o.id
-         WHERE f.path IN ({}) {project_cond}
-         GROUP BY o.id ORDER BY o.created_at_epoch DESC, o.id DESC LIMIT ?",
-        marks(paths.len() * 2)
+        "SELECT o.id, f.path FROM observations o JOIN obs_files f ON f.observation_id = o.id
+         WHERE (f.path IN ({}) OR {}) {project_cond}
+         ORDER BY o.created_at_epoch DESC, o.id DESC",
+        marks(paths.len() * 2),
+        vec!["f.path LIKE ? ESCAPE '\\'"; paths.len() * 2].join(" OR ")
     );
     let queried: HashSet<String> = paths.iter().cloned().collect();
+    // `path` is `p` itself or a direct child `p/<name>` (no further `/`).
+    let hits = |stored: &str| -> bool {
+        let s = normalize_path(stored);
+        queried.contains(&s)
+            || queried.iter().any(|p| {
+                s.strip_prefix(p.as_str())
+                    .and_then(|r| r.strip_prefix('/'))
+                    .is_some_and(|r| !r.is_empty() && !r.contains('/'))
+            })
+    };
     // Rows stored before `./` was stripped keep the `./` spelling (no row rewrite).
-    let mut args: Vec<Sql> = paths
+    let spelled: Vec<String> = paths
         .iter()
         .cloned()
         .chain(paths.iter().map(|p| format!("./{p}")))
-        .map(Sql::Text)
         .collect();
+    let mut args: Vec<Sql> = spelled.iter().cloned().map(Sql::Text).collect();
+    args.extend(spelled.iter().map(|p| Sql::Text(like(p))));
     args.extend(projects.iter().cloned().map(Sql::Text));
-    args.push(Sql::Integer(limit.max(CANDIDATE_POOL) as i64));
-    let ids: Vec<i64> = conn
-        .prepare(&sql)?
-        .query_map(params_from_iter(args), |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
+    // ponytail: scans every row under the folder (grandchildren included), newest first, and stops
+    // at the pool; a huge folder history is read in full before the filter, add SQL depth check then.
+    let pool = limit.max(CANDIDATE_POOL);
+    let mut ids: Vec<i64> = Vec::new();
+    let mut stmt = conn.prepare(&sql)?;
+    let mut rows = stmt.query(params_from_iter(args))?;
+    while let Some(r) = rows.next()? {
+        let id: i64 = r.get(0)?;
+        if hits(&r.get::<_, String>(1)?) && !ids.contains(&id) {
+            ids.push(id);
+            if ids.len() >= pool {
+                break;
+            }
+        }
+    }
+    drop(rows);
+    drop(stmt);
     let candidates = get_observations(conn, &ids, Order::DateDesc)?;
     let score = |o: &Observation| -> u8 {
         let mut s = 0;
-        if o.files_modified
-            .iter()
-            .any(|f| queried.contains(&normalize_path(f)))
-        {
+        if o.files_modified.iter().any(|f| hits(f)) {
             s += 2;
         }
         let distinct: HashSet<&String> = o.files_read.iter().chain(&o.files_modified).collect();
