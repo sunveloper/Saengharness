@@ -1,7 +1,7 @@
 # Manual compact: auto off for owner turns, `!compact` + compact button for Gemini and Anvil
 
-Owner 2026-12-10. Status: proposed (revision 2: owner picked recommendations 1-6 and the
-deterministic Anvil compact for the button).
+Owner 2026-12-10. Status: done 2026-12-10 (revision 2 approved: owner picked recommendations 1-6
+and the deterministic Anvil compact for the button). Outcome at the end.
 
 ## Goals
 - G1 Gemini (`agy`): the automatic `/compact` before an owner-typed turn is off by default; new
@@ -117,3 +117,17 @@ auto_rollover = false
 - `cargo test -p bot --test all harness_rollover::`
 - `cargo xtask gate --only check-config`
 - Unverified until a live build: the button click in a real client.
+
+## Outcome
+- W1 `bcd73f9` (compact_offer, Gemini, `!compact` on agy), W2 `35b2ced` (Anvil, button). Drift
+  review: pass.
+- Filtered runs at the drift review: `harness_rollover::` + `compact_offer` + `backends::agy` +
+  `commands::compact` all 0 failed (41 passed in the last combined run). `cargo check -p
+  saengharness --tests` clean (smoke files compile; smoke not run). Full suite not run.
+- Turn-kind seam: the job's pending marker (`pending.kind(job_id)`, the `watch_limits` seam); no
+  marker / empty job id = Owner.
+- Deviations: the button is its own small card (`compact_button.rs`), not in the feedback row
+  (that card exists only after a verified turn); `compact_offer::mode`/`offer` take a `reached`
+  flag (the backend's own trigger, turns or tokens) and `window`.
+- No router click test: the toggle text is a tested pure function; the click itself is unverified
+  until a real client presses it.
