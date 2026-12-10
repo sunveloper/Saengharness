@@ -4,6 +4,7 @@
 //! per-session prefix. Pure composition here; the bot wires the db, settings and repo.
 //! See `docs/memory-inject.md`.
 
+use std::collections::HashMap;
 use std::fmt::Display;
 use std::sync::LazyLock;
 
@@ -25,6 +26,8 @@ pub const TRUNCATION_MARK: &str = "\n…";
 pub const FRESH_SENTINEL: &str = "<!-- saengharness: fresh-session memory injected -->";
 pub const RECALL_HEADER: &str = "## Related past work (memory search)";
 pub const RECALL_LIMIT: usize = 5;
+/// Most recall hits kept from one `memory_session_id` (the search fetches 3x [`RECALL_LIMIT`]).
+pub const RECALL_PER_SESSION: usize = 2;
 pub const RECALL_QUERY_CHARS: usize = 200;
 /// The context render's own cap, before the inject budget applies.
 pub const CONTEXT_OUTPUT_LIMIT: usize = 10_000;
@@ -147,7 +150,7 @@ pub fn recall_block(
                 .then(|| Utc::now().timestamp_millis() - recency_days * 86_400_000),
             ..Filters::default()
         },
-        limit: RECALL_LIMIT,
+        limit: RECALL_LIMIT * 3,
         ..SearchOptions::default()
     };
     let hits = match search_observations(conn, &query, &opts) {
@@ -157,8 +160,15 @@ pub fn recall_block(
             return String::new();
         }
     };
+    let mut per_session: HashMap<&str, usize> = HashMap::new();
     let lines: Vec<String> = hits
         .iter()
+        .filter(|o| {
+            let n = per_session.entry(o.memory_session_id.as_str()).or_insert(0);
+            *n += 1;
+            *n <= RECALL_PER_SESSION
+        })
+        .take(RECALL_LIMIT)
         .filter_map(|o| {
             let detail = o
                 .narrative

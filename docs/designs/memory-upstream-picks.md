@@ -196,6 +196,7 @@ only, no parity (AGENTS.md "Repo memory stays native").
   score each time an id repeats inside one list.
 - Change: one `seen` set per list; ties by epoch desc, then id desc.
 - Token effect: none.
+- Status: done 2026-12-10 (W8).
 
 ### P15 Any-term OR query: dedup and cap
 - Upstream: `SessionSearch.ts:~495-720` (`buildFTSAnyTermQuery`, `pickRareTokens`; upstream #4804:
@@ -205,6 +206,8 @@ only, no parity (AGENTS.md "Repo memory stays native").
 - Change: case-insensitive dedup, at most 40 terms. Second step (M): drop tokens whose document
   frequency is >= 30% of rows (`fts5vocab` temp table), rarest first.
 - Token effect: none (fewer noisy hits).
+- Status: done 2026-12-10 (W8); df drop reads a `temp.<table>_fts_vocab` fts5vocab over the
+  unicode61 index, skipped below 20 rows; all-common keeps the rarest token.
 
 ### P16 Wider candidate window before the title rerank
 - Upstream: `services/worker/ProgressiveMemorySearch.ts:37,53-55` (hydrate `max(limit, 100)`,
@@ -213,6 +216,7 @@ only, no parity (AGENTS.md "Repo memory stays native").
   rerank in `lookup.rs` only reorders those rows, so an exact title match ranked 21st is lost.
 - Change: fetch `max(limit, 100)`, rerank, then cut to `limit`.
 - Token effect: none (same rows shown, better ones).
+- Status: done 2026-12-10 (W8).
 
 ### P17 Prompt search: all terms, any order, BM25
 - Upstream: `SessionSearch.ts:1360-1378,1399-1460` (`searchUserPromptsByRelevance`, k1 1.2,
@@ -222,6 +226,8 @@ only, no parity (AGENTS.md "Repo memory stays native").
 - Change: one LIKE per term (reuse `substring_terms` `search.rs:279`, `like_pattern` `:307`),
   BM25 score in Rust, ties newest first.
 - Token effect: none.
+- Status: done 2026-12-10 (W8); idf over the matched candidate set, newest 1000 matches scored
+  (`PROMPT_BM25_CANDIDATES`, `ponytail:` ceiling).
 
 ### P18 Per-session cap on recall hits
 - Upstream: `SearchRoutes.ts:731-735,777-787` (`..._INJECT_MAX_PER_SESSION`; fetch 3x, keep N per
@@ -230,6 +236,7 @@ only, no parity (AGENTS.md "Repo memory stays native").
   of one session.
 - Change: fetch 15, keep at most 2 per `memory_session_id`, cut to 5.
 - Token effect: none to saves (fewer near-duplicate lines).
+- Status: done 2026-12-10 (W8).
 
 ### P19 Failed tool calls give no file evidence
 - Upstream: `services/worker/agents/ResponseProcessor.ts:86,120` (`toolResponseIndicatesError`,

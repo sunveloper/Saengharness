@@ -67,14 +67,20 @@ context injection read. SQLite store and search modelled on the memory worker.
 - Query holding a Thai/Lao/Myanmar/Khmer/kana/CJK/Bopomofo/Hangul char (hybrid path):
   - >= 3 chars: word list (`_fts_word`, `segment_query` terms ANDed; None when a Thai/CJK token
     holds punctuation) and trigram list (`trigram_terms` ANDed), each `LIMIT min(limit+offset, 500)`
-    by bm25, fused: `Relevance` = RRF `1/(60+rank+1)` summed, ties by id; date orders = merge + sort.
+    by bm25, fused: `Relevance` = RRF `1/(60+rank+1)` summed (an id repeated in one list scores once per list),
+    ties newer row first (epoch, then id, descending); date orders = merge + sort.
   - Fused empty, or < 3 chars: substring LIKE.
 - Other queries (Latin path): `_fts` with every word token quoted and ANDed; no match: substring
-  LIKE (Latin glued to ideographs); still none and >= 3 word tokens: same tokens ORed (bm25).
+  LIKE (Latin glued to ideographs); still none and >= 3 word tokens: same tokens ORed (bm25), deduped
+  case-insensitively, max 40 (`MAX_ANY_TERMS`); stores with >= 20 rows drop tokens in >= 30% of
+  rows (`fts5vocab` temp table `temp.<table>_fts_vocab`, rarest first); all common: the rarest one stays.
   An empty page past the last match stays empty (no fallback).
 - Substring LIKE: terms = Thai/CJK runs and non-space runs, deduped, max `MAX_SUBSTRING_TERMS`
   (500, SQLite expression depth); every term in some column; `\ % _` escaped.
-- User prompts: whole query as one LIKE on `prompt_text`; project and date filters only.
+- User prompts: one LIKE per `substring_terms` term on `prompt_text`, all required in any order;
+  project and date filters only. `Relevance` (default): the newest 1000 matches scored by BM25
+  (k1 1.2, b 0.75, idf `ln(1+(n-df+0.5)/(df+0.5))` over that candidate set, length = words), ties
+  newest first, then offset/limit. Date orders: plain SQL date sort.
 
 ## ICU segmentation
 - `icu_segmenter` dictionary segmenter (`compiled_data`), same model family as the worker's Node ICU.

@@ -1030,3 +1030,92 @@ fn thai_retrieval_set_top3_at_least_19_of_20() {
     assert!(misses.len() <= 1, "top-3 misses: {misses:?}");
     const { assert!(search::MAX_SUBSTRING_TERMS >= 500) };
 }
+
+// ---- P15 any-term query: dedup, cap, document-frequency drop ----
+
+#[test]
+fn any_term_query_dedups_case_insensitively_before_the_cap() {
+    let (_d, mut conn) = db();
+    obs(&mut conn, "m", "p15a", "only the bar word", "zzz one");
+    // 58 repeats of foo/FOO, then bar, then a token no row has: dedup leaves 3 terms.
+    let q = format!("{} bar nowhere", "foo FOO ".repeat(29));
+    assert_eq!(titles(&conn, &q, "p15a"), vec!["only the bar word"]);
+}
+
+#[test]
+fn any_term_query_caps_at_40_terms() {
+    let (_d, mut conn) = db();
+    obs(&mut conn, "m", "p15b", "early term row", "w3 here");
+    obs(&mut conn, "m", "p15b", "late term row", "w45 here");
+    let q: String = (0..60).map(|i| format!("w{i} ")).collect();
+    assert_eq!(titles(&conn, &q, "p15b"), vec!["early term row"]);
+}
+
+#[test]
+fn any_term_query_drops_common_tokens_when_a_rare_one_exists() {
+    let (_d, mut conn) = db();
+    for i in 0..25 {
+        obs(
+            &mut conn,
+            "m",
+            "p15c",
+            &format!("filler {i}"),
+            "common stuff",
+        );
+    }
+    obs(&mut conn, "m", "p15c", "target row", "common rareword");
+    let got = titles(&conn, "common rareword missingtoken", "p15c");
+    assert_eq!(got, vec!["target row"]);
+}
+
+#[test]
+fn any_term_query_keeps_the_rarest_when_every_token_is_common() {
+    let (_d, mut conn) = db();
+    for i in 0..25 {
+        let words = if i < 3 {
+            "alpha beta"
+        } else {
+            "alpha beta gamma"
+        };
+        obs(&mut conn, "m", "p15d-other", &format!("row {i}"), words);
+    }
+    obs(&mut conn, "m", "p15d", "beta only", "beta");
+    obs(&mut conn, "m", "p15d", "alpha only", "alpha");
+    // df: alpha 26, beta 26, gamma 23 of 52 rows: all >= 30%; rarest (gamma) is kept alone.
+    obs(&mut conn, "m", "p15d", "gamma only", "gamma");
+    let got = titles(&conn, "alpha beta gamma", "p15d");
+    assert_eq!(got, vec!["gamma only"]);
+}
+
+// ---- P17 prompt search: all terms any order, BM25 ----
+
+#[test]
+fn prompt_search_matches_all_terms_in_any_order() {
+    let (_d, mut conn) = db();
+    prompt(
+        &mut conn,
+        "p17",
+        "there is a bug in token auth today",
+        Some(1),
+    );
+    prompt(&mut conn, "p17", "token auth works", Some(2));
+    let got = search_user_prompts(&conn, "auth token bug", &opts("p17")).unwrap();
+    assert_eq!(got.len(), 1);
+    assert!(got[0].prompt_text.contains("bug in token auth"));
+}
+
+#[test]
+fn prompt_search_ranks_by_bm25_then_newest() {
+    let (_d, mut conn) = db();
+    let long = format!("auth token bug {}", "filler ".repeat(40));
+    prompt(&mut conn, "p17b", &long, Some(5));
+    prompt(&mut conn, "p17b", "auth token bug", Some(1));
+    prompt(&mut conn, "p17b", "bug token auth", Some(3));
+    let got: Vec<i64> = search_user_prompts(&conn, "auth token bug", &opts("p17b"))
+        .unwrap()
+        .iter()
+        .map(|p| p.created_at_epoch)
+        .collect();
+    // short prompts beat the long one; equal scores: newest (3) before 1
+    assert_eq!(got, vec![3, 1, 5]);
+}

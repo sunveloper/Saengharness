@@ -92,7 +92,8 @@ context render.
 - Repo map: new thread, `SAENGHARNESS_CODEGRAPH` on, repo is a dir:
   `common::codegraph::build_repo_map` ([codegraph](codegraph.md)).
 - Recall: only when `recall_hint(prompt)` (back-reference words, Thai + English); top 5
-  observation hits for the first 200 prompt chars, project-scoped, header `RECALL_HEADER`. Only
+  observation hits (search fetches 15, at most `RECALL_PER_SESSION` = 2 per `memory_session_id`,
+  cut to 5) for the first 200 prompt chars, project-scoped, header `RECALL_HEADER`. Only
   observations newer than `[memory] recall_recency_days` (default 90, 0 = no limit, clamped
   0..=3650; `recall_recency_days(settings)`) are searched: `Filters.date_start` = now - days. `mem_search`
   stays unbounded.

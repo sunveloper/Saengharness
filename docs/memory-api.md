@@ -56,7 +56,8 @@ the read-gate hook. Code: `crates/bot/src/{memory_api,mcp_memory,read_gate}.rs`;
 - Env (set in the MCP config): `SAENGHARNESS_MEMORY_URL`, `SAENGHARNESS_MEMORY_TOKEN`,
   `SAENGHARNESS_MEMORY_PROJECT` (granted repo's `repo_identity` key), `SAENGHARNESS_REPO_ROOT`;
   optional `SAENGHARNESS_MEMORY_TIMEOUT_S` (default 20).
-- mem_search: nulls dropped, `query` cut to 500 chars, `project` defaults to the env project,
+- mem_search: step 1 asks the backend for `max(limit, 100)` candidates (`CANDIDATE_WINDOW`), the
+  title rerank in `SqliteBackend::search` reorders them, `index_rows` cuts to `limit`. Nulls dropped, `query` cut to 500 chars, `project` defaults to the env project,
   no `query` and no `continuation` -> error without a request. Text blocks joined `\n\n`;
   `isError` passes through. Failures are tool errors `mem_search failed: ...`: "not running this
   turn" (no URL), "unreachable at <url>", "answered <status>: <detail>", "not JSON", "no text".

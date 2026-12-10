@@ -1551,3 +1551,61 @@ fn project_memory_content_covers_every_section_and_shape() {
         "{text}"
     );
 }
+
+#[test]
+fn backend_search_gets_a_wide_candidate_window() {
+    use std::cell::Cell;
+    struct Spy(Cell<usize>);
+    impl Backend for Spy {
+        fn search(&self, _: &str, _: Option<&str>, limit: usize) -> Result<Vec<IndexRow>, String> {
+            self.0.set(limit);
+            Ok(Vec::new())
+        }
+        fn timeline(&self, _: &IndexRow, _: usize, _: usize) -> Result<Vec<IndexRow>, String> {
+            Ok(Vec::new())
+        }
+        fn fetch(&self, _: &[IndexRow]) -> Result<Vec<Detail>, String> {
+            Ok(Vec::new())
+        }
+    }
+    let spy = Spy(Cell::new(0));
+    engine()
+        .run(
+            &spy,
+            SCOPE,
+            &json!({"query": "x", "limit": 5, "mode": "guided"}),
+        )
+        .unwrap();
+    assert_eq!(spy.0.get(), 100);
+}
+
+#[test]
+fn exact_title_row_ranked_past_the_limit_survives_the_rerank() {
+    let (_d, mut conn) = db();
+    for i in 0..30 {
+        seed(
+            &mut conn,
+            PROJECT,
+            &format!("Unrelated entry {i}"),
+            &format!("zebra pipeline zebra pipeline zebra pipeline notes {i}"),
+            EPOCH + i,
+        );
+    }
+    let target = seed(
+        &mut conn,
+        PROJECT,
+        "Zebra pipeline",
+        &format!("{} zebra pipeline", "padding ".repeat(300)),
+        EPOCH - 1,
+    );
+    let backend = SqliteBackend { conn: &conn };
+    let first = engine()
+        .run(
+            &backend,
+            SCOPE,
+            &json!({"query": "zebra pipeline", "project": PROJECT, "limit": 5, "mode": "guided"}),
+        )
+        .unwrap();
+    assert_eq!(first.index.len(), 5);
+    assert_eq!(first.index[0].id, target);
+}

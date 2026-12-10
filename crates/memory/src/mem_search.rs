@@ -21,6 +21,8 @@ const STORE_MAX_ENTRIES: usize = 1024;
 const STORE_MAX_BYTES: usize = 8 * 1024 * 1024;
 const CURSOR_KEY_PREFIX: &[u8] = b"saengharness:mem-search:v2\0";
 const DETAIL_BYTES: usize = 8 * 1024;
+/// Rows fetched from the backend before the title rerank; `index_rows` then cuts to `limit`.
+const CANDIDATE_WINDOW: usize = 100;
 const STOP_WORDS: &str = "a an and are as at be been by can did do for from had has have how i in is it last me memory my of on or our previous search session sessions that the their this to was we were what when where which who why with work you your";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -846,7 +848,11 @@ impl MemSearch {
         let search = |query: &str| -> Result<Vec<IndexRow>, Error> {
             Ok(index_rows(
                 backend
-                    .search(query, options.project.as_deref(), options.limit)
+                    .search(
+                        query,
+                        options.project.as_deref(),
+                        CANDIDATE_WINDOW.max(options.limit),
+                    )
                     .map_err(Error::Backend)?,
                 options.limit,
             ))

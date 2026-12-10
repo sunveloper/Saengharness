@@ -5,7 +5,7 @@
 //! trigram index, LIKE fallback); any other query takes the unicode61 path (AND, then LIKE,
 //! then any-term for questions of 3+ words).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use icu_segmenter::options::WordBreakInvariantOptions;
@@ -27,6 +27,14 @@ pub const DEFAULT_LIMIT: usize = 50;
 const RRF_K: f64 = 60.0;
 /// Fewest query words before a Latin AND query with no match widens to any word.
 const MIN_ANY_TERM_TOKENS: usize = 3;
+/// Most terms an any-term OR query carries.
+const MAX_ANY_TERMS: usize = 40;
+/// Newest matching prompts scored by BM25.
+const PROMPT_BM25_CANDIDATES: usize = 1000;
+/// Stores smaller than this skip the document-frequency drop.
+const MIN_DF_ROWS: i64 = 20;
+/// A token in at least this percent of rows is dropped from the OR query.
+const COMMON_DF_PERCENT: i64 = 30;
 const META_KEY: &str = "icu_segmenter";
 
 /// Search filters; empty fields do not filter. Types and concepts apply to observations only.
@@ -224,15 +232,88 @@ fn fts_query(query: &str) -> String {
 }
 
 /// The OR form of [`fts_query`] for 3+ word queries (natural-language questions); else None.
-fn any_term_query(query: &str) -> Option<String> {
-    let tokens = latin_tokens(query);
-    (tokens.len() >= MIN_ANY_TERM_TOKENS).then(|| {
+///
+/// Tokens are deduplicated case-insensitively (first order kept) and capped at
+/// [`MAX_ANY_TERMS`]. With `rows >= MIN_DF_ROWS` tokens whose document frequency is >=
+/// [`COMMON_DF_PERCENT`]% of `rows` are dropped (rarest first order); when every token is
+/// common the rarest one is kept.
+fn any_term_query(conn: &Connection, table: &Table, query: &str) -> Option<String> {
+    let all = latin_tokens(query);
+    if all.len() < MIN_ANY_TERM_TOKENS {
+        return None;
+    }
+    let mut seen = HashSet::new();
+    let mut tokens: Vec<&str> = all
+        .into_iter()
+        .filter(|t| seen.insert(t.to_lowercase()))
+        .take(MAX_ANY_TERMS)
+        .collect();
+    match document_frequencies(conn, table, &tokens) {
+        Ok(Some((rows, df))) => {
+            let mut keyed: Vec<(i64, &str)> = df.into_iter().zip(tokens.iter().copied()).collect();
+            keyed.sort_by_key(|(d, _)| *d); // stable: equal df keep query order
+            let common = |d: i64| d * 100 >= rows * COMMON_DF_PERCENT;
+            let kept: Vec<&str> = keyed
+                .iter()
+                .filter(|(d, _)| !common(*d))
+                .map(|(_, t)| *t)
+                .collect();
+            tracing::info!(
+                table = table.name,
+                rows,
+                tokens = tokens.len(),
+                kept = kept.len().max(1),
+                "memory-search: any-term df drop"
+            );
+            tokens = if kept.is_empty() {
+                vec![keyed[0].1]
+            } else {
+                kept
+            };
+        }
+        Ok(None) => {}
+        Err(e) => tracing::warn!(
+            table = table.name,
+            error = %e,
+            "memory-search: any-term df lookup failed, keeping all tokens"
+        ),
+    }
+    Some(
         tokens
             .iter()
             .map(|t| quote(t))
             .collect::<Vec<_>>()
-            .join(" OR ")
-    })
+            .join(" OR "),
+    )
+}
+
+/// (row count, df per token) from an `fts5vocab` temp table over the word index; None for a
+/// store below [`MIN_DF_ROWS`]. A token the index has no plain entry for counts as df 0.
+fn document_frequencies(
+    conn: &Connection,
+    table: &Table,
+    tokens: &[&str],
+) -> rusqlite::Result<Option<(i64, Vec<i64>)>> {
+    let rows: i64 = conn.query_row(&format!("SELECT count(*) FROM {}", table.name), [], |r| {
+        r.get(0)
+    })?;
+    if rows < MIN_DF_ROWS {
+        return Ok(None);
+    }
+    let vocab = format!("temp.{}_fts_vocab", table.name);
+    conn.execute_batch(&format!(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS {vocab} USING fts5vocab(main, {}_fts, 'row')",
+        table.name
+    ))?;
+    let mut stmt = conn.prepare(&format!("SELECT doc FROM {vocab} WHERE term = ?"))?;
+    let mut df = Vec::with_capacity(tokens.len());
+    for t in tokens {
+        let d: Option<i64> = stmt
+            .query_row([t.to_lowercase()], |r| r.get(0))
+            .optional()?;
+        df.push(d.unwrap_or(0));
+    }
+    Ok(Some((rows, df)))
 }
 
 /// Word-index query; None when a Thai/CJK token holds punctuation (meant literally, left to the
@@ -519,8 +600,12 @@ fn fuse<T: Hit + Clone>(lists: &[Vec<T>], order: Order) -> Vec<T> {
     let mut rows: Vec<T> = Vec::new();
     let mut score: HashMap<i64, f64> = HashMap::new();
     for list in lists {
+        let mut seen: HashSet<i64> = HashSet::new();
         for (idx, row) in list.iter().enumerate() {
             let id = row.key().1;
+            if !seen.insert(id) {
+                continue;
+            }
             let s = score.entry(id).or_insert(0.0);
             if *s == 0.0 {
                 rows.push(row.clone());
@@ -534,7 +619,7 @@ fn fuse<T: Hit + Clone>(lists: &[Vec<T>], order: Order) -> Vec<T> {
         Order::Relevance => rows.sort_by(|a, b| {
             score[&b.key().1]
                 .total_cmp(&score[&a.key().1])
-                .then(a.key().1.cmp(&b.key().1))
+                .then(b.key().cmp(&a.key()))
         }),
     }
     rows
@@ -654,7 +739,7 @@ fn search_table<T: Hit + Clone>(
         );
         return Ok(sub);
     }
-    match any_term_query(query) {
+    match any_term_query(conn, table, query) {
         Some(expr) => {
             let rows = fts_rows(conn, table, &index, &expr, opts, false, page, map)?;
             tracing::info!(
@@ -686,8 +771,53 @@ pub fn search_summaries(
     search_table(conn, &SUMMARIES, query, opts, store::summary_row)
 }
 
-/// User prompts whose text contains `query` (LIKE, whole query), newest first unless
-/// `DateAsc`; project and date filters only. Empty query needs a filter.
+/// BM25 (k1 1.2, b 0.75) of `cands` (all of which contain every term) for `terms`. idf is
+/// computed over the candidate set (`ln(1 + (n - df + 0.5) / (df + 0.5))`, never negative), tf =
+/// case-insensitive occurrences (min 1: LIKE folds more than `to_lowercase`), length = words.
+/// Ties newest first; `cands` arrive newest first and the sort is stable.
+fn bm25_prompts(cands: Vec<UserPrompt>, terms: &[String]) -> Vec<UserPrompt> {
+    const K1: f64 = 1.2;
+    const B: f64 = 0.75;
+    let n = cands.len() as f64;
+    if n == 0.0 {
+        return cands;
+    }
+    let lowered: Vec<String> = cands.iter().map(|p| p.prompt_text.to_lowercase()).collect();
+    let lens: Vec<f64> = lowered
+        .iter()
+        .map(|t| t.split_whitespace().count().max(1) as f64)
+        .collect();
+    let avg = lens.iter().sum::<f64>() / n;
+    let tf = |text: &str, term: &str| text.matches(&term.to_lowercase()).count().max(1) as f64;
+    let mut scored: Vec<(f64, UserPrompt)> = Vec::with_capacity(cands.len());
+    let idf: Vec<f64> = terms
+        .iter()
+        .map(|t| {
+            let df = lowered
+                .iter()
+                .filter(|l| l.contains(&t.to_lowercase()))
+                .count() as f64;
+            (1.0 + (n - df + 0.5) / (df + 0.5)).ln()
+        })
+        .collect();
+    for (i, p) in cands.into_iter().enumerate() {
+        let score: f64 = terms
+            .iter()
+            .zip(&idf)
+            .map(|(t, idf)| {
+                let f = tf(&lowered[i], t);
+                idf * f * (K1 + 1.0) / (f + K1 * (1.0 - B + B * lens[i] / avg))
+            })
+            .sum();
+        scored.push((score, p));
+    }
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    scored.into_iter().map(|(_, p)| p).collect()
+}
+
+/// User prompts containing every term of `query` in any order (one LIKE per term), BM25-ranked
+/// under `Relevance` (see [`bm25_prompts`]), else newest first unless `DateAsc`; project and
+/// date filters only. Empty query needs a filter.
 pub fn search_user_prompts(
     conn: &Connection,
     query: &str,
@@ -718,8 +848,27 @@ pub fn search_user_prompts(
             return Ok(Vec::new());
         }
     } else {
-        conds.push("t.prompt_text LIKE ? ESCAPE '\\'");
-        args.push(Value::Text(like_pattern(query)));
+        for term in substring_terms(query) {
+            conds.push("t.prompt_text LIKE ? ESCAPE '\\'");
+            args.push(Value::Text(like_pattern(&term)));
+        }
+        if opts.order == Order::Relevance {
+            // ponytail: scores at most PROMPT_BM25_CANDIDATES newest matches; upgrade to an FTS index.
+            args.push(Value::Integer(PROMPT_BM25_CANDIDATES as i64));
+            args.push(Value::Integer(0));
+            let sql = format!(
+                "SELECT {} FROM user_prompts t WHERE {} {} LIMIT ? OFFSET ?",
+                prefixed(store::PROMPT_COLS),
+                conds.join(" AND "),
+                date_order(Order::DateDesc)
+            );
+            let cands = run(conn, &sql, args, store::prompt_row)?;
+            return Ok(bm25_prompts(cands, &substring_terms(query))
+                .into_iter()
+                .skip(opts.offset)
+                .take(opts.limit)
+                .collect());
+        }
     }
     args.push(Value::Integer(opts.limit as i64));
     args.push(Value::Integer(opts.offset as i64));
@@ -818,4 +967,41 @@ pub fn ensure_segmenter_version(conn: &mut Connection) -> rusqlite::Result<usize
         "memory-search: segmenter version stamped"
     );
     Ok(changed.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Clone)]
+    struct Row(i64, i64);
+    impl Hit for Row {
+        fn key(&self) -> (i64, i64) {
+            (self.0, self.1)
+        }
+    }
+
+    #[test]
+    fn fuse_counts_a_repeated_id_once_per_list() {
+        // id 1 repeats in list a; id 2 is first in list b. Equal scores would need 1 counted once.
+        let a = vec![Row(10, 1), Row(10, 1), Row(10, 3)];
+        let b = vec![Row(10, 2)];
+        let ids: Vec<i64> = fuse(&[a, b], Order::Relevance)
+            .iter()
+            .map(|r| r.1)
+            .collect();
+        // 1: 1/61, 2: 1/61 (tie, same epoch: id desc), 3: 1/63 (third slot, repeat skipped idx kept)
+        assert_eq!(ids, vec![2, 1, 3]);
+    }
+
+    #[test]
+    fn fuse_ties_go_to_the_newer_row() {
+        let a = vec![Row(5, 9)];
+        let b = vec![Row(7, 1)];
+        let ids: Vec<i64> = fuse(&[a, b], Order::Relevance)
+            .iter()
+            .map(|r| r.1)
+            .collect();
+        assert_eq!(ids, vec![1, 9]);
+    }
 }

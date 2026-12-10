@@ -586,3 +586,37 @@ fn is_injected_knows_the_retired_sentinel_without_spelling_it() {
     assert!(!is_injected("<!-- fresh-session memory injected -->"));
     assert_eq!(BLOCK_SEPARATOR, "\n\n");
 }
+
+#[test]
+fn recall_block_keeps_at_most_two_hits_per_session() {
+    let (_d, mut conn) = db();
+    for i in 0..6 {
+        obs(
+            &mut conn,
+            "bugfix",
+            &format!("login timeout fix {i}"),
+            Some(&format!("raised socket timeout step {i}")),
+            0,
+            at(21, 9, i, 0),
+        );
+    }
+    // one hit of another session, older: must make the cut
+    insert_observation(
+        &mut conn,
+        &NewObservation {
+            memory_session_id: "s2".into(),
+            project: PROJ.into(),
+            obs_type: "bugfix".into(),
+            title: "login timeout elsewhere".into(),
+            narrative: Some("other session".into()),
+            prompt_number: 1,
+            created_at_epoch: Some(at(20, 9, 0, 0)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let out = recall_block(&conn, Some(PROJ), "login timeout same as last time", 0);
+    let s1 = out.matches("login timeout fix").count();
+    assert_eq!(s1, 2, "{out}");
+    assert!(out.contains("login timeout elsewhere"), "{out}");
+}
