@@ -36,6 +36,8 @@ Owner approval for browser driving: gate 2026-12-10 (see AGENTS.md, Gemini Enter
 ### D2 Browser driver `ge_web::page`
 - Uses the bot's own Chrome (`[browser] own_chrome`, profile `<data>/browser-profile`) through the existing CDP client in the harness browser crate; one dedicated tab pinned to `[ge_web] url`.
 - Steps per request: ensure tab, then if logged out (redirect to `aipass` / `auth.cloud.google`) fail `NotLoggedIn`; new chat when the session key changed; ensure model = `model_label` (open model menu, click item by visible text, verify chip text); insert the prompt text (CDP `Input.insertText` into the composer, not per-key typing); click send; wait until the stop button disappears and the last answer node is stable for 1 s; read the last answer's text (`innerText` of the answer container, code blocks kept as fenced text).
+- Login constraint (recon 2026-12-10, [spikes](../spikes.md)): the session lives only in the running CDP Chrome (owner logs in there with the aipass LINE/Microsoft button; Google sign-in is refused under CDP; a relaunch loses it). The driver never restarts or kills that Chrome; logged out = `NotLoggedIn` + `!ge login` hint.
+- All UI is in open shadow roots: queries go through a deep (shadow-piercing) JS helper evaluated with `Runtime.evaluate`; selectors from the recon in [spikes](../spikes.md).
 - Selectors live in one table `ge_web::selectors` (accessible role/name first, CSS fallback) so a UI change is a one-file fix. Exact values come from step 0 recon; none are guessed in code.
 
 ### D3 Prompt codec `ge_web::codec`
