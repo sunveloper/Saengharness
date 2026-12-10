@@ -1298,6 +1298,13 @@ this page is only for what bites every task. Append; correct a fact only with "(
 - `daily_work::a_card_thread_opens_like_my_computer_and_reads_the_workspace_rules_first` failed
   once in a filtered run and passed on rerun (cause not looked at; likely the same load class as the
   W21 entry above).
+- Follow-up check (2026-12-10, after `3e7ae93`): 5 serial `cargo test -q -p bot --test all
+  daily_work` runs, 5/5 green (271 passed each, 26-27 s). Not reproduced; which test failed stays
+  unknown. A second unnamed red (270 passed, 1 failed) came from the WD1 coder, who grepped only
+  the `test result` line. All 5 runs kept failing names (`grep -E "^    [a-z_:]+$|panicked"`)
+  and showed none. Lesson: a run that may flake keeps its full output (`> /tmp/run.log 2>&1`) and the
+  report names the failing test plus its panic line; a bare `270 passed; 1 failed` cannot be
+  chased later. Suspected class unchanged: the W21 load class (real git + `FakeAzdo` TCP on Windows).
 
 ## In-place orchestrator loop: what cost revision rounds (2026-12-10, memory-upstream-picks)
 - Config key not wired (W12 R1): the coder added `[memory] read_gate_min_bytes` and its reader, but the
