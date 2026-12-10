@@ -120,8 +120,19 @@ pub fn recall_hint(prompt: &str) -> bool {
     RECALL_HINT_RE.is_match(prompt)
 }
 
+/// `[memory] recall_recency_days`: 0 = no window.
+pub fn recall_recency_days(settings: &Settings) -> i64 {
+    settings.int(keys::MEMORY_RECALL_RECENCY_DAYS, 0, 3650)
+}
+
 /// Top [`RECALL_LIMIT`] observation hits for a back-reference prompt, or "".
-pub fn recall_block(conn: &Connection, project: Option<&str>, prompt: &str) -> String {
+/// `recency_days` > 0 drops observations older than that many days.
+pub fn recall_block(
+    conn: &Connection,
+    project: Option<&str>,
+    prompt: &str,
+    recency_days: i64,
+) -> String {
     let Some(project) = project.filter(|p| !p.is_empty()) else {
         return String::new();
     };
@@ -132,6 +143,8 @@ pub fn recall_block(conn: &Connection, project: Option<&str>, prompt: &str) -> S
     let opts = SearchOptions {
         filters: Filters {
             project: Some(project.to_string()),
+            date_start: (recency_days > 0)
+                .then(|| Utc::now().timestamp_millis() - recency_days * 86_400_000),
             ..Filters::default()
         },
         limit: RECALL_LIMIT,
@@ -342,20 +355,35 @@ where
         }
         out.join("\n").trim_end().to_string()
     };
-    let (mut n_obs, mut n_sessions) = (rows.len(), CONTEXT_SESSIONS);
-    loop {
-        let text = render(n_obs, n_sessions);
-        if text.chars().count() <= CONTEXT_OUTPUT_LIMIT {
-            return Ok(text);
+    // Rendered size is monotonic in both counts: binary-search the largest that fits, sessions
+    // first, then observations.
+    let fits = |text: &str| text.chars().count() <= CONTEXT_OUTPUT_LIMIT;
+    let full = render(rows.len(), CONTEXT_SESSIONS);
+    if fits(&full) {
+        return Ok(full);
+    }
+    if fits(&render(rows.len(), 0)) {
+        let (mut lo, mut hi) = (0, CONTEXT_SESSIONS - 1); // lo fits, hi + 1 does not
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if fits(&render(rows.len(), mid)) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
         }
-        if n_sessions > 0 {
-            n_sessions /= 2;
-        } else if n_obs > 1 {
-            n_obs /= 2;
+        return Ok(render(rows.len(), lo));
+    }
+    let (mut lo, mut hi) = (1, rows.len().saturating_sub(1).max(1)); // lo = 1 is the floor
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if fits(&render(mid, 0)) {
+            lo = mid;
         } else {
-            return Ok(text);
+            hi = mid - 1;
         }
     }
+    Ok(render(lo, 0))
 }
 
 /// The context render trimmed to `min(max, budget)`; "" without a project, room or rows.

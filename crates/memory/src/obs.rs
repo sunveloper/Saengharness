@@ -13,15 +13,17 @@ use serde_json::{Map, Value};
 pub const MARKER: &str = "SAENGHARNESS_OBS";
 
 /// Session-block instruction (English: prompts to backends never follow the UI language).
-pub const MARKER_FORMAT: &str = "End a turn that changed or learned something with one line: SAENGHARNESS_OBS {\"title\": \"<= 80 chars\", \"type\": \"bugfix|feature|refactor|change|discovery|decision\", \"summary\": \"<= 400 chars\", \"facts\": [\"<= 5 short facts\"], \"files\": [\"paths\"]}; skip it on a turn that only chats or reads.";
+pub const MARKER_FORMAT: &str = "End a turn that changed or learned something with one line: SAENGHARNESS_OBS {\"title\": \"<= 80 chars\", \"type\": \"bugfix|feature|refactor|change|discovery|decision|security_alert|security_note\", \"summary\": \"<= 400 chars\", \"facts\": [\"<= 5 short facts\"], \"files\": [\"paths\"]}; skip it on a turn that only chats or reads.";
 
-const TYPES: [&str; 6] = [
+const TYPES: [&str; 8] = [
     "bugfix",
     "feature",
     "refactor",
     "change",
     "discovery",
     "decision",
+    "security_alert",
+    "security_note",
 ];
 const TITLE_CHARS: usize = 80;
 const SUMMARY_CHARS: usize = 400;

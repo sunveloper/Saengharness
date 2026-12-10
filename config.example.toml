@@ -401,6 +401,8 @@ skip_tools = ["ListMcpResourcesTool", "SlashCommand", "Skill", "TodoWrite", "Ask
 skip_bash_patterns = ["^\\s*(ls|cd|pwd|cat|git status|git diff --stat)\\b"]
 # Globs (`*`, `?`, case-insensitive) on the repo key and repo path; a match records no repo memory.
 exclude_projects = []
+# Per-prompt recall only searches observations newer than this many days (0 = no limit; 0..=3650); mem_search stays unbounded.
+recall_recency_days = 90
 
 [craft]
 # The exe carries the patched craft-anything fork; release policy for other bundles is in

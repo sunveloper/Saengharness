@@ -57,6 +57,17 @@ fn unknown_type_becomes_change() {
 }
 
 #[test]
+fn security_types_are_accepted() {
+    for kind in ["security_alert", "security_note"] {
+        let f = valid(&format!(
+            "SAENGHARNESS_OBS {{\"title\":\"t\",\"type\":\"{kind}\",\"summary\":\"s\"}}"
+        ));
+        assert_eq!(f.obs_type, kind);
+        assert!(MARKER_FORMAT.contains(kind));
+    }
+}
+
+#[test]
 fn overlong_fields_cut_in_chars() {
     let long = "é".repeat(500);
     let files: Vec<String> = (0..30).map(|i| format!("f{i}")).collect();

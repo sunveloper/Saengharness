@@ -81,6 +81,7 @@ only, no parity (AGENTS.md "Repo memory stays native").
 - Change: `obs.rs` type list and `MARKER_FORMAT` gain both; `inject.rs` `TYPES` gains them with
   an icon each so they render in context. Concepts and multi-mode files stay out.
 - Token effect: costs ~10 input tokens per session (two words in the cached `MARKER_FORMAT`).
+- Status: done 2026-12-10 (W2).
 
 ### P7 Search recency window for per-prompt recall
 - Upstream: `shared/search-settings.ts:7` (90 days), applied in
@@ -89,6 +90,7 @@ only, no parity (AGENTS.md "Repo memory stays native").
   `inject::recall_block` only. `mem_search` stays unbounded (the model asks for old work there on
   purpose).
 - Token effect: saves (fewer stale recall lines).
+- Status: done 2026-12-10 (W2).
 
 ### P8 Cross-session tier-0 dedup by normalized title
 - Upstream: `services/sqlite/dedup-store.ts:54` (`title_norm_key`), `:68`
@@ -147,6 +149,7 @@ only, no parity (AGENTS.md "Repo memory stays native").
 - Change: keep the order (sessions first, then observations) but binary-search the largest count
   that fits at each stage.
 - Token effect: neutral to slightly more context kept inside the same 10,000-char cap.
+- Status: done 2026-12-10 (W2).
 
 ### P12 FTS merge and `tool_uses` retention
 - Upstream: `services/infrastructure/FtsMaintenance.ts:60` (bounded FTS5 `merge`),

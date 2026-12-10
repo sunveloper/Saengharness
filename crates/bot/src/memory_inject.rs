@@ -15,7 +15,8 @@ use common::config::Settings;
 use common::store::{Db, StoreError};
 use memory::continuity::{CarryoverSettings, PendingJob, maybe_build_carryover};
 use memory::inject::{
-    context_block, inject_max_chars, recall_block, turn_memory, with_session_memory,
+    context_block, inject_max_chars, recall_block, recall_recency_days, turn_memory,
+    with_session_memory,
 };
 use memory::job_memory::{self, JobRecord, TurnText, job_memory_max_chars};
 use rusqlite::Connection;
@@ -114,7 +115,12 @@ impl MemoryInject {
             }
         }
         phase(PHASE_MEMORY);
-        let recall = recall_block(&conn, project.as_deref(), turn.prompt);
+        let recall = recall_block(
+            &conn,
+            project.as_deref(),
+            turn.prompt,
+            recall_recency_days(&self.settings),
+        );
         let max = self.max();
         let (suffix, sizes) = turn_memory(
             turn.new_thread,

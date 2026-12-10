@@ -190,18 +190,21 @@ fn recall_block_lists_hits_only_on_a_hint() {
         0,
         at(21, 9, 0, 0),
     );
-    let out = recall_block(&conn, Some(PROJ), "login timeout same as last time");
+    let out = recall_block(&conn, Some(PROJ), "login timeout same as last time", 0);
     assert_eq!(
         out,
         format!("{RECALL_HEADER}\n- #{id} login timeout: raised the socket timeout")
     );
-    assert_eq!(recall_block(&conn, Some(PROJ), "login timeout please"), "");
     assert_eq!(
-        recall_block(&conn, None, "login timeout same as last time"),
+        recall_block(&conn, Some(PROJ), "login timeout please", 0),
         ""
     );
     assert_eq!(
-        recall_block(&conn, Some(PROJ), "nothing matches same as before"),
+        recall_block(&conn, None, "login timeout same as last time", 0),
+        ""
+    );
+    assert_eq!(
+        recall_block(&conn, Some(PROJ), "nothing matches same as before", 0),
         ""
     );
 }
@@ -273,6 +276,38 @@ fn render_context_fits_the_worker_output_limit() {
     let out = render_context(&conn, PROJ, &now).unwrap();
     assert!(len(&out) <= CONTEXT_OUTPUT_LIMIT, "{}", len(&out));
     assert!(out.contains(&"t".repeat(900)));
+}
+
+#[test]
+fn render_context_keeps_the_most_rows_that_fit() {
+    let (_dir, mut conn) = db();
+    for i in 0..20 {
+        obs(
+            &mut conn,
+            "discovery",
+            &format!("{i:02}{}", "t".repeat(598)),
+            None,
+            0,
+            at(21, 9, 0, i),
+        );
+    }
+    let now = tz().with_ymd_and_hms(2026, 10, 22, 15, 5, 0).unwrap();
+    let out = render_context(&conn, PROJ, &now).unwrap();
+    assert!(len(&out) <= CONTEXT_OUTPUT_LIMIT, "{}", len(&out));
+    // halving would stop at 10 rows (distinct titles: dedup keeps each).
+    let kept = out.matches(&"t".repeat(598)).count();
+    assert!((11..20).contains(&kept), "{kept}");
+}
+
+#[test]
+fn recall_block_skips_observations_older_than_the_window() {
+    let (_dir, mut conn) = db();
+    let old = chrono::Utc::now().timestamp_millis() - 200 * 86_400_000;
+    let id = obs(&mut conn, "bugfix", "login timeout", None, 0, old);
+    let prompt = "login timeout same as last time";
+    assert_eq!(recall_block(&conn, Some(PROJ), prompt, 90), "");
+    assert!(recall_block(&conn, Some(PROJ), prompt, 0).contains(&format!("#{id}")));
+    assert!(recall_block(&conn, Some(PROJ), prompt, 365).contains(&format!("#{id}")));
 }
 
 #[test]

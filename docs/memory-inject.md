@@ -88,9 +88,13 @@ context render.
 - Repo map: new thread, `SAENGHARNESS_CODEGRAPH` on, repo is a dir:
   `common::codegraph::build_repo_map` ([codegraph](codegraph.md)).
 - Recall: only when `recall_hint(prompt)` (back-reference words, Thai + English); top 5
-  observation hits for the first 200 prompt chars, project-scoped, header `RECALL_HEADER`.
+  observation hits for the first 200 prompt chars, project-scoped, header `RECALL_HEADER`. Only
+  observations newer than `[memory] recall_recency_days` (default 90, 0 = no limit, clamped
+  0..=3650; `recall_recency_days(settings)`) are searched: `Filters.date_start` = now - days. `mem_search`
+  stays unbounded.
 - Context: `render_context` (worker port), ≤20 observations, ≤10 summaries, render ≤10000 chars
-  (halves sessions, then observations), then trimmed to `min(max, room)`. Project = repo key
+  (binary-searches the largest session count that fits, then the largest observation count when
+  even 0 sessions does not fit), then trimmed to `min(max, room)`. Project = repo key
   (`memory_ui::project_of`); no repo = no context, no recall.
 
 ## Session prefix (`with_session_memory`)
