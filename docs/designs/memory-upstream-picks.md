@@ -1,7 +1,7 @@
 # Upstream claude-mem picks for native repo memory (token-free)
 
-Status: proposed (2026-12-10; third survey pass CMS4-CMS10 added P14-P31 and amended P3, P8, P9,
-P12, P13; owner has not approved yet). Owner order: port all 7 picks of the first survey, plus the
+Status: approved (owner, 2026-12-10, base 0fc072d; third survey pass CMS4-CMS10 added P14-P31 and
+amended P3, P8, P9, P12, P13; P27 shipped first in 0fc072d). Owner order: port all 7 picks of the first survey, plus the
 extra token-free picks of the later surveys, from upstream
 [thedotmack/claude-mem](../third-party-notices.md#thedotmackclaude-mem) at `19472b6a` (local clone
 `F:\1\_TypeScript\claude-mem`, paths below are under its `src/` unless marked). Single features

@@ -5,6 +5,22 @@ to another agent live here, never in `docs/todo.md` (that page is gone). Open ta
 `- [ ] <id> <task> — verify: <check>`; tick `[x]` in the commit that finishes a task and append the
 result with measured numbers; a fully ticked section moves verbatim to `docs/done-log.md`.
 
+## Open work — upstream claude-mem picks (owner 2026-12-10, design approved: docs/designs/memory-upstream-picks.md, base 0fc072d)
+- [ ] UP.1 W1 capture filters P1-P5 (skip_tools, retrieval tools, segment-aware skip_bash_patterns, private-only prompt, exclude_projects capture side) — verify: `cargo test -p memory --test all obs`, `cargo test -p bot --test all memory_feed`, `cargo xtask check-config`.
+- [ ] UP.2 W2 P6 security types, P7 recall recency, P11 budget fit — verify: `cargo test -p memory --test all obs`, `cargo test -p memory --test all inject`.
+- [ ] UP.3 W3 P5 exclude on the inject side — verify: `cargo test -p memory --test all inject`, `cargo test -p bot --test all read_gate`.
+- [ ] UP.4 W4 P8 title dedup + P9 reinforcement — verify: `cargo test -p memory --test all obs`, `cargo test -p memory --test all migrations`.
+- [ ] UP.5 W5 P10 read-gate ranking — verify: `cargo test -p memory --test all lookup`.
+- [ ] UP.6 W6 P12 FTS merge, tool_uses retention, journal_size_limit — verify: `cargo test -p bot --test all memory_feed`.
+- [ ] UP.7 W7 P13 doctor + FTS repair at open — verify: `cargo test -p memory --test all doctor`, `cargo test -p bot --test all memory_ui`.
+- [ ] UP.8 W8 P14-P18 search quality — verify: `cargo test -p memory --test all store_search`, `cargo test -p memory --test all mem_search`.
+- [ ] UP.9 W9 P19-P21, P25, P26 capture hygiene — verify: `cargo test -p memory --test all experience_trace`, `cargo test -p memory --test all obs`.
+- [ ] UP.10 W10 P22-P24 redaction — verify: `cargo test -p common redact`.
+- [x] UP.11 W11 P27 context header — done 2026-12-10 in 0fc072d; `inject` 26 passed.
+- [ ] UP.12 W12 P28, P29 read gate — verify: `cargo test -p bot --test all read_gate`.
+- [ ] UP.13 W13 P30 forget one observation — verify: `cargo test -p bot --test all forget`.
+- [ ] UP.14 W14 P31 folder lookup — optional, only on owner order.
+
 ## Open work — same-turn `SAENGHARNESS_OBS` marker (owner 2026-12-10, design approved: docs/designs/obs-marker.md, base 30c0ef2)
 - [x] OM.1 W1 parser `crates/memory/src/obs.rs` (`Obs`, `take_obs`, `MARKER_FORMAT`) + instruction in `CuratedContext::session_block` when `repo_on` — verify: `cargo test -p memory --test all obs`, `cargo test -p memory --test all curated`. Done 2026-12-10: reviewer pass, `obs` filter 125 passed 0 failed; `curated` pass.
 - [x] OM.2 W2 capture: `obs::record_turn`, `trace::touched_paths`, `FinishedTurn.obs`, `jobs.rs` strip, `[memory] turn_text_chars` — verify: `cargo test -p memory --test all obs`, `cargo test -p bot --test all memory_feed`, `cargo test -p bot --test all jobs::`. Done 2026-12-10: reviewer pass; memory `obs` 23 passed, bot `jobs::` 171 passed, `memory_feed` pass, `check-config` ok (316 keys).
