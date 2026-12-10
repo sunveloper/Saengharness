@@ -1258,3 +1258,24 @@ this page is only for what bites every task. Append; correct a fact only with "(
 - Lesson: a test that asserts on captured `tracing` events in a binary with parallel tests must make sure a global
   dispatcher exists. Running `cargo test` from an agent shell with `SAENGHARNESS_*` env set fails 10 `rule_hook_r7`
   tests: scrub it (`env -u ...`) for the whole target.
+
+## In-place orchestrator loop: what cost revision rounds (2026-12-10, memory-upstream-picks)
+- Config key not wired (W12 R1): the coder added `[memory] read_gate_min_bytes` and its reader, but the
+  call site (`crates/bot/src/backends/claude_env.rs`) was outside `files.write`. Lesson: grep the callers
+  of the function that must read the new key and put the wiring file in the brief.
+- Docs outside a coder's scope: facts also live on pages the brief did not name (redaction list in
+  `docs/logging.md`, repo forget in `docs/progress.md`). Grep `docs/` for the changed fact before the
+  commit and fix those pages yourself.
+- `check-silent` rejected `memory_ui.rs:214: err-wildcard drops an error without a log line` on a
+  `match s.parse::<i64>() { Ok(n) => .., Err(_) => .. }` used as a parse probe. Fix:
+  `.parse::<i64>().ok()` (an Option is not a dropped error).
+- A changed rule turns old test inputs into the new case: P29 (a range covering the whole file counts as
+  a full read) broke `reads_the_gate_cannot_improve_pass`, whose ranges now covered the file. Fix the
+  input (`offset: 2`), not the rule.
+- Coder report evidence as `{"path","lines"}` objects broke the harness report parser (`OneOrMany`
+  error, report unreadable). Ask for plain `{"path": ...}` objects in `constraints`.
+- Running the `common` test exe directly (no cargo) fails
+  `config_layers::process_env_reads_the_real_environment`: it needs the cargo env. Run via `cargo test`.
+- Python doc edits: a non-raw string with `\b` silently missed the match, and `"\n"` literals miss a CRLF
+  file. Use raw strings, read with `newline=''`, and translate `\n` to the file's own ending before
+  `replace`; `assert old in s` so a miss fails loudly.

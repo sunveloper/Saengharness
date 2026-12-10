@@ -1,6 +1,7 @@
 # Upstream claude-mem picks for native repo memory (token-free)
 
-Status: approved (owner, 2026-12-10, base 0fc072d; third survey pass CMS4-CMS10 added P14-P31 and
+Status: done (2026-12-10: P1-P31 shipped, drift review pass, `cargo xtask test --all` 6682 passed / 0 failed on
+2a14d67; see Outcome). Approved (owner, 2026-12-10, base 0fc072d; third survey pass CMS4-CMS10 added P14-P31 and
 amended P3, P8, P9, P12, P13; P27 shipped first in 0fc072d). Owner order: port all 7 picks of the first survey, plus the
 extra token-free picks of the later surveys, from upstream
 [thedotmack/claude-mem](../third-party-notices.md#thedotmackclaude-mem) at `19472b6a` (local clone
@@ -432,3 +433,21 @@ Each step updates `docs/memory-feed.md` / `memory-inject.md` / `memory-store.md`
 - `cargo test -p bot --test all forget`
 - `cargo xtask check-config`
 - `cargo xtask test --all` once at the end (milestone rule).
+
+## Outcome (2026-12-10)
+- Shipped: P1-P30 in W1-W13, P31 in W14 (`b8d20eb`); TODO sections UP and OM moved to
+  [done-log](../done-log.md).
+- Drift review (reviewer, read-only): 29 of 30 picks matched; P5 logged per excluded turn, not once
+  per session: design corrected, code kept.
+- Follow-up beyond the picks: `mem_search` drops rows of `exclude_projects` repos (`0788b45`,
+  `MemSearch::with_exclude`, [memory-api](../memory-api.md)); globs match the repo key only there,
+  since stored rows carry no path.
+- Deviations: P23 keyed-value redaction is memory-store only (`store::set_redact_keyed`, read once at
+  `Feed::open`); P28 wiring lives in `claude_env::read_gate_context` (`write_context_with`); P30
+  answers not-found for another repo's id.
+- Known ceilings: P31 folder query scans every row under the folder before the direct-child filter
+  (`ponytail:` in `lookup.rs`); P17 BM25 ranks only the newest 1000 prompt matches; P15 df drop is
+  skipped below 20 rows.
+- Unverified: `!memory doctor` / `!memory forget` in a real Discord client; `Feed::open` calling
+  `repair_fts` (no test); P19 codex/ACP error shapes (inferred, no recorded fixture); P3 and P12
+  defaults approved only with the design.
