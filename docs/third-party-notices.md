@@ -282,6 +282,16 @@ SOFTWARE.
 - License: Apache License 2.0, full text `licenses/claude-mem.txt`; upstream `NOTICE` (Copyright 2026 Alex Newman) `licenses/claude-mem-NOTICE.txt`.
 - Rule: adapt only from upstream `36b0929f` (2026-05-08) or later, the Apache-2.0 versions.
 - Reviewed up to: `19472b6abfe79a308849ae102cc9cfa4d8c25eb5` (`main`, 2026-12-10; release tag `v17.3.2` = `295342a8`). Baseline pin only: nothing was diffed or ported at this commit (the original port recorded no commit). Next review: `git diff 19472b6a..<new>` on upstream, port what is worth it, then bump this line with the date and what was taken.
+- Local clone (owner, 2026-12-10): `F:\1\_TypeScript\claude-mem`, read-only reference, HEAD `19472b6a`.
+- Feature survey at `19472b6a` (2026-12-10, nothing ported yet; candidates, upstream `src/` paths):
+  - Tool skip list for capture (`shared/is-tool-skipped.ts`): S, no native counterpart.
+  - Search recency window, default 90 days (`shared/search-settings.ts:7`, `worker/search/SearchOrchestrator.ts`): S; native `recall_block` has no age bound.
+  - Cross-session tier-0 dedup by normalized title + `occurrence_count` (`services/sqlite/dedup-store.ts`, `dedup/normalize.ts`): M; native hash is per session.
+  - ACT-R reinforcement ranking for injected context (`services/reinforcement/{strength,rank,persist}.ts`): M; needs tier-0 dedup as its signal.
+  - Context budget fit with binary refinement (`services/context/ContextBudget.ts`): S; native `inject::render_context` halves sessions/observations.
+  - Observation types `security_alert|security_note` (`plugin/modes/code.json`): S.
+  - Memory doctor (`worker-service.ts` `doctor`/`status`): M.
+  - Rejected: Chroma/vector search, LLM field condense, knowledge/corpus agents, observer providers (token-free rule); Claude-only transcript import; viewer, backup, telemetry, team, cloud sync.
 - Used in: translated from TypeScript to Rust and modified: `crates/memory/src/{inject,lookup,mem_search,search,store}.rs`, `crates/memory/src/store/privacy.rs`, `crates/bot/src/memory_feed.rs`, `crates/memory/tests/mem_search.rs`.
 
 ## CodebuffAI/freebuff (Codebuff)
