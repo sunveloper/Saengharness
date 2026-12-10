@@ -73,6 +73,7 @@ impl Feed {
         settings: &Settings,
         traces_dir: PathBuf,
     ) -> Result<Feed, StoreError> {
+        memory::store::set_redact_keyed(settings.bool(keys::MEMORY_REDACT_KEYED_VALUES));
         let mut conn = store::open(db, migrations)?;
         memory::search::ensure_segmenter_version(&mut conn).map_err(|source| {
             StoreError::Sqlite {

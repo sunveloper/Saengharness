@@ -405,6 +405,8 @@ exclude_projects = []
 recall_recency_days = 90
 # The memory maintenance tick deletes tool_uses rows older than this many days (0 = keep all; 0..=3650).
 tool_uses_keep_days = 30
+# Stored memory text also redacts the value of NAME=value / "name": "value" / name=value& when the name looks secret (*_TOKEN, *_SECRET, *_API_KEY, *_PASSWORD, ...; value 8+ chars with a letter). Off: can false-positive.
+redact_keyed_values = false
 
 [craft]
 # The exe carries the patched craft-anything fork; release policy for other bundles is in

@@ -279,6 +279,8 @@ only, no parity (AGENTS.md "Repo memory stays native").
 - Change: add the fixed-shape, high-precision ones only (native rule `redact.rs:25`), one test
   vector each plus a no-false-positive test on code.
 - Token effect: none.
+- Status: done 2026-12-10 (W10): private-key, jwt, stripe, gitlab, huggingface, npm, ya29,
+  sendgrid, URL password, cookie header ([logging](../logging.md)).
 
 ### P23 Keyed-value redaction, off by default
 - Upstream: `utils/redaction.ts:28-80,544-612,623` (`*_TOKEN`/`*_SECRET`/`*_API_KEY`/`*_PASSWORD`
@@ -288,6 +290,8 @@ only, no parity (AGENTS.md "Repo memory stays native").
 - Change: one generic rule built on `is_secret_name` (`redact.rs:249`), behind a new switch
   (default off, upstream turned it off for false positives).
 - Token effect: none.
+- Status: done 2026-12-10 (W10): `common::redact::scrub_keyed`, `[memory] redact_keyed_values`
+  (false), memory store path only; read once at `Feed::open`.
 
 ### P24 Bounded redaction input
 - Upstream: `utils/redaction.ts:300-345` (`MAX_INPUT_CHARS`).
@@ -295,6 +299,7 @@ only, no parity (AGENTS.md "Repo memory stays native").
   multi-MB tool output is scanned in full.
 - Change: clip to 2 x `max` before redacting (Rust `regex` is linear, so this bounds CPU only).
 - Token effect: none.
+- Status: done 2026-12-10 (W10).
 
 ### P25 Image and base64 payload elision
 - Upstream: `sdk/prompts.ts:234-260,367` (`stripImagePayloadsFromField`, `elideDataImageUrl`).

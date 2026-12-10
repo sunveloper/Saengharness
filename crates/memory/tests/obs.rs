@@ -458,3 +458,31 @@ fn record_invalid_marker_with_tools_is_a_raw_record() {
     assert_eq!(out.marker, "invalid");
     assert_eq!(count(&conn, "observations"), 1);
 }
+
+#[test]
+fn clean_bounds_redaction_input_and_still_redacts_the_head() {
+    use memory::store::clean;
+    let secret = format!("ghp_{}", "b".repeat(36));
+    let big = format!("head {secret} {}", "x".repeat(3_000_000));
+    let out = clean(&big, 8000);
+    assert!(out.chars().count() <= 8000, "{}", out.chars().count());
+    assert!(out.contains("[redacted:github-token]") && !out.contains(&secret));
+    // char-safe clip on multibyte text
+    let thai = "ก".repeat(100);
+    assert_eq!(clean(&thai, 10).chars().count(), 10);
+}
+
+#[test]
+fn clean_keyed_values_follow_the_switch() {
+    use memory::store::{clean, set_redact_keyed};
+    let text = "DB_PASSWORD=hunter2hunter2 and \"client_secret\": \"abcd1234efgh\"";
+    set_redact_keyed(false);
+    assert_eq!(clean(text, 8000), text);
+    set_redact_keyed(true);
+    let on = clean(text, 8000);
+    set_redact_keyed(false);
+    assert_eq!(
+        on,
+        "DB_PASSWORD=[redacted:env] and \"client_secret\": \"[redacted:env]\""
+    );
+}

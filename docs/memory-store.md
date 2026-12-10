@@ -39,6 +39,7 @@ context injection read. SQLite store and search modelled on the memory worker.
   channel non-alphanumeric runs become `-`, trimmed, empty = `unknown`. normcase = Windows only.
 - `normalize_path`: `\` to `/`, collapse `//`, drop trailing `/`, strip leading `./` (repeated too; `../` kept). `lookup::observations_by_file` also matches the `./`-prefixed form of each asked path (rows stored before the strip; no rewrite).
 - `create_session` (idempotent, first prompt wins), `get_session`.
+- `clean(text, max)`: privacy strip, trim, clip to `2 * max` chars (char-safe; bounds the redaction scan), redact (global redactor, then `scrub_keyed` when `[memory] redact_keyed_values`, set by `set_redact_keyed`), cap to `max`. A secret straddling the clip is cut, not leaked.
 - `insert_observation -> Option<i64>`: None = empty title after cleaning (skipped). Duplicate
   (same session, `sha256(sid\0title\0narrative)[:16]`) returns the existing id.
 - `insert_summary`, `insert_user_prompt`, `insert_tool_use` (idempotent on `tool_use_id`).

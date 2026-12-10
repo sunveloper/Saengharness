@@ -421,10 +421,24 @@ pub fn cap_chars(text: &str, max: usize) -> String {
     common::text::clip_chars(text, max).to_owned()
 }
 
-/// Privacy strip, trim, redact, cap: the form every stored text takes.
+static REDACT_KEYED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `[memory] redact_keyed_values`: also run `common::redact::scrub_keyed` in [`clean`]. Set once
+/// by `Feed::open`; process-wide because `clean` has no settings handle.
+pub fn set_redact_keyed(on: bool) {
+    REDACT_KEYED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Privacy strip, trim, clip to 2 x `max`, redact, cap: the form every stored text takes. The
+/// clip bounds the redaction scan; a secret straddling the clip is cut too, as the cap would.
 pub fn clean(text: &str, max: usize) -> String {
     let stripped = strip_tags(text);
-    cap_chars(&common::redact::global().redact(stripped.trim()), max)
+    let head = common::text::clip_chars(stripped.trim(), max.saturating_mul(2));
+    let mut redacted = common::redact::global().redact(head);
+    if REDACT_KEYED.load(std::sync::atomic::Ordering::Relaxed) {
+        redacted = common::redact::scrub_keyed(&redacted).0;
+    }
+    cap_chars(&redacted, max)
 }
 
 pub(crate) fn clean_opt(text: Option<&str>, max: usize) -> Option<String> {

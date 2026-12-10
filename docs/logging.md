@@ -143,6 +143,7 @@ Owner bug report (job id, hang, installed exe): start at [debugging](debugging.m
 - `SharedRedactor`: `Arc<RwLock<Redactor>>`; clones share one list; `replace` swaps the whole list (startup, settings re-read); poison-tolerant. `Debug` prints the count only.
 - `global()`: process-wide `SharedRedactor`, empty until `replace`; `reset()` empties it (tests).
 - `scrub(text) -> (String, hits)`: shapes become `[redacted:{kind}]`, in this order:
+  - `private-key` `(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----` (first: a shorter pattern must not eat its body)
   - `anthropic-key` `\bsk-ant-[A-Za-z0-9_\-]{20,}`
   - `openai-key` `\bsk-[A-Za-z0-9_\-]{20,}`
   - `github-token` `\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}`
@@ -153,7 +154,16 @@ Owner bug report (job id, hang, installed exe): start at [debugging](debugging.m
   - `discord-token` `\b[MNO][A-Za-z0-9_\-]{23,26}\.[A-Za-z0-9_\-]{6}\.[A-Za-z0-9_\-]{27,}`
   - `bearer` `(?i)\bBearer\s+[A-Za-z0-9._\-]{20,}`
   - `conn-string` `(?i)\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|amqp|redis)://[^\s:@/]+:[^\s:@/]+@`
+  - `jwt` `\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}`
+  - `stripe-key` `\b(?:sk_live|rk_live|sk_test)_[A-Za-z0-9]{24,}`
+  - `gitlab-token` `\bglpat-[A-Za-z0-9_\-]{20,}`
+  - `huggingface-token` `\bhf_[A-Za-z0-9]{30,}`
+  - `npm-token` `\bnpm_[A-Za-z0-9]{36}\b`
+  - `google-oauth-token` `\bya29\.[A-Za-z0-9_\-]{20,}`
+  - `sendgrid-key` `\bSG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43}`
 - Then env assignments (`NAME=value`, `NAME: "value"`) for `DISCORD_BOT_TOKEN`, `AZDO_PAT`, `ANTHROPIC_API_KEY`, `CERAMIC_API_KEY`, `DEEPSEEK_API_KEY`, `GITHUB_TOKEN`, `OPENAI_API_KEY`, `SERPAPI_API_KEY`, `SERPER_API_KEY` (value `[^\s"'\\,}]{8,}`): value becomes `[redacted:env]`, name kept; values starting `os.`, `process.env`, `$`, `%`, `<`, `{`, `***`, `your-` stay.
+- Then URL credentials `scheme://user:pw@` (any scheme; password only, `[redacted:url-password]`) and `Cookie:` / `Set-Cookie:` header values holding `name=value` (`[redacted:cookie]`).
+- `scrub_keyed(text)`: opt-in generic rule, not part of `scrub`: any name passing `is_secret_name` in env / JSON / query form, value 8+ chars with a letter and no placeholder, becomes `[redacted:env]`. Used only by the memory store when `[memory] redact_keyed_values` is on ([config](config.md)).
 - Replacements hold no quote, backslash or newline: scrubbed JSON/JSONL still parses.
 - Applied to: every log entry; the webhook record before its cuts and the payload after ([error-webhook](error-webhook.md#redaction)); every Discord send and edit through `bot::out` (content, embeds, V2 TextDisplay, attached text files; architecture sec2 deviation 4; [out](out.md)).
 
