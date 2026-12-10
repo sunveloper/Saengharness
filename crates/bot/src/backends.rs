@@ -443,9 +443,21 @@ impl Backends {
             .is_some_and(|url| crate::chatgpt_api::serves(&resolved.provider.base_url, url))
     }
 
+    /// Whether the resolved harness provider is this bot's ge-web route (the signed-in GE tab;
+    /// the thread key is attribution only).
+    fn on_ge_web(&self, resolved: &crate::profiles::Resolved) -> bool {
+        self.bot_url
+            .as_deref()
+            .or(crate::memory_api::endpoint().map(|e| e.url.as_str()))
+            .is_some_and(|url| crate::ge_web::route::serves(&resolved.provider.base_url, url))
+    }
+
     /// Whether the turn reaches a local endpoint: it gets the thread key (`profile_env`).
     fn on_own_api(&self, resolved: &crate::profiles::Resolved) -> bool {
-        self.on_cc_api(resolved) || self.on_grok_api(resolved) || self.on_chatgpt_api(resolved)
+        self.on_cc_api(resolved)
+            || self.on_grok_api(resolved)
+            || self.on_chatgpt_api(resolved)
+            || self.on_ge_web(resolved)
     }
 
     /// The Claude account a harness cc turn on `channel_id` bills (the cc-api's `thread_dir`

@@ -132,6 +132,12 @@ pub const ANVIL_PROVIDERS: &[Provider] = &[
             m("gpt-5.6-luna", "GPT-5.6-Luna"),
         ],
     },
+    // Gemini Enterprise (aipass) web chat behind the bot's own `/ge/v1` route (`docs/ge-web.md`).
+    Provider {
+        key: "ge_web",
+        display: "Gemini Enterprise (aipass)",
+        models: &[m("gemini-4-neon", "Gemini 4 Neon")],
+    },
     // The local server's model changes, so no fixed model name (spec §1.2, assumed).
     Provider {
         key: "llamacpp",

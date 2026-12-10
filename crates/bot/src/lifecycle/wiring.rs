@@ -368,6 +368,12 @@ pub fn build(env: Env) -> Result<Wiring, super::BootError> {
     let claude_api_config = crate::claude_api::Config::from_settings(&settings);
     // grok-api (`docs/grok.md`): the Grok CLI login behind `/grok/v1/*` on the same socket.
     let grok_api_config = crate::grok_api::Config::from_settings(&settings);
+    // ge-web (`docs/ge-web.md`): the signed-in Gemini Enterprise tab of the bot's Chrome behind `/ge/v1/*`.
+    let ge_web_config = crate::ge_web::route::Config::from_settings(&settings);
+    let ge_web_profile = match settings.str(keys::BROWSER_PROFILE_DIR).trim() {
+        "" => data_dir.join("browser-profile"),
+        dir => PathBuf::from(dir),
+    };
     // chatgpt-api (`docs/chatgpt.md`): the Codex CLI's ChatGPT login behind `/chatgpt/v1/*`.
     let chatgpt_api_config = crate::chatgpt_api::Config::from_settings(&settings);
     // opencode-api (`docs/opencode-api.md`): the OpenCode Go gateway is itself OpenAI-compatible,
@@ -443,6 +449,19 @@ pub fn build(env: Env) -> Result<Wiring, super::BootError> {
                 tracing::info!("grok-api: off");
                 app
             }
+        };
+        let app = if ge_web_config.enabled {
+            tracing::info!(port, profile = %ge_web_profile.display(), "ge-web: serving /ge/v1/chat/completions");
+            app.merge(crate::ge_web::route::routes(Arc::new(
+                crate::ge_web::route::Api::new(
+                    port,
+                    ge_web_config.clone(),
+                    Arc::new(crate::ge_web::route::ProfileAttach(ge_web_profile.clone())),
+                ),
+            )))
+        } else {
+            tracing::info!("ge-web: off");
+            app
         };
         let app = match (chatgpt_api_config.enabled, home.as_os_str().is_empty()) {
             (true, false) => {

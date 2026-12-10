@@ -92,6 +92,7 @@ fn backends_and_providers_follow_the_owner_order() {
             ("opencode_go", "OpenCode Go (Subscription)"),
             ("grok", "Grok (Subscription)"),
             ("chatgpt", "ChatGPT (Subscription)"),
+            ("ge_web", "Gemini Enterprise (aipass)"),
             ("llamacpp", "llama.cpp"),
         ]
     );

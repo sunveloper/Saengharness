@@ -6,4 +6,5 @@
 pub mod cdp;
 pub mod codec;
 pub mod page;
+pub mod route;
 pub mod selectors;

@@ -150,6 +150,10 @@ eval_judge_timeout_s = 900.0
 eval_suite_dir = ""
 eval_target_timeout_s = 10800.0
 gate_remind_hours = 24
+# Gemini Enterprise (aipass) web chat as an Anvil provider (docs/ge-web.md): serve /ge/v1/* on the
+# memory-API socket, driving the signed-in GE tab of the bot's own Chrome ([browser] profile_dir).
+# Needs [ge_web] url. false = off.
+ge_web = false
 global_rules_sync = true
 # Grok (Subscription), owner 2026-11-17 (docs/grok.md): serve /grok/v1/* on the memory-API socket,
 # spending the Grok CLI login in ~/.grok/auth.json (env GROK_HOME overrides). false = off.
@@ -874,6 +878,34 @@ provider = "chatgpt"
 model = "gpt-5.6-luna"
 effort = "medium"
 context_tokens = 256000
+
+# Gemini Enterprise (aipass) web chat (docs/ge-web.md): the bot's own ge-web route behind /ge/v1 on
+# the memory-API socket ([saengharness] ge_web); it pastes the prompt into the GE tab of the bot's
+# Chrome (logged in once by hand) and reads the answer back. api_key is ignored. Same pinned-port
+# rule as [provider_cc]. Subscription: no [pricing_*] section.
+[provider_ge_web]
+name = "Gemini Enterprise (aipass)"
+base_url = "http://127.0.0.1:8766/ge/v1"
+api_key = ""
+
+[profile_ge_neon]
+tier = 3
+name = "Gemini 4 Neon"
+provider = "ge_web"
+model = "gemini-4-neon"
+context_tokens = 1000000
+
+[ge_web]
+# The owner's Gemini Enterprise home URL; blank = /ge/v1/chat/completions answers 503.
+url = ""
+# The model chip label the route picks in the GE page before every send.
+model_label = "Gemini 4 Neon"
+# Seconds to wait for a finished answer (504 after).
+answer_timeout_s = 600
+# Minimum gap between two sends to the page (ms).
+min_gap_ms = 1500
+# A tool result pasted into the chat is cut to this many chars.
+max_result_chars = 30000
 
 # The bot's own cc-api (docs/cc-api.md): [saengharness] claude_code_api = true serves it on the
 # memory-API port. api_key is ignored; the endpoint spends the main Claude account's OAuth token.
