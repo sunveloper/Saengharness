@@ -21,7 +21,11 @@ fn db() -> (tempfile::TempDir, Connection) {
         &dir.path().join("memory.db"),
         &[Migrations {
             crate_name: "memory",
-            steps: &[SCHEMA, memory::store::DEDUP_SCHEMA],
+            steps: &[
+                SCHEMA,
+                memory::store::DEDUP_SCHEMA,
+                memory::store::OUTCOMES_SCHEMA,
+            ],
         }],
     )
     .unwrap();

@@ -4,7 +4,7 @@ use memory::obs::{
     MARKER_FORMAT, Obs, TurnRecord, call_shell_skipped, compile_skip_patterns, is_tool_skipped,
     project_excluded, record_turn, shell_skipped, take_obs,
 };
-use memory::store::{DEDUP_SCHEMA, SCHEMA};
+use memory::store::{DEDUP_SCHEMA, OUTCOMES_SCHEMA, SCHEMA};
 use rusqlite::Connection;
 use serde_json::json;
 
@@ -112,7 +112,7 @@ fn db() -> (tempfile::TempDir, Connection) {
         &dir.path().join("memory.db"),
         &[Migrations {
             crate_name: "memory",
-            steps: &[SCHEMA, DEDUP_SCHEMA],
+            steps: &[SCHEMA, DEDUP_SCHEMA, OUTCOMES_SCHEMA],
         }],
     )
     .unwrap();
@@ -176,6 +176,25 @@ fn record_valid_marker_stores_observation_and_summary() {
     assert_eq!((kind.as_str(), title.as_str()), ("bugfix", "Fix x"));
     assert_eq!(narrative, "Fixed x");
     assert!(read.contains("a/b.rs"), "{read}");
+}
+
+#[test]
+fn record_turn_bumps_obs_outcomes() {
+    let (_d, mut conn) = db();
+    let calls = [call("Read", json!({"file_path": "a.rs"}))];
+    let obs = valid_obs();
+    record_turn(&mut conn, &rec(&calls, &obs)).unwrap();
+    record_turn(&mut conn, &rec(&calls, &Obs::Missing)).unwrap();
+    record_turn(&mut conn, &rec(&calls, &Obs::Missing)).unwrap();
+    let n = |outcome: &str| -> i64 {
+        conn.query_row(
+            "SELECT COALESCE(SUM(count), 0) FROM obs_outcomes WHERE backend = 'claude' AND model = 'm1' AND outcome = ?1",
+            [outcome],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!((n("valid"), n("missing"), n("invalid")), (1, 2, 0));
 }
 
 fn marker(title: &str, fact: &str) -> Obs {

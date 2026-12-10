@@ -37,6 +37,8 @@ pub const MIGRATIONS: common::store::Migrations = common::store::Migrations {
         DROP_MEMORY_QUEUE,
         // P8/P9: cross-session title dedup and reinforcement history.
         crate::store::DEDUP_SCHEMA,
+        // P13: marker outcome counters for `!memory doctor`.
+        crate::store::OUTCOMES_SCHEMA,
     ],
 };
 
@@ -71,6 +73,18 @@ ALTER TABLE observations ADD COLUMN title_key TEXT;
 ALTER TABLE observations ADD COLUMN occurrence_count INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE observations ADD COLUMN reinforced_at TEXT NOT NULL DEFAULT '[]';
 CREATE INDEX observations_title_key ON observations (project, title_key);
+";
+
+/// Step 9: one counter row per day x backend x model x marker outcome (`record_turn` bumps it).
+pub const OUTCOMES_SCHEMA: &str = "
+CREATE TABLE obs_outcomes (
+    day TEXT NOT NULL,
+    backend TEXT NOT NULL,
+    model TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, backend, model, outcome)
+) WITHOUT ROWID;
 ";
 
 /// The memory schema as one migration step (crate `memory`).

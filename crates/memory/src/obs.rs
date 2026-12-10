@@ -416,6 +416,16 @@ pub fn record_turn(conn: &mut Connection, t: &TurnRecord<'_>) -> rusqlite::Resul
                 },
             )?;
         }
+        tx.execute(
+            "INSERT INTO obs_outcomes (day, backend, model, outcome, count) VALUES (?1, ?2, ?3, ?4, 1)
+             ON CONFLICT (day, backend, model, outcome) DO UPDATE SET count = count + 1",
+            rusqlite::params![
+                chrono::Utc::now().format("%Y-%m-%d").to_string(),
+                dash(t.backend),
+                dash(t.model),
+                marker
+            ],
+        )?;
         Ok((marker, obs_id, merged))
     });
     match stored {

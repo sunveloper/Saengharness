@@ -16,6 +16,8 @@ context injection read. SQLite store and search modelled on the memory worker.
   UNIQUE, `observation_id` FK SET NULL), `obs_files` (`observation_id` FK CASCADE, `kind`
   `read`|`modified`, normalized `path`), `memory_meta` (key/value).
 - Step 8 `store::DEDUP_SCHEMA` (P8/P9, after `DROP_MEMORY_QUEUE`): `observations.title_key TEXT` (NULL = never merges), `occurrence_count INTEGER NOT NULL DEFAULT 1`, `reinforced_at TEXT NOT NULL DEFAULT '[]'` (JSON epoch seconds, newest 10, at most one per UTC day), index `observations_title_key (project, title_key)`. `memory_meta.title_key_version` stamps `dedup::backfill_title_keys`. Key = first 16 hex of sha256(project \0 normalized title); normalizer in `dedup.rs` (NFKC, lowercase, runs of letters/digits/marks, Thai marks kept). `insert_observation_in` stores the key and, on an exact-duplicate conflict, reinforces the row (no `occurrence_count` bump). Raw records (`insert_observation_keyed(.., false)`) store a NULL key: they never merge. Test DBs that open `SCHEMA` alone must append `DEDUP_SCHEMA`.
+- Step 9 `store::OUTCOMES_SCHEMA` (P13): `obs_outcomes (day TEXT, backend, model, outcome, count INTEGER, PRIMARY KEY (day, backend, model, outcome)) WITHOUT ROWID`. `obs::record_turn` upserts +1 in its own transaction per recorded turn (outcome `valid|invalid|missing|skipped`, empty backend/model stored as `-`, UTC day); a turn skipped before the transaction (private-only prompt) is not counted. Test DBs that call `record_turn` need `[SCHEMA, DEDUP_SCHEMA, OUTCOMES_SCHEMA]`.
+- `memory_meta` keys: `icu_segmenter`, `title_key_version`, `fts_last_repair` (`<epoch s>|<table>|<reason>`).
 - Step 6 `store::TOOL_USES_OBSERVATION_INDEX` (owner 2026-11-02): index `tool_uses_observation`
   on `tool_uses (observation_id)`. With `foreign_keys=ON` each observation delete checks its
   `SET NULL` children; without the index that is a full `tool_uses` scan per row (`!clear` of the
@@ -93,6 +95,10 @@ context injection read. SQLite store and search modelled on the memory worker.
 ## Maintenance
 - `maint::run_maintenance(conn, now_ms, keep_days)` (memory-feed tick, [memory-feed](memory-feed.md)): `INSERT INTO <fts>(<fts>, rank) VALUES('merge', 200)` on `observations_fts{,_tri,_word}` and `summaries_fts{,_tri,_word}`; deletes `tool_uses` with `created_at_epoch` < now - `[memory] tool_uses_keep_days` days (`keys::MEMORY_TOOL_USES_KEEP_DAYS`, default 30, clamp 0..=3650, <= 0 = keep all). Observations and their FTS rows stay.
 - `common::store::open` sets `PRAGMA journal_size_limit=4194304` (the WAL file shrinks to 4 MiB after a checkpoint).
+
+## Doctor and FTS repair
+- `doctor::report(conn, project) -> DoctorReport` (plain data, no UI text): row counts, first-row epoch, DB size (`page_count * page_size`), per-FTS `integrity-check`, segmenter stamp, orphan `obs_files` / `tool_uses`, merged duplicates (`sum(occurrence_count - 1)`), top-10 tools, 30-day marker outcomes per backend/model, last repair, and `checks` (`fts_integrity` fail, `segmenter` / `orphans` / `marker_outcomes` warn, else ok). Counts, tools and merged follow `project`; the rest is database-wide. Rendered by `bot::memory_ui::render_doctor` (`!memory doctor`, [curated-memory](curated-memory.md)).
+- `doctor::repair_fts(conn)` (run by `Feed::open`): for `observations` and `summaries` checks the `_ai/_ad/_au` triggers exist and each FTS `_docsize` count equals the content table count. A missing trigger is re-created from the `SCHEMA` text (`doctor::trigger_sql` slices it, never a copy); every FTS table of that group, or a table with a count gap, gets `INSERT INTO <t>(<t>) VALUES('rebuild')`. Stamps `fts_last_repair`. INFO `op=memory.fts.repair table= reason=missing_trigger|count_mismatch`; an error logs ERROR and open continues.
 
 ## Log lines
 Prefixes `memory-store: ` and `memory-search: `. Convention: [logging](logging.md).

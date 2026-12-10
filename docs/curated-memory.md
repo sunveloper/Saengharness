@@ -92,7 +92,9 @@ by the `memory` tool or a `SAENGHARNESS_MEMORY` reply line, optional owner appro
 - `!memory` (`dispatch/commands.rs`): `list` (default) both stores, user first, numbered, head
   `usage_line`; off / unbound repo lines. `pending` posts the card. `approve|reject <id|all>`:
   one `✅`/`❌` line per record, none = `NONE_PENDING`. `approval on|off`: runtime switch
-  (`MemoryTurns::set_approval`, lost on restart); `approval()` is the one resolver. Else `USAGE`.
+  (`MemoryTurns::set_approval`, lost on restart); `approval()` is the one resolver. `doctor`: health
+  report (`MemoryUi::doctor_text` = `memory::doctor::report` + `render_doctor`; counts for the
+  thread's project, checks, outcome rate; [memory-store](memory-store.md#doctor-and-fts-repair)). Else `USAGE`.
 - Card: embed `💾 Memory รออนุมัติ (<n>)`, first `PENDING_CARD_MAX` (12) records + overflow line,
   footer `✅ เขียนจริง · ❌ ทิ้ง`, gold / dark grey when empty. Buttons ✅ Success / ❌ Danger
   per record, label = pending id, 5 per row. Custom ids `saengharness:memory:{ok|no}:<pending id>`.

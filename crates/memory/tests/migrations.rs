@@ -52,6 +52,21 @@ fn dedup_columns_exist_after_migrate() {
     }
 }
 
+#[test]
+fn obs_outcomes_exists_after_migrate() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn =
+        common::store::open(&dir.path().join("saengharness.db"), &[memory::MIGRATIONS]).unwrap();
+    let n: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM pragma_table_info('obs_outcomes') WHERE name IN ('day','backend','model','outcome','count')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 5);
+}
+
 /// Owner 2026-11-02: an observation delete's `ON DELETE SET NULL` check on `tool_uses` must use
 /// an index (`!clear` held bot.db 75 s scanning `tool_uses` once per deleted observation).
 #[test]

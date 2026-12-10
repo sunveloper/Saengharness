@@ -8,6 +8,7 @@ mod curated;
 mod curated_rows;
 mod curated_vectors;
 mod dedup;
+mod doctor;
 mod experience;
 mod experience_consolidate;
 mod experience_trace;

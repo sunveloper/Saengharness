@@ -3,6 +3,7 @@
 pub mod continuity;
 pub mod curated;
 pub mod dedup;
+pub mod doctor;
 pub mod experience;
 pub mod inject;
 pub mod job_memory;

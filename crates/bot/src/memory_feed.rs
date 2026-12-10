@@ -83,6 +83,9 @@ impl Feed {
         if let Err(error) = memory::dedup::backfill_title_keys(&mut conn) {
             tracing::error!(op = "memory.dedup.backfill", db = %db.display(), err = %error, "memory-feed: title key backfill failed, continuing");
         }
+        if let Err(error) = memory::doctor::repair_fts(&mut conn) {
+            tracing::error!(op = "memory.fts.repair", db = %db.display(), err = %error, "memory-feed: fts repair failed, continuing");
+        }
         Ok(Feed {
             db: Db::new(conn),
             traces_dir,

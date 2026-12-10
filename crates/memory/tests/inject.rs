@@ -16,7 +16,7 @@ use memory::job_memory::{
     DEFAULT_JOB_MEMORY_MAX_CHARS, HEADER as JOB_HEADER, JobRecord, TurnText, job_memory_max_chars,
     job_not_found, job_refs, render_job,
 };
-use memory::store::DEDUP_SCHEMA;
+use memory::store::{DEDUP_SCHEMA, OUTCOMES_SCHEMA};
 use memory::store::{NewObservation, NewSummary, SCHEMA, insert_observation, insert_summary};
 use rusqlite::Connection;
 
@@ -28,7 +28,7 @@ fn db() -> (tempfile::TempDir, Connection) {
         &dir.path().join("memory.db"),
         &[Migrations {
             crate_name: "memory",
-            steps: &[SCHEMA, DEDUP_SCHEMA],
+            steps: &[SCHEMA, DEDUP_SCHEMA, OUTCOMES_SCHEMA],
         }],
     )
     .unwrap();

@@ -187,6 +187,8 @@ only, no parity (AGENTS.md "Repo memory stays native").
   `op=memory.fts.repair table= reason=`. A write while triggers are missing later fails with
   "database disk image is malformed". Doctor shows the last repair.
 - Token effect: neutral (owner command, no LLM).
+- Status: done 2026-12-10 (W7). Trigger repair slices the released `store::SCHEMA` text
+  (`doctor::trigger_sql`), so it cannot drift from the schema.
 
 ### P14 Rank fusion tie-break and per-list dedup
 - Upstream: `shared/reciprocal-rank-fusion.ts:20-37`.

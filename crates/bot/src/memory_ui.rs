@@ -31,8 +31,8 @@ pub const KIND: &str = "memory";
 pub const COMMAND: &str = "!memory";
 pub fn usage() -> &'static str {
     t!(
-        th: "ใช้: `!memory` · `!memory pending` · `!memory approve <id|all>` · `!memory reject <id|all>` · `!memory approval on|off`",
-        en: "Usage: `!memory` · `!memory pending` · `!memory approve <id|all>` · `!memory reject <id|all>` · `!memory approval on|off`"
+        th: "ใช้: `!memory` · `!memory pending` · `!memory approve <id|all>` · `!memory reject <id|all>` · `!memory approval on|off` · `!memory doctor`",
+        en: "Usage: `!memory` · `!memory pending` · `!memory approve <id|all>` · `!memory reject <id|all>` · `!memory approval on|off` · `!memory doctor`"
     )
 }
 pub fn none_pending() -> &'static str {
@@ -208,6 +208,7 @@ impl MemoryUi {
         match (sub.as_str(), parts.len()) {
             ("list", 0 | 1) => Reply::Text(self.list_text(project)),
             ("pending", 1) => Reply::Card(self.card()),
+            ("doctor", 1) => Reply::Text(self.doctor_text(project)),
             (verb @ ("approve" | "reject"), 2) => {
                 Reply::Text(self.resolve(parts[1], verb == "approve").join("\n"))
             }
@@ -229,6 +230,18 @@ impl MemoryUi {
                 )
             }
             _ => Reply::Text(usage().to_owned()),
+        }
+    }
+
+    /// `!memory doctor`: [`memory::doctor::report`] rendered.
+    pub fn doctor_text(&self, project: Option<&str>) -> String {
+        let report = memory::doctor::report(&self.conn.conn(), project);
+        match report {
+            Ok(report) => render_doctor(&report),
+            Err(error) => {
+                tracing::error!(op = "memory.doctor", project = project.unwrap_or("-"), err = %error, "memory-ui: doctor report failed");
+                format!("❌ memory doctor: {error}")
+            }
         }
     }
 
@@ -335,6 +348,90 @@ impl MemoryUi {
             card: self.card(),
         })
     }
+}
+
+/// The doctor report as chat text (pure: no DB, no clock).
+pub fn render_doctor(r: &memory::doctor::DoctorReport) -> String {
+    use memory::doctor::Status;
+    let mut out = vec![t!(th: "🩺 สุขภาพ memory", en: "🩺 Memory doctor").to_owned()];
+    let mb = r.db_bytes as f64 / 1_048_576.0;
+    let first = r.first_row_epoch.map_or("-".to_owned(), |ms| {
+        chrono::DateTime::from_timestamp_millis(ms)
+            .map_or("-".to_owned(), |d| d.format("%Y-%m-%d").to_string())
+    });
+    out.push(format!(
+        "{}: {} · {}: {} · {}: {} · tool_uses: {}",
+        t!(th: "observations", en: "observations"),
+        r.observations,
+        t!(th: "summaries", en: "summaries"),
+        r.summaries,
+        t!(th: "prompts", en: "prompts"),
+        r.user_prompts,
+        r.tool_uses
+    ));
+    out.push(format!(
+        "{} {first} · DB {mb:.1} MB · {} {}",
+        t!(th: "แถวแรก", en: "first row"),
+        t!(th: "รวมซ้ำ", en: "merged duplicates"),
+        r.merged_duplicates
+    ));
+    for check in &r.checks {
+        let icon = match check.status {
+            Status::Ok => "✅",
+            Status::Warn => "⚠️",
+            Status::Fail => "❌",
+        };
+        let detail = match check.name {
+            "fts_integrity" => {
+                let bad: Vec<String> = r
+                    .fts
+                    .iter()
+                    .filter_map(|(t, e)| e.as_ref().map(|e| format!("{t}: {e}")))
+                    .collect();
+                if bad.is_empty() {
+                    format!("{} {}", r.fts.len(), t!(th: "ตาราง ok", en: "tables ok"))
+                } else {
+                    bad.join("; ")
+                }
+            }
+            "segmenter" => r.segmenter.clone().unwrap_or_else(|| "-".into()),
+            "orphans" => format!(
+                "obs_files {} · tool_uses {}",
+                r.orphan_obs_files, r.orphan_tool_uses
+            ),
+            _ => {
+                if r.outcomes.is_empty() {
+                    "-".into()
+                } else {
+                    r.outcomes
+                        .iter()
+                        .map(|o| {
+                            format!(
+                                "{}/{}: valid {} invalid {} missing {} skipped {}",
+                                o.backend, o.model, o.valid, o.invalid, o.missing, o.skipped
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                }
+            }
+        };
+        out.push(format!("{icon} {}: {detail}", check.name));
+    }
+    if !r.tools.is_empty() {
+        let tools: Vec<String> = r.tools.iter().map(|(n, c)| format!("{n} {c}")).collect();
+        out.push(format!("tools: {}", tools.join(", ")));
+    }
+    if let Some(l) = &r.last_repair {
+        out.push(format!(
+            "{}: {} ({}) @ {}",
+            t!(th: "ซ่อม FTS ล่าสุด", en: "last FTS repair"),
+            l.table,
+            l.reason,
+            l.epoch_s
+        ));
+    }
+    out.join("\n")
 }
 
 /// The card's embed: the first [`PENDING_CARD_MAX`] records, then an overflow line.

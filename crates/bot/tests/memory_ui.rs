@@ -23,6 +23,19 @@ fn text(reply: Reply) -> String {
     }
 }
 
+#[test]
+fn memory_doctor_lists_the_checks_and_usage_names_it() {
+    let (_d, ui) = ui();
+    let out = text(ui.command(REPO, "doctor"));
+    for name in ["fts_integrity", "segmenter", "orphans", "marker_outcomes"] {
+        assert!(out.contains(name), "{out}");
+    }
+    assert!(out.contains("observations"), "{out}");
+    assert!(usage().contains("!memory doctor"));
+    // Extra args fall to the usage line.
+    assert_eq!(text(ui.command(REPO, "doctor now")), usage());
+}
+
 fn marker(json: &str) -> String {
     format!("ok\n{MARKER} {json}")
 }
