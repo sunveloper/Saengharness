@@ -1286,6 +1286,8 @@ this page is only for what bites every task. Append; correct a fact only with "(
   and its restore = delete. Same mechanism as the 2026-11-29 lesson above, now for a new file.
 - Fix: none in code; the doc was rewritten. Lesson: do not write files while a read-only child runs
   in the shared tree; write after `task_output`, or commit first.
+- Fixed 2026-12-10: D1 commit 4cbf466 + D2 write ledger (`write_ledger.rs`: a file-tool write by
+  another agent is excused in place; shell-command writes stay unattributed).
 
 ## Commit gate catches what child tests do not (2026-12-10)
 - `check-fmt` rejected a coder's `work.rs` (not rustfmt-clean) and `check-silent` rejected

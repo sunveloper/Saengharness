@@ -900,6 +900,11 @@ fn change_file(ctx: &ToolCtx, raw: &str, planned: &Planned) -> FileResult {
                 "edit: file written",
                 json!({"path": file.to_string(), "message": message, "replaced": planned.replaced}),
             );
+            crate::write_ledger::record(
+                &ctx.session_dir,
+                &crate::write_ledger::agent_id(),
+                &resolved.full,
+            );
             FileResult::Ok {
                 file,
                 message: message.into(),

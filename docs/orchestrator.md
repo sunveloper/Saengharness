@@ -779,11 +779,16 @@ role can still write any file through `run_terminal_command` (documented ceiling
   strike). Upgrade = attribute the move (reflog committer/time, or a per-worktree lock). Still
   struck: a `main` move that is not a pushed fast-forward (`main_pushed`), a
   deleted branch whose commits are reachable from no remaining ref (unmerged work), a deletion
-  the command names, and `refs/remotes` when the command fetches. Orchestrator side: the
-  orchestrator's own `git commit` / `merge_branch` / `git branch -d` in its tree while a
-  read-only child runs there is still judged as that child's at its turn end (layer 4 diff,
-  layer 5 HEAD guard). `merge_branch` refuses it (`running_in`), the shell does not: wait for
-  every read-only child first ([agent-lessons](agent-lessons.md)).
+  the command names, and `refs/remotes` when the command fetches. Write ledger (in place only, design
+  feedback-1210b D2): `write_file` / `str_replace` of every agent `record`s (`write_ledger.rs`,
+  `<thread session dir>/write_ledger.jsonl`, key = repo top level + repo-relative path + stamp;
+  cleared at each top-level in-place turn start). `judge_call` and the turn-end check drop paths
+  another agent wrote since the call/turn start before `denied_paths` (`INFO
+  op=shell_guard.ledger_excused paths=N agent=...`); the caller's own entries excuse nothing; a
+  ledger read/write error logs ERROR and excuses nothing. Ceiling: shell-command writes by a
+  concurrent agent (`cargo fmt`, `sed -i`) and the orchestrator's `git commit` / `merge_branch` /
+  `git branch -d` beside a read-only child stay unattributed and are judged as the child's
+  (D1 keeps a new file on disk); wait for the child first ([agent-lessons](agent-lessons.md)).
 - Restore (`shell_guard/git.rs::restore`): only the denied paths. Worktree: recorded blob
   (`cat-file blob`), else `cat-file --filters <pre HEAD>:<path>`, else delete; real index:
   recorded entry, else HEAD's (`ls-tree`), else `update-index --force-remove`

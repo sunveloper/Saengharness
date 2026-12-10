@@ -277,6 +277,9 @@ struct TurnStart {
     /// ([`adopt_outside`]; a foreground call's own moves are restored by [`after_call`]); the
     /// turn-end check compares against it.
     refs: git::Refs,
+    /// Write-ledger stamp at turn start: file-tool writes of other agents after it are not this
+    /// turn's shell changes (in place).
+    stamp: u64,
 }
 
 /// What one tool call keeps from before it runs to after it ran (per-command tree diff).
@@ -289,6 +292,33 @@ pub struct CallGuard {
     refs: Option<git::Refs>,
     /// [`git::targets`] before the call: a rebase that finishes in the call removes its `onto`.
     targets: Vec<String>,
+    /// Write-ledger stamp when the call started.
+    stamp: u64,
+}
+
+/// Drops from `changed` the paths another agent wrote with its file tools since `since` (in place
+/// only; design feedback-1210b-fixes D2). A path the caller wrote itself stays judged.
+fn ledger_excuse(ctx: &ToolCtx, root: &Path, since: u64, changed: &mut BTreeSet<String>) {
+    if !in_place() || changed.is_empty() {
+        return;
+    }
+    let agent = crate::write_ledger::agent_id();
+    let others = crate::write_ledger::others_since(&ctx.session_dir, &agent, root, since);
+    let before = changed.len();
+    changed.retain(|p| !others.contains(p));
+    let n = before - changed.len();
+    if n > 0 {
+        log(
+            Level::Info,
+            "policy: ledger excused",
+            json!({"op": "shell_guard.ledger_excused", "paths": n, "agent": agent}),
+        );
+    }
+}
+
+/// The repo top level of `dir` (the ledger keys its paths by it).
+pub(crate) fn toplevel(dir: &Path) -> Option<PathBuf> {
+    git::toplevel(dir)
 }
 
 /// The paths a change touched that `role` may not write, with their classes and the first deny
@@ -411,12 +441,17 @@ pub fn turn_start(role: Option<Role>, ctx: &ToolCtx) -> TurnGuard {
             "policy: snapshot",
             json!({"at": "turn_start", "role": role.id(), "ms": started.elapsed().as_millis() as u64, "files": snap.files()}),
         );
+        // A top-level turn starts a fresh ledger (bounds its size); children keep sharing it.
+        if role.top_level() && in_place() {
+            crate::write_ledger::clear(&ctx.session_dir);
+        }
         TurnStart {
             root,
             snap,
             tree,
             tips,
             refs,
+            stamp: crate::write_ledger::stamp(),
         }
     });
     TurnGuard {
@@ -684,6 +719,7 @@ fn watch(turn: &mut TurnGuard, role: Role, input: &Value, ctx: &ToolCtx) -> Opti
             pre,
             refs: None,
             targets: Vec::new(),
+            stamp: crate::write_ledger::stamp(),
         });
     }
     if !per_command() {
@@ -722,6 +758,7 @@ fn watch(turn: &mut TurnGuard, role: Role, input: &Value, ctx: &ToolCtx) -> Opti
         pre,
         refs,
         targets,
+        stamp: crate::write_ledger::stamp(),
     })
 }
 
@@ -1290,6 +1327,7 @@ pub fn after_call(
         pre,
         refs,
         targets,
+        stamp,
     } = call;
     // The call removed its own repo/worktree (e.g. `cargo xtask merge`): harmless, WARN not ERROR.
     if !root.is_dir() {
@@ -1331,7 +1369,7 @@ pub fn after_call(
         turn.judge_everything(); // a ref left moved is the child's: never adopted as outside
     }
     let base = judge_call(
-        turn, role, &root, &pre, &targets, tool, input, ctx, excusable,
+        turn, role, &root, &pre, &targets, tool, input, ctx, excusable, stamp,
     );
     if let Some(r) = base.as_ref().filter(|r| !r.quarantined) {
         turn.counted.extend(r.paths.iter().cloned()); // the turn-end check will not strike these again
@@ -1351,6 +1389,7 @@ fn judge_call(
     input: &Value,
     ctx: &ToolCtx,
     excusable: bool,
+    stamp: u64,
 ) -> Option<Refusal> {
     let root = root.to_path_buf();
     let post = snapshot(&root, "after_call")?;
@@ -1359,6 +1398,7 @@ fn judge_call(
         "after_call",
         "the turn-end check still runs",
     )?;
+    ledger_excuse(ctx, &root, stamp, &mut changed);
     let mut denied = denied_paths(role, ctx, &root, turn.scope.as_ref(), &changed, false);
     if denied.paths.is_empty() {
         return None;
@@ -1597,6 +1637,7 @@ fn turn_end_tree(
         skipped,
     )?;
     changed.retain(|p| !excused.contains(p));
+    ledger_excuse(ctx, &start.root, start.stamp, &mut changed);
     let mut denied = denied_paths(role, ctx, &start.root, scope, &changed, true);
     let again: Vec<String> = denied
         .paths

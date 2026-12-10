@@ -2431,3 +2431,55 @@ async fn in_place_parent_turn_end_does_not_blame_excused_child_paths() {
     let caught = caught.expect("a change outside the child's is still judged");
     assert_eq!(caught.paths, ["src/other.rs"], "{caught:?}");
 }
+
+/// Feedback 1210b D2: `during` runs between before_call and after_call as a reviewer's command.
+async fn call_with_write(r: &Repo, agent: &str, rel: &str) -> Option<Refusal> {
+    let ctx = r.ctx();
+    let mut turn = shell_guard::turn_start(Some(Role::Reviewer), &ctx);
+    let input = json!({"command": "git status", "timeout_seconds": 30});
+    let call = shell_guard::before_call(
+        &mut turn,
+        Role::Reviewer,
+        "run_terminal_command",
+        &input,
+        &ctx,
+    )
+    .unwrap();
+    r.write(rel, "x");
+    harness::write_ledger::record(&ctx.session_dir, agent, &r.root.join(rel));
+    shell_guard::after_call(
+        &mut turn,
+        call.unwrap(),
+        "run_terminal_command",
+        &input,
+        &ctx,
+    )
+}
+
+#[tokio::test]
+async fn in_place_another_agents_file_tool_write_is_not_struck() {
+    let r = repo();
+    let _ip = crate::in_place_seam();
+    assert_eq!(call_with_write(&r, "orch-other", "src/new.rs").await, None);
+    assert_eq!(r.read("src/new.rs").as_deref(), Some("x"));
+}
+
+#[tokio::test]
+async fn worktree_mode_ledger_excuses_nothing() {
+    let r = repo();
+    let refusal = call_with_write(&r, "orch-other", "src/new.rs")
+        .await
+        .expect("struck");
+    assert_eq!(refusal.paths, ["src/new.rs"], "{refusal:?}");
+}
+
+#[tokio::test]
+async fn in_place_the_callers_own_ledger_entry_does_not_excuse_it() {
+    let r = repo();
+    let _ip = crate::in_place_seam();
+    let me = harness::write_ledger::agent_id();
+    let refusal = call_with_write(&r, &me, "src/new.rs")
+        .await
+        .expect("struck");
+    assert_eq!(refusal.paths, ["src/new.rs"], "{refusal:?}");
+}
