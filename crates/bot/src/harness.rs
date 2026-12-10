@@ -1004,7 +1004,7 @@ fn parse_reply(stdout: &str, stderr: &str) -> String {
 }
 
 /// True when the text has content and every non-blank line is a host marker
-/// (`SAENGHARNESS_GATE` / `SAENGHARNESS_GOAL` / `SAENGHARNESS_MEMORY` / `SAENGHARNESS_PREFERENCE`),
+/// (`SAENGHARNESS_GATE` / `SAENGHARNESS_GOAL` / `SAENGHARNESS_MEMORY` / `SAENGHARNESS_PREFERENCE` / `SAENGHARNESS_OBS`),
 /// which the job pipeline strips: a reply made only of them has no visible content. A marker
 /// written as a tag counts too (`untag_markers`, the pipeline's first marker step).
 fn marker_only(text: &str) -> bool {

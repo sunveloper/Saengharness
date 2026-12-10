@@ -7,6 +7,8 @@ calls in SQLite; workers turn them into observations / summaries.
 - `crates/memory/src/queue.rs`: `Queue`, `SCHEMA` (table `memory_queue`), `TurnFeed`, `Kind`,
   `Job`, `Step`, `WorkerConfig`, consts `CONCURRENCY`=2, `RETRIES`=2, `PROMPT_MAX_CHARS`=4000,
   `MESSAGE_MAX_CHARS`=12000.
+- `crates/memory/src/obs.rs`: `record_turn(conn, &TurnRecord)` (W2 of [obs-marker](designs/obs-marker.md)), `Obs`, `take_obs`;
+  `experience::trace::touched_paths`.
 - `crates/bot/src/memory_feed.rs`: `Feed` (`open`, `after_turn`, `end_channel`, `queue`,
   `traces_dir`), `FinishedTurn`, `TraceCapture` (`RunHooks`), `loops`.
 - Tests: `crates/memory/tests/queue.rs` (restart, retry, order, skip, session end, no
@@ -25,16 +27,21 @@ calls in SQLite; workers turn them into observations / summaries.
    post-turn check settles with the verify verdict.
    - `experience::record_experience` (status `done`/`error`, repo = pending repo path, `verified`).
    - `continuity::record_turn` with the same verdict ([continuity](continuity.md#job-end-m613)).
-   - `Queue::enqueue_turn`: session `memory_session_id(channel, project_of(repo))`, user prompt
-     row (prompt_number continues per session), one `observe` row per
-     `last_tool_calls(traces, job, 40)`, one `summarize` row; session set `active`. One
-     transaction: a failed enqueue leaves no session, prompt or row.
-3. Session end (`Queue::enqueue_end`, one `end` row per active session of the channel, prefix
+   - `obs::record_turn` (replaces `Queue::enqueue_turn`; the queue and observer code stay until W3):
+     session `memory_session_id(channel, project_of(repo))`, user prompt row (prompt_number
+     continues per session), session set `active`, one `tool_uses` row per trace call
+     (`last_tool_calls(traces, job, 40)`, no observation link). Valid `SAENGHARNESS_OBS` marker
+     (`FinishedTurn.obs`, stripped from the reply by `jobs.rs` before the post) = one observation
+     + one `summaries` row; Missing/Invalid marker with >= 1 tool call = one raw record
+     (type `change`, title = first prompt line, narrative = prompt + `Tools: name xN` + final
+     answer cut to `[memory] turn_text_chars` + outcome); chat-only turn without marker = nothing.
+     Paths via `touched_paths`. One transaction: a failure leaves nothing and logs ERROR
+     `op=memory.obs.record job= session= err=` (no retry; INFO `op=memory.obs marker=valid|invalid|missing|skipped reason= job= session= obs_id=`).
+3. Session end (`Feed::end_channel` marks every active session of the channel `completed` directly, prefix
    `saengharness-<channel>-`): claude rollover (`ClaudeEnv::end_memory_session` ->
    `Backends::end_memory_session`, reason `rollover`), `!clear` (`Jobs::clear_reset`, reason
    `clear`), idle-thread delete (`Bot::clean_idle_threads` -> `Jobs::end_memory_session`,
-   reason `thread deleted`). The `end` row marks the session `completed`; the next turn
-   reopens it.
+   reason `thread deleted`). The next turn reopens it.
 
 ## Queue table `memory_queue`
 - Columns: `id`, `kind` (`observe`|`summarize`|`end`), `session`, `project`, `payload` (JSON),
@@ -66,7 +73,7 @@ calls in SQLite; workers turn them into observations / summaries.
   `SAENGHARNESS_CONSOLIDATE_INTERVAL_S` (default 21600) `experience::consolidate::consolidate`.
 
 ## Settings
-None new. Read: `SAENGHARNESS_CONSOLIDATE_INTERVAL_S`, `SAENGHARNESS_CONSOLIDATE_STEPS`,
+`[memory] turn_text_chars` (1500, clamp 100..=20000; `keys::MEMORY_TURN_TEXT_CHARS`). Read: `SAENGHARNESS_CONSOLIDATE_INTERVAL_S`, `SAENGHARNESS_CONSOLIDATE_STEPS`,
 `STORAGE_TRACES_KEEP_DAYS`, `EXPERIENCE_MAX_BYTES`/entries, observer chain settings.
 
 ## Logs

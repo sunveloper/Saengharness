@@ -36,6 +36,7 @@
 ## Keys (`config::keys`)
 - `config.example.toml` is the only key registry; its value is the default. `crates/common/build.rs` generates `OUT_DIR/config_keys.rs` (included by `config/keys.rs`): one `pub const NAME: XKey = XKey::new("NAME", default)` per entry, `NAME` = flatten name ([Layers](#layers)); `[provider_*]` / `[profile_*]` / `[pricing_*]` skipped (also by `check-config`).
 - TOML type picks the kind and so the getter: string `StrKey`, bool `BoolKey`, integer `IntKey`, float `FloatKey`, string array `ListKey`. A key missing from the example, or read with the wrong getter, does not compile. Add a setting: add it to the example with its real default, then read `keys::NAME`.
+- `[memory] turn_text_chars` 1500 (`keys::MEMORY_TURN_TEXT_CHARS`, clamped 100..=20000 by `memory_feed::Feed::open`): chars of a turn's final answer kept in the raw observation stored when the `SAENGHARNESS_OBS` marker is missing ([memory-feed](memory-feed.md#flow)).
 - Every kind: fields `name`, `default`; trait `Key` (`name()`); `Display` = name (`"{KEY}"` in messages). `Eq` on all but `FloatKey`. Tracing fields, `env::var`, `Command::env`, `HashMap<String, _>` take `KEY.name` / `KEY.to_string()`.
 - `XKey::new("NAME", default)` only in tests and for legacy names (`LLAMACPP_URL`, read before `LLAMACPP_BASE_URL` in `profiles.rs` when seeding the `llamacpp` profile).
 - Enforced at commit by [check-config](dev-scripts.md#check-config): hand-made keys, and `env::var("SECTION_...")` literals not in the example (mark a non-setting env `// config-ok: <reason>`).

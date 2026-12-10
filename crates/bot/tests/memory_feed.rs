@@ -1,5 +1,5 @@
 //! `bot::memory_feed` (M4.9): the CLI stdout becomes a trace before cleanup, a finished turn
-//! records experience and queues observer rows, a session end queues an end row. No CLI.
+//! records experience and stores its observation directly, a session end completes the sessions. No CLI.
 
 use std::path::Path;
 
@@ -52,6 +52,7 @@ fn turn<'a>(job_id: &'a str, error: bool) -> FinishedTurn<'a> {
         verified: None,
         state: Default::default(),
         tokens: serde_json::Value::Null,
+        obs: memory::obs::Obs::Missing,
     }
 }
 
@@ -61,7 +62,7 @@ fn count(feed: &Feed, sql: &str) -> i64 {
 }
 
 #[test]
-fn trace_capture_then_turn_queues_each_tool_call_and_a_summary() {
+fn trace_capture_then_turn_stores_one_raw_record() {
     let dir = tempfile::tempdir().unwrap();
     let feed = feed(dir.path());
     let stdout = dir.path().join("job_j1.stdout");
@@ -82,21 +83,34 @@ fn trace_capture_then_turn_queues_each_tool_call_and_a_summary() {
         1
     );
     assert_eq!(
-        count(
-            &feed,
-            "SELECT COUNT(*) FROM memory_queue WHERE kind = 'observe'"
-        ),
-        2,
-        "one row per tool call"
+        count(&feed, "SELECT COUNT(*) FROM observations"),
+        1,
+        "one raw record per turn"
     );
+    assert_eq!(count(&feed, "SELECT COUNT(*) FROM tool_uses"), 2);
+    assert_eq!(count(&feed, "SELECT COUNT(*) FROM memory_queue"), 0);
+    assert_eq!(count(&feed, "SELECT COUNT(*) FROM user_prompts"), 1);
+}
+
+#[test]
+fn a_valid_marker_stores_one_observation_and_a_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let feed = feed(dir.path());
+    let mut t = turn("j4", false);
+    t.obs = memory::obs::take_obs(
+        "SAENGHARNESS_OBS {\"title\":\"Fix parser\",\"summary\":\"Fixed it\"}",
+    )
+    .1;
+    feed.after_turn(&t);
     assert_eq!(
         count(
             &feed,
-            "SELECT COUNT(*) FROM memory_queue WHERE kind = 'summarize'"
+            "SELECT COUNT(*) FROM observations WHERE title = 'Fix parser'"
         ),
         1
     );
-    assert_eq!(count(&feed, "SELECT COUNT(*) FROM user_prompts"), 1);
+    assert_eq!(count(&feed, "SELECT COUNT(*) FROM summaries"), 1);
+    assert_eq!(count(&feed, "SELECT COUNT(*) FROM memory_queue"), 0);
 }
 
 /// ROADMAP §4 v2 auto-improve (owner gate A, 2026-11-23): the thread's pinned skills reach the
@@ -141,30 +155,35 @@ fn error_turn_still_feeds_and_no_job_captures_nothing() {
         ),
         1
     );
-    assert_eq!(
-        count(&feed, "SELECT COUNT(*) FROM memory_queue"),
-        1,
-        "summary only"
-    );
+    assert_eq!(count(&feed, "SELECT COUNT(*) FROM memory_queue"), 0);
 }
 
 #[test]
-fn end_channel_queues_one_end_row_per_open_session() {
+fn end_channel_completes_open_sessions_without_a_queue_row() {
     let dir = tempfile::tempdir().unwrap();
     let feed = feed(dir.path());
-    feed.end_channel(42, "rollover");
-    assert_eq!(
-        count(&feed, "SELECT COUNT(*) FROM memory_queue"),
-        0,
-        "no session yet"
-    );
+    let stdout = dir.path().join("job_j3.stdout");
+    std::fs::write(&stdout, STDOUT).unwrap();
+    TraceCapture {
+        traces_dir: Some(feed.traces_dir()),
+        job: Some("j3"),
+    }
+    .before_cleanup(&stdout, &stdout);
     feed.after_turn(&turn("j3", false));
+    assert_eq!(
+        count(
+            &feed,
+            "SELECT COUNT(*) FROM sessions WHERE status = 'active'"
+        ),
+        1
+    );
     feed.end_channel(42, "rollover");
     assert_eq!(
         count(
             &feed,
-            "SELECT COUNT(*) FROM memory_queue WHERE kind = 'end'"
+            "SELECT COUNT(*) FROM sessions WHERE status = 'completed'"
         ),
         1
     );
+    assert_eq!(count(&feed, "SELECT COUNT(*) FROM memory_queue"), 0);
 }

@@ -1,7 +1,12 @@
 //! `SAENGHARNESS_OBS` marker: one self-written observation per turn (docs/designs/obs-marker.md).
 
 use crate::curated::{MarkerAt, json_object_after, take_markers};
-use crate::store::strip_tags;
+use crate::experience::trace::{ToolCall, touched_paths};
+use crate::store::{
+    self, NewObservation, NewSummary, NewToolUse, NewUserPrompt, cap_chars, memory_session_id,
+    now_ms, strip_tags,
+};
+use rusqlite::Connection;
 use serde_json::{Map, Value};
 
 /// The marker word; only a whole line starting with it is taken.
@@ -99,4 +104,200 @@ fn validate(map: &Map<String, Value>) -> Obs {
         facts: list_field(map, "facts", MAX_FACTS, SUMMARY_CHARS),
         files: list_field(map, "files", MAX_FILES, 300),
     })
+}
+
+/// One finished turn to store (docs/designs/obs-marker.md, Capture).
+pub struct TurnRecord<'a> {
+    pub job: &'a str,
+    /// The Discord channel id, as text.
+    pub channel: &'a str,
+    /// The repo key (`""` = no repo bound).
+    pub project: &'a str,
+    pub cwd: Option<&'a str>,
+    pub prompt: &'a str,
+    /// The turn's reply with the marker line already stripped.
+    pub result: &'a str,
+    pub error: bool,
+    /// The turn's tool calls, oldest first.
+    pub calls: &'a [ToolCall],
+    pub obs: &'a Obs,
+    /// Cap of the final answer inside a raw record (`keys::MEMORY_TURN_TEXT_CHARS`).
+    pub turn_text_chars: usize,
+}
+
+/// What [`record_turn`] stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recorded {
+    pub session: String,
+    /// `valid`, `invalid` or `missing`, or `skipped` when nothing was stored.
+    pub marker: &'static str,
+    pub obs_id: Option<i64>,
+}
+
+const PROMPT_CAP: usize = 4000;
+const REQUEST_CAP: usize = 300;
+const RAW_PROMPT_CAP: usize = 600;
+
+fn raw_narrative(t: &TurnRecord<'_>) -> String {
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for call in t.calls {
+        match counts.iter_mut().find(|(n, _)| *n == call.tool_name) {
+            Some(entry) => entry.1 += 1,
+            None => counts.push((&call.tool_name, 1)),
+        }
+    }
+    let tools: Vec<String> = counts.iter().map(|(n, c)| format!("{n} x{c}")).collect();
+    let outcome = if t.error { "error" } else { "done" };
+    format!(
+        "{}\nTools: {}\n{}\nOutcome: {outcome}",
+        cut(t.prompt.trim(), RAW_PROMPT_CAP),
+        tools.join(", "),
+        cut(t.result.trim(), t.turn_text_chars)
+    )
+}
+
+fn tool_text(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Opens the turn's session, stores the prompt, the observation (marker or raw record) with its
+/// summary row, and one `tool_uses` row per call, in one transaction. Logs
+/// `op=memory.obs`; a failed transaction logs `op=memory.obs.record` and returns the error.
+pub fn record_turn(conn: &mut Connection, t: &TurnRecord<'_>) -> rusqlite::Result<Recorded> {
+    let session = memory_session_id(t.channel, t.project);
+    let prompt = cap_chars(t.prompt, PROMPT_CAP);
+    let (read, modified) = touched_paths(t.calls);
+    let now = now_ms();
+    let stored = common::store::write(conn, |tx| {
+        store::create_session_in(tx, &session, &session, t.project, Some(&prompt))?;
+        let prompt_number: i64 = tx.query_row(
+            "SELECT COUNT(*) + 1 FROM user_prompts WHERE memory_session_id = ?1",
+            [&session],
+            |r| r.get(0),
+        )?;
+        store::insert_user_prompt_in(
+            tx,
+            &NewUserPrompt {
+                content_session_id: session.clone(),
+                memory_session_id: session.clone(),
+                project: t.project.to_owned(),
+                prompt_number,
+                prompt_text: prompt.clone(),
+                created_at_epoch: Some(now),
+            },
+        )?;
+        tx.execute(
+            "UPDATE sessions SET status = 'active' WHERE memory_session_id = ?1",
+            [&session],
+        )?;
+        let base = NewObservation {
+            memory_session_id: session.clone(),
+            project: t.project.to_owned(),
+            files_read: read.clone(),
+            prompt_number,
+            created_at_epoch: Some(now),
+            ..Default::default()
+        };
+        let (marker, new_obs) = match t.obs {
+            Obs::Valid(f) => (
+                "valid",
+                Some(NewObservation {
+                    obs_type: f.obs_type.clone(),
+                    title: f.title.clone(),
+                    narrative: Some(f.summary.clone()),
+                    facts: f.facts.clone(),
+                    files_modified: f.files.clone(),
+                    ..base
+                }),
+            ),
+            other if !t.calls.is_empty() => (
+                if matches!(other, Obs::Invalid(_)) {
+                    "invalid"
+                } else {
+                    "missing"
+                },
+                Some(NewObservation {
+                    obs_type: "change".into(),
+                    title: cut(t.prompt.trim().lines().next().unwrap_or(""), TITLE_CHARS),
+                    narrative: Some(raw_narrative(t)),
+                    files_modified: modified.clone(),
+                    ..base
+                }),
+            ),
+            _ => ("skipped", None),
+        };
+        let mut obs_id = None;
+        if let Some(new_obs) = &new_obs {
+            obs_id = store::insert_observation_in(tx, new_obs)?.map(|(id, _)| id);
+        }
+        if let Obs::Valid(f) = t.obs {
+            store::insert_summary_in(
+                tx,
+                &NewSummary {
+                    memory_session_id: session.clone(),
+                    project: t.project.to_owned(),
+                    request: Some(cap_chars(t.prompt, REQUEST_CAP)),
+                    completed: Some(f.summary.clone()),
+                    files_read: read.clone(),
+                    files_edited: f.files.clone(),
+                    prompt_number,
+                    created_at_epoch: Some(now),
+                    ..Default::default()
+                },
+            )?;
+        }
+        for (i, c) in t.calls.iter().enumerate() {
+            let id = if c.tool_use_id.is_empty() {
+                format!("{session}-{prompt_number}-{i}")
+            } else {
+                c.tool_use_id.clone()
+            };
+            store::insert_tool_use_in(
+                tx,
+                &NewToolUse {
+                    tool_use_id: id,
+                    content_session_id: session.clone(),
+                    memory_session_id: session.clone(),
+                    project: t.project.to_owned(),
+                    tool_name: c.tool_name.clone(),
+                    tool_input: tool_text(&c.tool_input),
+                    tool_response: tool_text(&c.tool_response),
+                    cwd: t.cwd.map(str::to_owned),
+                    prompt_number,
+                    observation_id: None,
+                    created_at_epoch: Some(now),
+                },
+            )?;
+        }
+        Ok((marker, obs_id))
+    });
+    match stored {
+        Ok((marker, obs_id)) => {
+            let reason = match t.obs {
+                Obs::Invalid(r) => r.as_str(),
+                _ if marker == "skipped" => "chat-only turn",
+                _ => "",
+            };
+            tracing::info!(
+                op = "memory.obs", marker, reason, job = %t.job, session = %session,
+                obs_id = obs_id.unwrap_or(-1), "memory-obs: turn recorded"
+            );
+            Ok(Recorded {
+                session,
+                marker,
+                obs_id,
+            })
+        }
+        Err(error) => {
+            tracing::error!(
+                op = "memory.obs.record", job = %t.job, session = %session, err = %error,
+                "memory-obs: turn not recorded"
+            );
+            Err(error)
+        }
+    }
 }

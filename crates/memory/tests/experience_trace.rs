@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use memory::experience::trace::{
     FIELD_MAX_CHARS, OBSERVATIONS_PER_TURN, capture_job_trace, keep_days, last_tool_calls,
-    prune_traces, trace_path,
+    prune_traces, touched_paths, trace_path,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -428,4 +428,24 @@ fn content_block_result_falls_back_to_output_and_flattens_parts() {
     let calls = last_tool_calls(dir.path(), "1", OBSERVATIONS_PER_TURN);
     assert_eq!(calls[0].tool_response, json!("via output"));
     assert_eq!(calls[1].tool_response, json!("plain\ntxt\ninner"));
+}
+
+#[test]
+fn touched_paths_split_reads_and_writes_and_normalize() {
+    let call = |name: &str, input: Value| memory::experience::trace::ToolCall {
+        tool_name: name.into(),
+        tool_input: input,
+        tool_use_id: String::new(),
+        tool_response: Value::Null,
+    };
+    let calls = [
+        call("read_files", json!({"paths": ["a\\b.py", "c.py"]})),
+        call("Read", json!({"file_path": "a/b.py"})),
+        call("str_replace", json!({"path": "src//x.rs"})),
+        call("Write", json!({"file_path": "y.rs"})),
+        call("Bash", json!({"command": "ls"})),
+    ];
+    let (read, modified) = touched_paths(&calls);
+    assert_eq!(read, ["a/b.py", "c.py"]);
+    assert_eq!(modified, ["src/x.rs", "y.rs"]);
 }

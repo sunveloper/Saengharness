@@ -1,4 +1,9 @@
-use memory::obs::{MARKER_FORMAT, Obs, take_obs};
+use common::store::{Migrations, open};
+use memory::experience::trace::ToolCall;
+use memory::obs::{MARKER_FORMAT, Obs, TurnRecord, record_turn, take_obs};
+use memory::store::SCHEMA;
+use rusqlite::Connection;
+use serde_json::json;
 
 fn valid(text: &str) -> memory::obs::ObsFields {
     match take_obs(text).1 {
@@ -85,4 +90,125 @@ fn prose_naming_marker_not_taken() {
 #[test]
 fn format_names_marker() {
     assert!(MARKER_FORMAT.contains("SAENGHARNESS_OBS {"));
+}
+
+fn db() -> (tempfile::TempDir, Connection) {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = open(
+        &dir.path().join("memory.db"),
+        &[Migrations {
+            crate_name: "memory",
+            steps: &[SCHEMA],
+        }],
+    )
+    .unwrap();
+    (dir, conn)
+}
+
+fn call(name: &str, input: serde_json::Value) -> ToolCall {
+    ToolCall {
+        tool_name: name.into(),
+        tool_input: input,
+        tool_use_id: String::new(),
+        tool_response: serde_json::Value::Null,
+    }
+}
+
+fn count(conn: &Connection, table: &str) -> i64 {
+    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+        .unwrap()
+}
+
+fn rec<'a>(calls: &'a [ToolCall], obs: &'a Obs) -> TurnRecord<'a> {
+    TurnRecord {
+        job: "j1",
+        channel: "42",
+        project: "proj",
+        cwd: None,
+        prompt: "fix the parser
+please",
+        result: "all fixed",
+        error: false,
+        calls,
+        obs,
+        turn_text_chars: 5,
+    }
+}
+
+#[test]
+fn record_valid_marker_stores_observation_and_summary() {
+    let (_d, mut conn) = db();
+    let calls = [
+        call("Read", json!({"file_path": "a\\b.rs"})),
+        call("Edit", json!({"file_path": "src/x.rs"})),
+    ];
+    let obs = valid_obs();
+    let out = record_turn(&mut conn, &rec(&calls, &obs)).unwrap();
+    assert_eq!(out.marker, "valid");
+    assert!(out.obs_id.is_some());
+    assert_eq!(count(&conn, "observations"), 1);
+    assert_eq!(count(&conn, "summaries"), 1);
+    assert_eq!(count(&conn, "user_prompts"), 1);
+    assert_eq!(count(&conn, "tool_uses"), 2);
+    let (kind, title, narrative, read): (String, String, String, String) = conn
+        .query_row(
+            "SELECT type, title, narrative, files_read FROM observations",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!((kind.as_str(), title.as_str()), ("bugfix", "Fix x"));
+    assert_eq!(narrative, "Fixed x");
+    assert!(read.contains("a/b.rs"), "{read}");
+}
+
+fn valid_obs() -> Obs {
+    take_obs("SAENGHARNESS_OBS {\"title\":\"Fix x\",\"type\":\"bugfix\",\"summary\":\"Fixed x\",\"files\":[\"src/x.rs\"]}").1
+}
+
+#[test]
+fn record_missing_marker_with_tools_stores_a_raw_record() {
+    let (_d, mut conn) = db();
+    let calls = [
+        call("Edit", json!({"file_path": "src/x.rs"})),
+        call("Edit", json!({"file_path": "src/y.rs"})),
+    ];
+    let out = record_turn(&mut conn, &rec(&calls, &Obs::Missing)).unwrap();
+    assert_eq!(out.marker, "missing");
+    assert_eq!(count(&conn, "observations"), 1);
+    assert_eq!(count(&conn, "summaries"), 0);
+    let (title, narrative, modified): (String, String, String) = conn
+        .query_row(
+            "SELECT title, narrative, files_modified FROM observations",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(title, "fix the parser");
+    assert!(narrative.contains("Tools: Edit x2"), "{narrative}");
+    assert!(
+        narrative.contains("all f") && !narrative.contains("all fi"),
+        "{narrative}"
+    );
+    assert!(narrative.contains("done"), "{narrative}");
+    assert!(modified.contains("src/x.rs") && modified.contains("src/y.rs"));
+}
+
+#[test]
+fn record_chat_only_turn_stores_no_observation() {
+    let (_d, mut conn) = db();
+    let out = record_turn(&mut conn, &rec(&[], &Obs::Missing)).unwrap();
+    assert_eq!((out.marker, out.obs_id), ("skipped", None));
+    assert_eq!(count(&conn, "observations"), 0);
+    assert_eq!(count(&conn, "summaries"), 0);
+    assert_eq!(count(&conn, "user_prompts"), 1);
+}
+
+#[test]
+fn record_invalid_marker_with_tools_is_a_raw_record() {
+    let (_d, mut conn) = db();
+    let calls = [call("Bash", json!({"command": "ls"}))];
+    let out = record_turn(&mut conn, &rec(&calls, &Obs::Invalid("x".into()))).unwrap();
+    assert_eq!(out.marker, "invalid");
+    assert_eq!(count(&conn, "observations"), 1);
 }

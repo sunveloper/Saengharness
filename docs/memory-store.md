@@ -41,7 +41,7 @@ context injection read. SQLite store and search modelled on the memory worker.
 - `insert_summary`, `insert_user_prompt`, `insert_tool_use` (idempotent on `tool_use_id`).
 - `*_in` twins (`create_session_in`, `insert_observation_in` -> `Option<(id, fresh)>`,
   `insert_summary_in`, `insert_user_prompt_in`, `insert_tool_use_in`): same SQL inside the
-  caller's transaction, no log; `log_observation` logs after commit. Used by `memory::queue`.
+  caller's transaction, no log; `log_observation` logs after commit. Used by `memory::queue` and `memory::obs::record_turn` (tool_uses rows via `insert_tool_use_in`).
 - `get_observations` / `get_summaries(ids, Order)`: `Relevance` = input order.
 - Rows around an anchor: `SqliteBackend::timeline` (`crates/memory/src/lookup.rs`).
 

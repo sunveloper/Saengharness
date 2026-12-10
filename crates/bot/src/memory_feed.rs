@@ -9,14 +9,15 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use common::config::Settings;
+use common::config::{Settings, keys};
 use common::store::{self, Migrations, StoreError};
 use memory::continuity::{self, ThreadState, TurnEntry};
 use memory::experience::consolidate::{ConsolidateConfig, consolidate};
 use memory::experience::trace::{self, OBSERVATIONS_PER_TURN};
 use memory::experience::{self, Limits, Turn};
+use memory::obs::{Obs, TurnRecord, record_turn};
 use memory::observer::Observer;
-use memory::queue::{self, Queue, TurnFeed, WorkerConfig};
+use memory::queue::{self, Queue, WorkerConfig};
 
 use crate::memory_ui;
 use crate::runner::RunHooks;
@@ -44,6 +45,8 @@ pub struct FinishedTurn<'a> {
     pub state: ThreadState,
     /// The turn's `tokens` record (`RunBackend::take_turn_tokens`); `Null` = none.
     pub tokens: serde_json::Value,
+    /// The turn's `SAENGHARNESS_OBS` marker (`memory::obs::take_obs`); `result` is already clean.
+    pub obs: Obs,
 }
 
 /// The queue plus where the job traces live.
@@ -51,6 +54,7 @@ pub struct Feed {
     queue: Arc<Queue>,
     traces_dir: PathBuf,
     limits: Limits,
+    turn_text_chars: usize,
 }
 
 fn now_s() -> f64 {
@@ -77,6 +81,7 @@ impl Feed {
             queue: Arc::new(queue),
             traces_dir,
             limits: Limits::from_settings(settings),
+            turn_text_chars: settings.int(keys::MEMORY_TURN_TEXT_CHARS, 100, 20_000) as usize,
         })
     }
 
@@ -89,8 +94,8 @@ impl Feed {
     }
 
     /// Experience row and its continuity mirror (`registry_turns` / `registry_sessions`), then the job trace's last
-    /// [`OBSERVATIONS_PER_TURN`] tool calls + the summary request into the queue. Done and error
-    /// turns alike; failures only log.
+    /// [`OBSERVATIONS_PER_TURN`] tool calls and the turn's marker (or raw record) straight into the
+    /// store (`memory::obs::record_turn`, no queue). Done and error turns alike; failures only log.
     pub fn after_turn(&self, t: &FinishedTurn<'_>) {
         let status = if t.error { "error" } else { "done" };
         let turn = Turn {
@@ -146,23 +151,40 @@ impl Feed {
         calls.drain(..calls.len().saturating_sub(OBSERVATIONS_PER_TURN));
         let project = memory_ui::project_of(t.repo).unwrap_or_default(); // silent-ok: no repo means empty project, Option
         let channel = t.channel.to_string();
-        let feed = TurnFeed {
+        let record = TurnRecord {
+            job: t.job_id,
             channel: &channel,
             project: &project,
             cwd: t.repo,
             prompt: t.prompt,
-            last_message: t.result,
+            result: t.result,
+            error: t.error,
             calls: &calls,
+            obs: &t.obs,
+            turn_text_chars: self.turn_text_chars,
         };
-        if let Err(error) = self.queue.enqueue_turn(&feed) {
-            tracing::warn!(job = %t.job_id, channel = t.channel, %error, "memory-feed: turn not queued");
-        }
+        // record_turn logs its own ERROR `op=memory.obs.record`; the turn is unaffected.
+        let _ = self.queue.with(|c| record_turn(c, &record)); // silent-ok: logged inside record_turn
     }
 
     /// Ends every open memory session of `channel` (rollover, `!clear`, thread delete).
     pub fn end_channel(&self, channel: u64, reason: &str) {
-        if let Err(error) = self.queue.enqueue_end(&channel.to_string(), reason) {
-            tracing::warn!(channel, reason, %error, "memory-feed: session end not queued");
+        let prefix = memory::store::memory_session_id(&channel.to_string(), "");
+        let prefix = &prefix[..=prefix.rfind('-').unwrap_or(0)];
+        let ended = self.queue.with(|c| {
+            c.execute(
+                "UPDATE sessions SET status = 'completed'
+                 WHERE status = 'active' AND substr(memory_session_id, 1, ?2) = ?1",
+                rusqlite::params![prefix, prefix.len() as i64],
+            )
+        });
+        match ended {
+            Ok(count) => {
+                tracing::info!(channel, reason, count, "memory-feed: sessions completed")
+            }
+            Err(error) => {
+                tracing::error!(op = "memory.obs.end", channel, reason, err = %error, "memory-feed: session end failed")
+            }
         }
     }
 }

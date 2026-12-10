@@ -2977,6 +2977,13 @@ impl Jobs {
             }
             None => result,
         };
+        // `SAENGHARNESS_OBS` line: stripped from the reply, kept for the memory feed (error
+        // results pass through untouched).
+        let (result, obs) = if is_error_result(&result) {
+            (result, memory::obs::Obs::Missing)
+        } else {
+            memory::obs::take_obs(&result)
+        };
         // `SAENGHARNESS_PREFERENCE` lines: stored, stripped; their cards follow the reply (error
         // results pass through untouched).
         let prefs = self.p.backend.preferences();
@@ -3074,6 +3081,7 @@ impl Jobs {
                             verified,
                             state,
                             tokens,
+                            obs,
                         });
                         if let Some(learning) = learning {
                             handle.spawn(crate::learning::after_turn(learning, out, cid, error));

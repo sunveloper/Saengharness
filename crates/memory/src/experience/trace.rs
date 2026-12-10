@@ -170,6 +170,44 @@ pub fn last_tool_calls(traces_dir: &Path, job_id: &str, n: usize) -> Vec<ToolCal
         .collect()
 }
 
+/// Tools whose path inputs are edits; every other tool with a path input counts as a read.
+const WRITE_TOOLS: [&str; 6] = [
+    "write_file",
+    "str_replace",
+    "Edit",
+    "Write",
+    "MultiEdit",
+    "NotebookEdit",
+];
+
+/// `(read, modified)` paths of a turn's tool calls (input keys `path`, `file_path`, `paths`),
+/// normalized with [`crate::store::normalize_path`], first-seen order, no duplicates.
+pub fn touched_paths(calls: &[ToolCall]) -> (Vec<String>, Vec<String>) {
+    let (mut read, mut modified) = (Vec::new(), Vec::new());
+    for call in calls {
+        let target = if WRITE_TOOLS.contains(&call.tool_name.as_str()) {
+            &mut modified
+        } else {
+            &mut read
+        };
+        let input = &call.tool_input;
+        let mut found: Vec<&str> = Vec::new();
+        for key in ["path", "file_path"] {
+            found.extend(input.get(key).and_then(Value::as_str));
+        }
+        if let Some(Value::Array(items)) = input.get("paths") {
+            found.extend(items.iter().filter_map(Value::as_str));
+        }
+        for path in found.into_iter().filter(|p| !p.trim().is_empty()) {
+            let path = crate::store::normalize_path(path);
+            if !target.contains(&path) {
+                target.push(path);
+            }
+        }
+    }
+    (read, modified)
+}
+
 fn text_of(obj: &Map<String, Value>, keys: &[&str]) -> String {
     keys.iter()
         .find_map(|k| obj.get(*k).and_then(Value::as_str))

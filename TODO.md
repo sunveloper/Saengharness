@@ -7,7 +7,7 @@ result with measured numbers; a fully ticked section moves verbatim to `docs/don
 
 ## Open work — same-turn `SAENGHARNESS_OBS` marker (owner 2026-12-10, design approved: docs/designs/obs-marker.md, base 30c0ef2)
 - [x] OM.1 W1 parser `crates/memory/src/obs.rs` (`Obs`, `take_obs`, `MARKER_FORMAT`) + instruction in `CuratedContext::session_block` when `repo_on` — verify: `cargo test -p memory --test all obs`, `cargo test -p memory --test all curated`. Done 2026-12-10: reviewer pass, `obs` filter 125 passed 0 failed; `curated` pass.
-- [ ] OM.2 W2 capture: `obs::record_turn`, `trace::touched_paths`, `FinishedTurn.obs`, `jobs.rs` strip, `[memory] turn_text_chars` — verify: `cargo test -p memory --test all obs`, `cargo test -p bot --test all memory_feed`, `cargo test -p bot --test all jobs::`.
+- [x] OM.2 W2 capture: `obs::record_turn`, `trace::touched_paths`, `FinishedTurn.obs`, `jobs.rs` strip, `[memory] turn_text_chars` — verify: `cargo test -p memory --test all obs`, `cargo test -p bot --test all memory_feed`, `cargo test -p bot --test all jobs::`. Done 2026-12-10: reviewer pass; memory `obs` 23 passed, bot `jobs::` 171 passed, `memory_feed` pass, `check-config` ok (316 keys).
 - [ ] OM.3 W3 removal: observer, queue, `memory_queue` (migration), observer keys, their tests and `docs/observer.md` — verify: `cargo test -p memory --test all migrations`, `cargo xtask check-config`.
 
 ## Open work — latest upstream tools

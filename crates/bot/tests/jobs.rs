@@ -906,6 +906,16 @@ async fn a_job_reacts_answers_and_records_the_turn() {
     assert!(Pending::new(open(r.tmp.path())).load_all().is_empty());
 }
 
+#[tokio::test]
+async fn the_obs_marker_line_is_stripped_from_the_posted_text() {
+    let r = rig(&["hello owner\nSAENGHARNESS_OBS {\"title\":\"t\",\"summary\":\"s\"}"]);
+    r.jobs.start(job("hi", Some(900)), 0);
+    settle(&r.jobs).await;
+    assert_eq!(r.answer().as_deref(), Some("hello owner"));
+    let transcript = r.jobs.shared().sessions.load_transcript(CID);
+    assert!(!transcript[0].result.contains("SAENGHARNESS_OBS"));
+}
+
 // ---- update drain (docs/update.md) ----
 
 #[tokio::test]
@@ -2932,7 +2942,7 @@ async fn a_finished_job_records_the_threads_pinned_skills() {
 }
 
 #[tokio::test]
-async fn a_finished_job_records_experience_and_queues_the_observer() {
+async fn a_finished_job_records_experience_and_stores_its_turn_without_a_queue_row() {
     let r = rig(&["fixed it"]);
     let feed = with_feed(&r);
     r.jobs.start(job("fix the parser", Some(900)), 0);
@@ -2944,13 +2954,8 @@ async fn a_finished_job_records_experience_and_queues_the_observer() {
         ),
         1
     );
-    assert_eq!(
-        feed_count(
-            &feed,
-            "SELECT COUNT(*) FROM memory_queue WHERE kind = 'summarize'"
-        ),
-        1
-    );
+    assert_eq!(feed_count(&feed, "SELECT COUNT(*) FROM memory_queue"), 0);
+    assert_eq!(feed_count(&feed, "SELECT COUNT(*) FROM user_prompts"), 1);
     // The continuity registry mirrors the same turn (`session_registry.record_turn`).
     assert_eq!(
         feed_count(
@@ -3022,7 +3027,7 @@ async fn clear_ends_the_channel_memory_session() {
     assert_eq!(
         feed_count(
             &feed,
-            "SELECT COUNT(*) FROM memory_queue WHERE kind = 'end'"
+            "SELECT COUNT(*) FROM sessions WHERE status = 'completed'"
         ),
         1
     );
