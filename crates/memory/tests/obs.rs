@@ -1,6 +1,9 @@
 use common::store::{Migrations, open};
 use memory::experience::trace::ToolCall;
-use memory::obs::{MARKER_FORMAT, Obs, TurnRecord, record_turn, take_obs};
+use memory::obs::{
+    MARKER_FORMAT, Obs, TurnRecord, call_shell_skipped, compile_skip_patterns, is_tool_skipped,
+    project_excluded, record_turn, shell_skipped, take_obs,
+};
 use memory::store::SCHEMA;
 use rusqlite::Connection;
 use serde_json::json;
@@ -204,6 +207,91 @@ fn record_chat_only_turn_stores_no_observation() {
     assert_eq!(count(&conn, "observations"), 0);
     assert_eq!(count(&conn, "summaries"), 0);
     assert_eq!(count(&conn, "user_prompts"), 1);
+}
+
+fn s(items: &[&str]) -> Vec<String> {
+    items.iter().map(|i| i.to_string()).collect()
+}
+
+#[test]
+fn tool_skip_list_and_retrieval_tools() {
+    let skip = s(&["TodoWrite", "mcp__a__x"]);
+    assert!(is_tool_skipped("todowrite", &skip));
+    assert!(is_tool_skipped("MCP__A__X", &skip));
+    assert!(
+        !is_tool_skipped("x", &skip),
+        "bare name does not match a qualified entry"
+    );
+    assert!(!is_tool_skipped("Edit", &skip));
+    for n in [
+        "mem_search",
+        "outline",
+        "unfold",
+        "repo-memory__mem_search",
+        "mcp__repo-memory__unfold",
+    ] {
+        assert!(is_tool_skipped(n, &[]), "{n}");
+    }
+    assert!(!is_tool_skipped("outline_x", &[]));
+}
+
+#[test]
+fn shell_skip_is_segment_aware() {
+    let re = compile_skip_patterns(&s(&[
+        "(",
+        r"^\s*(ls|cd|pwd|cat|git status|git diff --stat)\b",
+    ]));
+    assert_eq!(re.len(), 1, "invalid regex ignored");
+    assert!(shell_skipped("ls", &re));
+    assert!(shell_skipped("ls && pwd", &re));
+    assert!(!shell_skipped("cd repo && cargo test", &re));
+    assert!(!shell_skipped("cat f | tee out", &re));
+    assert!(shell_skipped("ls $(x)", &re), "whole command tested");
+    assert!(!shell_skipped("cargo test", &re));
+    assert!(!shell_skipped("ls; rm -rf x", &re));
+    assert!(shell_skipped("ls \"a;b\"", &re), "separator inside quotes");
+    assert!(
+        shell_skipped("ls \"a", &re),
+        "unbalanced quote: whole command"
+    );
+    assert!(!shell_skipped("ls", &[]));
+    let call = call("run_terminal_command", json!({"command": "pwd"}));
+    assert!(call_shell_skipped(&call, &re));
+    assert!(!call_shell_skipped(
+        &self::call("Edit", json!({"command": "pwd"})),
+        &re
+    ));
+}
+
+#[test]
+fn excluded_project_globs() {
+    let g = s(&["*/secret/*", "Org/Private*"]);
+    assert!(project_excluded(&g, "x", Some("C:\\work\\Secret\\app")));
+    assert!(project_excluded(&g, "org/private-repo", None));
+    assert!(!project_excluded(&g, "org/public", Some("C:\\work\\app")));
+    assert!(!project_excluded(&[], "org/private", None));
+}
+
+#[test]
+fn private_only_prompt_stores_nothing() {
+    let (_d, mut conn) = db();
+    let calls = [call("Edit", json!({"file_path": "src/x.rs"}))];
+    let obs = valid_obs();
+    let mut r = rec(&calls, &obs);
+    r.prompt = "<private>my secret</private>";
+    let out = record_turn(&mut conn, &r).unwrap();
+    assert_eq!((out.marker, out.obs_id), ("skipped", None));
+    for t in [
+        "sessions",
+        "user_prompts",
+        "observations",
+        "summaries",
+        "tool_uses",
+    ] {
+        assert_eq!(count(&conn, t), 0, "{t}");
+    }
+    r.prompt = "ok <private>x</private>";
+    assert_eq!(record_turn(&mut conn, &r).unwrap().marker, "valid");
 }
 
 #[test]

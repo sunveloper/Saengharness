@@ -34,12 +34,14 @@ only, no parity (AGENTS.md "Repo memory stays native").
   before `record_turn` (no `tool_uses` row, not in the raw record `Tools:` line, no paths from
   them). `Feed::open` reads the list once.
 - Token effect: saves (shorter raw records and recall hits).
+- Status: done 2026-12-10 (W1).
 
 ### P2 Memory-retrieval tools never recorded
 - Upstream: `shared/memory-retrieval-tools.ts:18` (`isRecursiveMemoryTool`).
 - Change: a fixed list in `obs.rs` (`mem_search`, `outline`, `unfold`, with or without an MCP
   server prefix such as `repo-memory__`), applied with P1; not configurable.
 - Token effect: saves (memory stops recording its own lookups).
+- Status: done 2026-12-10 (W1).
 
 ### P3 Bash command skip patterns
 - Upstream: `shared/shell-command-skip.ts:90` (`isShellCommandSkipped`, regex on the command).
@@ -52,6 +54,7 @@ only, no parity (AGENTS.md "Repo memory stays native").
   backtick, backslash, redirect, subshell or unbalanced quote = do not split, test the whole
   command only. Without it `cd repo && cargo test` would be dropped by the default pattern.
 - Token effect: saves.
+- Status: done 2026-12-10 (W1).
 
 ### P4 Private-only prompt skips the turn
 - Upstream: `services/worker/validation/PrivacyCheckValidator.ts:21`
@@ -62,6 +65,7 @@ only, no parity (AGENTS.md "Repo memory stays native").
   `marker=skipped reason=private`, nothing stored (no prompt, observation, summary or
   `tool_uses` row).
 - Token effect: neutral.
+- Status: done 2026-12-10 (W1).
 
 ### P5 Excluded projects
 - Upstream: `utils/project-filter.ts:76` (`isProjectExcluded`, used at session init and capture).
@@ -70,6 +74,7 @@ only, no parity (AGENTS.md "Repo memory stays native").
   `turn_memory` / recall / read-gate notes return empty for that repo; INFO
   `op=memory.exclude project=` once per session.
 - Token effect: saves (nothing injected for that repo).
+- Status: capture side done 2026-12-10 (W1); inject side W3.
 
 ### P6 Security observation types
 - Upstream: `plugin/modes/code.json` (`security_alert`, `security_note`).

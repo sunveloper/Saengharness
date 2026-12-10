@@ -397,6 +397,10 @@ base_url = ""
 turn_text_chars = 1500
 read_gate = false
 skip_tools = ["ListMcpResourcesTool", "SlashCommand", "Skill", "TodoWrite", "AskUserQuestion"]
+# Regexes on a shell tool call's command; a command (every `&&`/`;`/`|` segment) matching one is not recorded in repo memory. Invalid regex = WARN, ignored.
+skip_bash_patterns = ["^\\s*(ls|cd|pwd|cat|git status|git diff --stat)\\b"]
+# Globs (`*`, `?`, case-insensitive) on the repo key and repo path; a match records no repo memory.
+exclude_projects = []
 
 [craft]
 # The exe carries the patched craft-anything fork; release policy for other bundles is in

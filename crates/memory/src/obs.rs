@@ -172,11 +172,135 @@ fn dash(s: &str) -> &str {
     if s.is_empty() { "-" } else { s }
 }
 
+/// Memory-lookup tools: never recorded (their own lookups are not repo knowledge); fixed.
+const RETRIEVAL_TOOLS: [&str; 3] = ["mem_search", "outline", "unfold"];
+
+/// `true` when a call of `name` is not recorded: a `skip` entry (`[memory] skip_tools`, case-
+/// insensitive, full name) or a memory-retrieval tool with or without an MCP prefix
+/// (`repo-memory__mem_search`, `mcp__repo-memory__mem_search`).
+pub fn is_tool_skipped(name: &str, skip: &[String]) -> bool {
+    let lower = name.trim().to_lowercase();
+    let bare = lower.rsplit("__").next().unwrap_or(&lower);
+    RETRIEVAL_TOOLS.contains(&bare) || skip.iter().any(|s| s.trim().to_lowercase() == lower)
+}
+
+/// Compiles `[memory] skip_bash_patterns`; an invalid regex logs WARN and is ignored.
+pub fn compile_skip_patterns(patterns: &[String]) -> Vec<regex::Regex> {
+    patterns
+        .iter()
+        .filter_map(|p| match regex::Regex::new(p) {
+            Ok(re) => Some(re),
+            Err(err) => {
+                tracing::warn!(op = "memory.skip_bash", pattern = %p, err = %err, "memory-obs: invalid skip pattern ignored");
+                None
+            }
+        })
+        .collect()
+}
+
+/// The command split on `&&`, `||`, `&`, `;`, `|` and newline outside quotes. `None` = do not
+/// split (`$`, backtick, backslash, redirect, subshell or an unbalanced quote): test it whole.
+pub fn shell_segments(cmd: &str) -> Option<Vec<&str>> {
+    if cmd.contains(['$', '`', '\\', '<', '>', '(', ')']) {
+        return None;
+    }
+    let (mut quote, mut start) = (None, 0);
+    let mut out = Vec::new();
+    for (i, c) in cmd.char_indices() {
+        match (quote, c) {
+            (None, '\'' | '"') => quote = Some(c),
+            (Some(q), _) if q == c => quote = None,
+            (None, '&' | '|' | ';' | '\n') => {
+                out.push(&cmd[start..i]);
+                start = i + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    out.push(&cmd[start..]);
+    Some(out)
+}
+
+/// `true` when the shell `cmd` is skipped: every segment (or the whole command, see
+/// [`shell_segments`]) matches one of `patterns`.
+pub fn shell_skipped(cmd: &str, patterns: &[regex::Regex]) -> bool {
+    let hit = |s: &str| patterns.iter().any(|re| re.is_match(s));
+    match shell_segments(cmd) {
+        Some(parts) => {
+            let parts: Vec<&str> = parts.into_iter().filter(|p| !p.trim().is_empty()).collect();
+            !parts.is_empty() && parts.iter().all(|p| hit(p))
+        }
+        None => hit(cmd),
+    }
+}
+
+/// A shell tool call (`run_terminal_command`, `Bash`) whose `command` is skipped.
+pub fn call_shell_skipped(call: &ToolCall, patterns: &[regex::Regex]) -> bool {
+    let name = call.tool_name.to_lowercase();
+    (name == "run_terminal_command" || name == "bash")
+        && call
+            .tool_input
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|c| shell_skipped(c, patterns))
+}
+
+/// Case-insensitive glob (`*` any run, `?` one char) over the whole text.
+fn glob_match(glob: &str, text: &str) -> bool {
+    let (g, t): (Vec<char>, Vec<char>) = (
+        glob.to_lowercase().chars().collect(),
+        text.to_lowercase().chars().collect(),
+    );
+    let (mut gi, mut ti, mut star) = (0, 0, None);
+    while ti < t.len() {
+        if gi < g.len() && g[gi] == '*' {
+            star = Some((gi, ti));
+            gi += 1;
+        } else if gi < g.len() && (g[gi] == '?' || g[gi] == t[ti]) {
+            gi += 1;
+            ti += 1;
+        } else if let Some((sg, st)) = star {
+            gi = sg + 1;
+            star = Some((sg, st + 1));
+            ti = st + 1;
+        } else {
+            return false;
+        }
+    }
+    g[gi..].iter().all(|&c| c == '*')
+}
+
+/// `true` when an `[memory] exclude_projects` glob matches the repo key or the repo path (`\\`
+/// read as `/`).
+pub fn project_excluded(globs: &[String], project: &str, path: Option<&str>) -> bool {
+    let path = path.map(|p| p.replace('\\', "/"));
+    globs.iter().any(|g| {
+        let g = g.trim();
+        !g.is_empty()
+            && (glob_match(g, project) || path.as_deref().is_some_and(|p| glob_match(g, p)))
+    })
+}
+
 /// Opens the turn's session, stores the prompt, the observation (marker or raw record) with its
 /// summary row, and one `tool_uses` row per call, in one transaction. Logs
 /// `op=memory.obs`; a failed transaction logs `op=memory.obs.record` and returns the error.
 pub fn record_turn(conn: &mut Connection, t: &TurnRecord<'_>) -> rusqlite::Result<Recorded> {
     let session = memory_session_id(t.channel, t.project);
+    // Private-only prompt: the whole turn stays out of repo memory.
+    if !t.prompt.trim().is_empty() && strip_tags(t.prompt).trim().is_empty() {
+        tracing::info!(
+            op = "memory.obs", marker = "skipped", reason = "private", job = %t.job,
+            backend = dash(t.backend), model = dash(t.model), "memory-obs: private-only prompt not recorded"
+        );
+        return Ok(Recorded {
+            session,
+            marker: "skipped",
+            obs_id: None,
+        });
+    }
     let prompt = cap_chars(t.prompt, PROMPT_CAP);
     let (read, modified) = touched_paths(t.calls);
     let now = now_ms();

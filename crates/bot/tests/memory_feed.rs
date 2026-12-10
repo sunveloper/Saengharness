@@ -10,7 +10,7 @@ use common::store::Migrations;
 pub const MIGRATIONS: &[Migrations] = &[memory::MIGRATIONS];
 
 const STDOUT: &str = r#"{"type":"system","subtype":"init"}
-{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo test"}}]}}
 {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"a.rs"}]}}
 {"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Read","input":{"file_path":"a.rs"}}]}}
 {"type":"result","result":"done"}
@@ -133,6 +133,74 @@ fn the_threads_active_skills_reach_the_experience_row() {
         .unwrap()
     });
     assert_eq!(skills.as_deref(), Some(r#"["rust-review"]"#));
+}
+
+/// Writes a trace with the given tool_use lines for `job` and returns a feed on `config`.
+fn feed_with(dir: &Path, config: &str, job: &str, tools: &[(&str, &str)]) -> Feed {
+    std::fs::write(dir.join("config.toml"), config).unwrap();
+    let feed = feed(dir);
+    let mut out = String::new();
+    for (i, (name, input)) in tools.iter().enumerate() {
+        out.push_str(&format!(
+            "{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"t{i}\",\"name\":\"{name}\",\"input\":{input}}}]}}}}\n"
+        ));
+    }
+    let stdout = dir.join(format!("job_{job}.stdout"));
+    std::fs::write(&stdout, out).unwrap();
+    TraceCapture {
+        traces_dir: Some(feed.traces_dir()),
+        job: Some(job),
+    }
+    .before_cleanup(&stdout, &dir.join("x.stderr"));
+    feed
+}
+
+#[test]
+fn skip_tools_retrieval_tools_and_bash_patterns_are_not_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let feed = feed_with(
+        dir.path(),
+        "",
+        "j5",
+        &[
+            ("TodoWrite", "{}"),
+            ("repo-memory__mem_search", "{}"),
+            ("Bash", r#"{"command":"ls && pwd"}"#),
+            ("Bash", r#"{"command":"cd r && cargo test"}"#),
+            ("Edit", r#"{"file_path":"a.rs"}"#),
+        ],
+    );
+    feed.after_turn(&turn("j5", false));
+    assert_eq!(count(&feed, "SELECT COUNT(*) FROM tool_uses"), 2);
+    assert_eq!(
+        count(
+            &feed,
+            "SELECT COUNT(*) FROM tool_uses WHERE tool_name = 'Edit'"
+        ),
+        1
+    );
+}
+
+#[test]
+fn excluded_project_records_no_repo_memory_but_keeps_experience() {
+    let dir = tempfile::tempdir().unwrap();
+    let feed = feed_with(
+        dir.path(),
+        "[memory]\nexclude_projects = [\"*/excluded/*\"]\n",
+        "j6",
+        &[("Edit", r#"{"file_path":"a.rs"}"#)],
+    );
+    let mut t = turn("j6", false);
+    t.repo = Some("C:\\work\\Excluded\\app");
+    feed.after_turn(&t);
+    assert_eq!(count(&feed, "SELECT COUNT(*) FROM experience"), 1);
+    for table in ["observations", "tool_uses", "user_prompts", "sessions"] {
+        assert_eq!(
+            count(&feed, &format!("SELECT COUNT(*) FROM {table}")),
+            0,
+            "{table}"
+        );
+    }
 }
 
 #[test]

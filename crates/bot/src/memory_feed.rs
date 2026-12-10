@@ -53,6 +53,9 @@ pub struct Feed {
     traces_dir: PathBuf,
     limits: Limits,
     turn_text_chars: usize,
+    skip_tools: Vec<String>,
+    skip_bash: Vec<regex::Regex>,
+    exclude_projects: Vec<String>,
 }
 
 fn now_s() -> f64 {
@@ -82,6 +85,11 @@ impl Feed {
             traces_dir,
             limits: Limits::from_settings(settings),
             turn_text_chars: settings.int(keys::MEMORY_TURN_TEXT_CHARS, 100, 20_000) as usize,
+            skip_tools: settings.list(keys::MEMORY_SKIP_TOOLS),
+            skip_bash: memory::obs::compile_skip_patterns(
+                &settings.list(keys::MEMORY_SKIP_BASH_PATTERNS),
+            ),
+            exclude_projects: settings.list(keys::MEMORY_EXCLUDE_PROJECTS),
         })
     }
 
@@ -146,8 +154,16 @@ impl Feed {
         for call in &calls {
             crate::feature_usage::hit(&format!("tool:{}", call.tool_name));
         }
+        calls.retain(|c| {
+            !memory::obs::is_tool_skipped(&c.tool_name, &self.skip_tools)
+                && !memory::obs::call_shell_skipped(c, &self.skip_bash)
+        });
         calls.drain(..calls.len().saturating_sub(OBSERVATIONS_PER_TURN));
         let project = memory_ui::project_of(t.repo).unwrap_or_default(); // silent-ok: no repo means empty project, Option
+        if memory::obs::project_excluded(&self.exclude_projects, &project, t.repo) {
+            tracing::info!(op = "memory.exclude", project = %project, job = %t.job_id, "memory-feed: project excluded, turn not recorded");
+            return;
+        }
         let channel = t.channel.to_string();
         let record = TurnRecord {
             job: t.job_id,

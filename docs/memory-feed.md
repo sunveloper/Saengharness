@@ -25,6 +25,12 @@ rows straight into SQLite (`memory::obs::record_turn`). No observer LLM, no queu
    post-turn check settles with the verify verdict.
    - `experience::record_experience` (status `done`/`error`, repo = pending repo path, `verified`).
    - `continuity::record_turn` with the same verdict ([continuity](continuity.md#job-end-m613)).
+   - Filtered before `obs::record_turn` (`Feed::after_turn`): calls of a `[memory] skip_tools`
+     tool, of a memory-retrieval tool (`mem_search`, `outline`, `unfold`, any MCP prefix) or of a
+     shell command matching `[memory] skip_bash_patterns` (segment-aware) are dropped (feature
+     usage still counts them); a repo matching `[memory] exclude_projects` skips `record_turn`
+     (INFO `op=memory.exclude project= job=`). Inside `record_turn`: a prompt that is empty after
+     `strip_tags` (private-only) stores nothing, INFO `marker=skipped reason=private`.
    - `obs::record_turn`: session `memory_session_id(channel, project_of(repo))`, user prompt row
      (prompt_number continues per session), session set `active`, one `tool_uses` row per trace
      call (`last_tool_calls(traces, job, 40)`, no observation link). Valid `SAENGHARNESS_OBS`

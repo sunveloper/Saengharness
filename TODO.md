@@ -6,7 +6,7 @@ to another agent live here, never in `docs/todo.md` (that page is gone). Open ta
 result with measured numbers; a fully ticked section moves verbatim to `docs/done-log.md`.
 
 ## Open work — upstream claude-mem picks (owner 2026-12-10, design approved: docs/designs/memory-upstream-picks.md, base 0fc072d)
-- [ ] UP.1 W1 capture filters P1-P5 (skip_tools, retrieval tools, segment-aware skip_bash_patterns, private-only prompt, exclude_projects capture side) — verify: `cargo test -p memory --test all obs`, `cargo test -p bot --test all memory_feed`, `cargo xtask check-config`.
+- [x] UP.1 W1 capture filters P1-P5 (skip_tools, retrieval tools, segment-aware skip_bash_patterns, private-only prompt, exclude_projects capture side) — done 2026-12-10; `obs` 27 passed, `memory_feed` 7 passed; verify: `cargo test -p memory --test all obs`, `cargo test -p bot --test all memory_feed`, `cargo xtask check-config`.
 - [ ] UP.2 W2 P6 security types, P7 recall recency, P11 budget fit — verify: `cargo test -p memory --test all obs`, `cargo test -p memory --test all inject`.
 - [ ] UP.3 W3 P5 exclude on the inject side — verify: `cargo test -p memory --test all inject`, `cargo test -p bot --test all read_gate`.
 - [ ] UP.4 W4 P8 title dedup + P9 reinforcement — verify: `cargo test -p memory --test all obs`, `cargo test -p memory --test all migrations`.
