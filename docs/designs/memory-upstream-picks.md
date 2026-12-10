@@ -72,7 +72,8 @@ only, no parity (AGENTS.md "Repo memory stays native").
 - Change: `[memory] exclude_projects` (string array of globs on the repo key and repo path,
   default `[]`). A match: `record_turn` not called, `inject::with_session_memory` /
   `turn_memory` / recall / read-gate notes return empty for that repo; INFO
-  `op=memory.exclude project=` once per session.
+  `op=memory.exclude project=` per excluded turn (drift review 2026-12-10: the design said once
+  per session; the code logs each skipped turn in `crates/bot/src/memory_feed.rs`, doc corrected).
 - Token effect: saves (nothing injected for that repo).
 - Status: done 2026-12-10 (W1 capture, W3 inject).
 
