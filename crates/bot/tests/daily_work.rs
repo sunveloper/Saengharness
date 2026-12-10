@@ -4279,6 +4279,36 @@ async fn a_work_turn_runs_as_a_job_so_the_thread_shows_the_progress_card() {
     );
 }
 
+/// The job posts its own reply in the thread; the work loop must not post it a second time.
+#[tokio::test]
+async fn a_job_path_turn_reply_is_not_reposted_by_the_work_loop() {
+    let (_tmp, clone) = repo();
+    let fake = server(auto_board("New", CREATOR));
+    let cfg = auto_cfg(&fake.url, &clone);
+    let host = Arc::new(JobHost {
+        jobs: Mutex::new(Vec::new()),
+        reply: "UNIQUE_JOB_REPLY_TEXT".into(),
+        ran: Mutex::new(0),
+        repo: clone.clone(),
+    });
+    let (_scratch, store) = store();
+    let discord = fake::Fake::new();
+    let work = Work::new(
+        cfg,
+        store.clone(),
+        host.clone(),
+        fake::new_queue(&discord),
+        Some(MAIN),
+    );
+    work.poll_at(true, work::mono_now(), thu()).await;
+    assert_eq!(host.jobs.lock().unwrap().len(), 2, "both turns ran as jobs");
+    let sent = discord.lock().sent_contents().join("\n");
+    assert!(
+        !sent.contains("UNIQUE_JOB_REPLY_TEXT"),
+        "the work loop re-posted a job reply: {sent}"
+    );
+}
+
 /// ROADMAP3 M3: the echo is one caption naming `prompt.md`; no inline copy, no code fence.
 #[test]
 fn prompt_echo_is_one_caption_naming_the_file() {

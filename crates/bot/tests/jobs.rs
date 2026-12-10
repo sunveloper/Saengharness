@@ -2179,6 +2179,36 @@ async fn the_owner_ping_is_a_lone_last_message_after_every_card() {
     );
 }
 
+/// Owner 2026-12-10: a card thread (`!work`, kanban) gets no lone owner ping.
+#[tokio::test]
+async fn no_owner_ping_in_a_card_thread() {
+    let r = rig_owned(&["done"], Some(4242));
+    r.jobs.shared().sessions.set_card(CID);
+    r.jobs.start(job("card work", Some(900)), 0);
+    settle(&r.jobs).await;
+    let state = r.fake.lock();
+    assert!(!state.sent.is_empty(), "job result sent");
+    assert!(
+        !state.sent.iter().any(|(_, m)| m.content == "<@4242>"),
+        "no ping: {:?}",
+        state.sent
+    );
+}
+
+/// A normal thread keeps its lone owner ping.
+#[tokio::test]
+async fn a_normal_thread_still_gets_the_owner_ping() {
+    let r = rig_owned(&["done"], Some(4242));
+    r.jobs.start(job("plain work", Some(900)), 0);
+    settle(&r.jobs).await;
+    let state = r.fake.lock();
+    assert!(
+        state.sent.iter().any(|(_, m)| m.content == "<@4242>"),
+        "ping: {:?}",
+        state.sent
+    );
+}
+
 #[tokio::test]
 async fn a_gate_marker_written_as_a_tag_opens_the_gate() {
     // Job 649cf379 (deepseek, 2026-10-31): `<SAENGHARNESS_GATE>{json}</SAENGHARNESS_GATE>`, body on

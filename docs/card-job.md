@@ -46,7 +46,11 @@ turn. Domain stores stay in their own modules (`work::Store` AzDO rows, `kanban:
   (`work/git.rs::diff_report` vs `kanban_runner::diff_stat`), `!work`/`!kanban` command arms:
   loop shapes, recovery rules and diff outputs differ per domain; merging them changes behaviour.
 
+## Owner ping
+- A job ending in a card thread (`sessions.is_card`, set by `bind`) sends no lone `<@owner>` ping (owner 2026-12-10); other threads keep it ([out](out.md)). `jobs.rs` logs INFO `job: owner ping skipped` `reason="card thread"`.
+
 ## Tests
+- `jobs::no_owner_ping_in_a_card_thread`, `jobs::a_normal_thread_still_gets_the_owner_ping`.
 - `crates/bot/tests/card_job.rs`: `await_turn` done / failed / dropped / timeout kills once /
   panicking kill; `loop_switch` rows; migration carries both old `off` values; fresh db no row.
 - Callers stay pinned by `daily_work::`, `kanban_runner::`, `kanban_host::`, `work_host::`.

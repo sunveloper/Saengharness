@@ -282,7 +282,10 @@ leaves it alone (owner 2026-11-20).
    `Work::workspace_path` (`docs_path` when set, else `repo_path`; the one resolver, also the
    status card's `workspace` line and the `<repository>` cwd note). Turn 0 (new thread only) =
    `dispatch::repo_instruction_prompt(workspace)`, the exact `My Computer` turn (UI language), awaited
-   with `rank_timeout`; its reply is posted, a failed/timed-out turn = WARN `work: workspace turn
+   with `rank_timeout`; its reply is posted ONCE: on the job path (`start_job` Some) the job itself posts it
+   (`Work::turn_posted` returns `posted=true`, the work loop does not `say` it again; the implement reply's
+   `SAENGHARNESS_ALREADY_DONE` marker line stays visible in that post), on the fallback `host.run` path the work loop
+   posts it via `say` (marker stripped by `strip_already_done`); a failed/timed-out turn = WARN `work: workspace turn
    failed` and the card continues. Then triage, then implement. Every turn first posts the prompt the bot sends (`AZDO_SHOW_PROMPT`): one caption line
    (`prompt::echo`: 🤖 **prompt ที่ระบบส่งให้ LLM** — ไฟล์ `prompt.md` แนบมา) with the whole prompt as the
    `prompt.md` attachment — never inline, no code fence, no 1500-char cut (ROADMAP3 M3, 2026-11-24;

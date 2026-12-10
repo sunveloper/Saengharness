@@ -2065,6 +2065,19 @@ impl Work {
 
     /// One backend turn off the async runtime; None (job killed) when it outlives `limit`.
     async fn turn(&self, prompt: String, channel: u64, limit: Duration) -> Option<String> {
+        self.turn_posted(prompt, channel, limit)
+            .await
+            .map(|(r, _)| r)
+    }
+
+    /// As [`Self::turn`], plus whether the reply is already in the thread: the job path posts it
+    /// itself, so the caller must not `say` it again (fallback `host.run` posts nothing).
+    async fn turn_posted(
+        &self,
+        prompt: String,
+        channel: u64,
+        limit: Duration,
+    ) -> Option<(String, bool)> {
         // Owner 2026-11-20: the thread shows the prompt the bot sent, before the turn runs.
         // ROADMAP3 M3: always the whole prompt as `prompt.md` under a one-line caption.
         if self.cfg.show_prompt {
@@ -2091,7 +2104,7 @@ impl Work {
             let (host, kill_id) = (self.host.clone(), job.clone());
             let kill = Box::new(move || host.kill_job(&kill_id));
             return match crate::card_job::await_turn(done, limit, kill).await {
-                TurnOutcome::Done(reply) => Some(reply),
+                TurnOutcome::Done(reply) => Some((reply, true)),
                 TurnOutcome::Failed(reply) => {
                     // The job posted the failure into the thread already.
                     tracing::warn!(channel, job = %job, reply = %reply, "work: turn failed");
@@ -2113,10 +2126,10 @@ impl Work {
         let task =
             tokio::task::spawn_blocking(move || host.run(&backend, &prompt, channel, &job_id));
         match tokio::time::timeout(limit, task).await {
-            Ok(Ok(reply)) => Some(reply),
+            Ok(Ok(reply)) => Some((reply, false)),
             Ok(Err(e)) => {
                 tracing::error!(channel, job = %job, error = %e, "work: turn panicked");
-                Some(format!("❌ backend turn crashed: {e}"))
+                Some((format!("❌ backend turn crashed: {e}"), false))
             }
             Err(_) => {
                 tracing::warn!(channel, job = %job, secs = limit.as_secs(), "work: turn timed out, killing");
@@ -3650,9 +3663,14 @@ impl Work {
             // `t!` prompt), so the model reads the workspace's rules before the triage prompt. A
             // failed turn is not fatal: `<project_docs>` still names the read-only docs.
             let prompt = crate::dispatch::repo_instruction_prompt(Self::workspace_path(&self.cfg));
-            match self.turn(prompt, thread, self.cfg.rank_timeout).await {
-                Some(reply) if !crate::kill_job::is_error_result(&reply) => {
-                    self.say(thread, reply.trim()).await;
+            match self
+                .turn_posted(prompt, thread, self.cfg.rank_timeout)
+                .await
+            {
+                Some((reply, posted)) if !crate::kill_job::is_error_result(&reply) => {
+                    if !posted {
+                        self.say(thread, reply.trim()).await;
+                    }
                 }
                 _ => {
                     tracing::warn!(id = item.id, thread, "work: workspace turn failed");
@@ -4773,7 +4791,10 @@ impl Work {
         if let Some(earlier) = batch.filter(|e| !e.is_empty()) {
             prompt.push_str(&prompt::batch_note(earlier));
         }
-        let Some(reply) = self.turn(prompt, thread, self.cfg.impl_timeout).await else {
+        let Some((reply, mut posted)) = self
+            .turn_posted(prompt, thread, self.cfg.impl_timeout)
+            .await
+        else {
             self.say(
                 thread,
                 &t!(
@@ -4845,10 +4866,13 @@ impl Work {
             )
             .await;
             let answered = self
-                .turn(prompt::answer_prompt(&gate), thread, self.cfg.impl_timeout)
+                .turn_posted(prompt::answer_prompt(&gate), thread, self.cfg.impl_timeout)
                 .await;
             match answered {
-                Some(r) if !crate::kill_job::is_error_result(&r) => reply = r,
+                Some((r, p)) if !crate::kill_job::is_error_result(&r) => {
+                    reply = r;
+                    posted = p;
+                }
                 _ => {
                     self.say(
                         thread,
@@ -4863,8 +4887,11 @@ impl Work {
                 }
             }
         }
-        self.say(thread, prompt::strip_already_done(&reply).trim())
-            .await;
+        // A job-path reply is already in the thread (the job posted it, marker line included).
+        if !posted {
+            self.say(thread, prompt::strip_already_done(&reply).trim())
+                .await;
+        }
         let r = repo.clone();
         let diff = tokio::task::spawn_blocking(move || git::diff_report(&r))
             .await

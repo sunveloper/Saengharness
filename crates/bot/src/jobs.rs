@@ -3725,8 +3725,11 @@ impl Jobs {
         self.post_turn_end_card(&id, ch, is_loop_turn(&job), backend, review_due)
             .await;
         // The job's one owner ping: a lone `<@owner>` after every card and notice above
-        // (owner 2026-11-03); none when the thread is gone.
-        if !delivery.dropped
+        // (owner 2026-11-03); none when the thread is gone, none in a card thread (owner
+        // 2026-12-10: `!work` and kanban card threads carry no @owner tag).
+        if self.shared().sessions.is_card(cid) {
+            tracing::info!(job = %id, channel = cid, reason = "card thread", "job: owner ping skipped");
+        } else if !delivery.dropped
             && let Err(error) = out.ping(ch).await
         {
             tracing::warn!(job = %id, channel = cid, %error, "job: owner ping not sent");
