@@ -33,8 +33,9 @@ rows straight into SQLite (`memory::obs::record_turn`). No observer LLM, no queu
      record (type `change`, title = first prompt line, narrative = prompt + `Tools: name xN` +
      final answer cut to `[memory] turn_text_chars` + outcome); chat-only turn without marker =
      nothing. Paths via `touched_paths`. One transaction: a failure leaves nothing and logs ERROR
-     `op=memory.obs.record job= session= err=` (no retry; INFO
-     `op=memory.obs marker=valid|invalid|missing|skipped reason= job= session= obs_id=`).
+     `op=memory.obs.record job= backend= model= session= err=` (no retry; INFO
+     `op=memory.obs marker=valid|invalid|missing|skipped reason= job= backend= model= session= obs_id=`;
+     empty backend/model log `-`).
 3. Session end (`Feed::end_channel` marks every active session of the channel `completed` directly, prefix
    `saengharness-<channel>-`): claude rollover (`ClaudeEnv::end_memory_session` ->
    `Backends::end_memory_session`, reason `rollover`), `!clear` (`Jobs::clear_reset`, reason

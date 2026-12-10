@@ -109,6 +109,10 @@ fn validate(map: &Map<String, Value>) -> Obs {
 /// One finished turn to store (docs/designs/obs-marker.md, Capture).
 pub struct TurnRecord<'a> {
     pub job: &'a str,
+    /// The backend id (`""` = unknown, logged as `-`).
+    pub backend: &'a str,
+    /// The model name (`""` = unknown, logged as `-`).
+    pub model: &'a str,
     /// The Discord channel id, as text.
     pub channel: &'a str,
     /// The repo key (`""` = no repo bound).
@@ -162,6 +166,10 @@ fn tool_text(v: &Value) -> String {
         Value::String(s) => s.clone(),
         other => other.to_string(),
     }
+}
+
+fn dash(s: &str) -> &str {
+    if s.is_empty() { "-" } else { s }
 }
 
 /// Opens the turn's session, stores the prompt, the observation (marker or raw record) with its
@@ -283,7 +291,8 @@ pub fn record_turn(conn: &mut Connection, t: &TurnRecord<'_>) -> rusqlite::Resul
                 _ => "",
             };
             tracing::info!(
-                op = "memory.obs", marker, reason, job = %t.job, session = %session,
+                op = "memory.obs", marker, reason, job = %t.job,
+                backend = dash(t.backend), model = dash(t.model), session = %session,
                 obs_id = obs_id.unwrap_or(-1), "memory-obs: turn recorded"
             );
             Ok(Recorded {
@@ -294,7 +303,8 @@ pub fn record_turn(conn: &mut Connection, t: &TurnRecord<'_>) -> rusqlite::Resul
         }
         Err(error) => {
             tracing::error!(
-                op = "memory.obs.record", job = %t.job, session = %session, err = %error,
+                op = "memory.obs.record", job = %t.job, backend = dash(t.backend),
+                model = dash(t.model), session = %session, err = %error,
                 "memory-obs: turn not recorded"
             );
             Err(error)

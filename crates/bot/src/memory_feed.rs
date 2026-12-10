@@ -151,6 +151,8 @@ impl Feed {
         let channel = t.channel.to_string();
         let record = TurnRecord {
             job: t.job_id,
+            backend: t.backend,
+            model: t.state.model.as_deref().unwrap_or(""),
             channel: &channel,
             project: &project,
             cwd: t.repo,

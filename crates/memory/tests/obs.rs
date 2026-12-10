@@ -122,6 +122,8 @@ fn count(conn: &Connection, table: &str) -> i64 {
 fn rec<'a>(calls: &'a [ToolCall], obs: &'a Obs) -> TurnRecord<'a> {
     TurnRecord {
         job: "j1",
+        backend: "claude",
+        model: "m1",
         channel: "42",
         project: "proj",
         cwd: None,
