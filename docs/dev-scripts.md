@@ -1220,6 +1220,12 @@ cargo xtask install [--dir <path>] [--config <file> | --new] [--replace-config] 
   `SAENGHARNESS_VENDOR_CHANNEL=pinned` in the install's env forces the pins. Output: one `warning: bot@...: vendored: <tool> <ver> source=latest|cache|pin`
   per tool, plus `vendored: <tool> latest unavailable (<reason>), using <cache|pin> <ver>` on a
   fallback ([craft](craft.md#vendored-tools)).
+- The install build also runs with env `CARGO_PROFILE_RELEASE_INCREMENTAL=true`
+  (`install::INCREMENTAL_ENV`, also `install_linux.rs`; owner 2026-12-11; `[profile.release]` in
+  Cargo.toml unchanged). Every install changes the vendor stamp, so only the bot crate reruns:
+  4m37s without, ~1 min with (43-68 s measured). The first build after the change is a one-time
+  cold rebuild (~9 min); a root config change still rebuilds from `common` (~5 min);
+  `target/release/incremental` grows the target dir (`saengharness-clean` frees it).
 - The release build is capped at `--jobs 4` ([`BUILD_JOBS`], `xtask/src/install.rs`): the default
   one-per-core ran rustc out of memory on a busy machine (2026-11-21, `memory allocation of
   2359312 bytes failed` compiling `harness` with `llama-server` at 22 GB). A rustc OOM prints
@@ -1247,7 +1253,7 @@ cargo xtask install [--dir <path>] [--config <file> | --new] [--replace-config] 
   off. `saengharness vendor extract [--data-dir <dir>] [--force]` runs the same thing by hand.
 - Output: `install: root config: created <file> from config.example.toml`, `install: root config:
   complete <file>` | `repaired <file> (renamed <n>: [harness] -> [anvil]; added <n>: <keys>)`
-  (each part only when it has entries; `install::repair_line`), `install: building release (cold build ~10 min, no output until it ends)` (or `install: building release (incremental, usually under 3 min, no output until it ends)` when `target/release` exists; `install::build_line`), `install: rustc ran out of memory; retrying the build with --jobs 2`,
+  (each part only when it has entries; `install::repair_line`), `install: building release (cold build ~10 min, no output until it ends)` (or `install: building release (incremental, usually about 1 min, no output until it ends)` when `target/release` exists; `install::build_line`), `install: rustc ran out of memory; retrying the build with --jobs 2`,
   `install: copied <exe>`,
   `install: backup <file>`, `install: seeded|kept <config> (autostart on|off)`,
   `install: set <key> = <value>`, `install: started <exe>; check: schtasks /query /tn Saengharness`,

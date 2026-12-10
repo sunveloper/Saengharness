@@ -582,7 +582,11 @@ mod effects {
             let (ok, out) = util::cargo_merged_env(
                 &build_args(jobs),
                 root,
-                &[("CARGO_TARGET_DIR", target_s.as_ref()), (stamp_key, &stamp)],
+                &[
+                    ("CARGO_TARGET_DIR", target_s.as_ref()),
+                    (stamp_key, &stamp),
+                    install::INCREMENTAL_ENV,
+                ],
             )?;
             for l in out.lines() {
                 log.line("DEBUG", &format!("install: cargo: {l}"), false);

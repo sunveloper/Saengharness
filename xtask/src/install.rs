@@ -435,6 +435,12 @@ pub(crate) fn build_env(secs: u64) -> (&'static str, String) {
     (VENDOR_STAMP_VAR, secs.to_string())
 }
 
+/// Env the install build also gets (Cargo.toml `[profile.release]` stays unchanged, so other
+/// release builds are unaffected). Measured 2026-12-11 (16 cores, 32 GB, `--jobs 4`) with a fresh
+/// vendor stamp: off = 4m37s (bot unit 240 s of 277 s); on = first build 9m03s (one time), then
+/// bot-only rebuilds 43-68 s; a touched `crates/common/build.rs` (root config changed) ~5 min.
+pub(crate) const INCREMENTAL_ENV: (&str, &str) = ("CARGO_PROFILE_RELEASE_INCREMENTAL", "true");
+
 /// Unix seconds now (0 on a clock before 1970).
 pub(crate) fn now_secs() -> u64 {
     SystemTime::now()
@@ -446,7 +452,7 @@ pub(crate) fn now_secs() -> u64 {
 fn run_build(root: &Path, jobs: &str) -> Result<(bool, String), String> {
     let build = ["build", "--release", "-p", "saengharness", "--jobs", jobs].map(String::from);
     let (key, value) = build_env(now_secs());
-    util::cargo_merged_env(&build, root, &[(key, &value)])
+    util::cargo_merged_env(&build, root, &[(key, &value), INCREMENTAL_ENV])
 }
 
 /// One `cargo: ` install-log line per output line (`install.ps1` keeps `debug:` off its console).
@@ -537,7 +543,7 @@ pub(crate) fn backup(file: &Path) -> Result<(), String> {
 /// Cold build takes ~10 min; with a `target/release` dir it is incremental.
 fn build_line(release_exists: bool) -> &'static str {
     if release_exists {
-        "install: building release (incremental, usually under 3 min, no output until it ends)"
+        "install: building release (incremental, usually about 1 min, no output until it ends)"
     } else {
         "install: building release (cold build ~10 min, no output until it ends)"
     }
@@ -1072,6 +1078,10 @@ mod tests {
             build_env(1_765_000_000),
             ("SAENGHARNESS_VENDOR_STAMP", "1765000000".to_owned())
         );
+        assert_eq!(
+            INCREMENTAL_ENV,
+            ("CARGO_PROFILE_RELEASE_INCREMENTAL", "true")
+        );
         assert!(now_secs() > 1_700_000_000);
     }
 
@@ -1080,7 +1090,7 @@ mod tests {
         assert!(build_line(false).starts_with("install: building release (cold build ~10 min"));
         assert!(
             build_line(true)
-                .starts_with("install: building release (incremental, usually under 3 min")
+                .starts_with("install: building release (incremental, usually about 1 min")
         );
     }
 
