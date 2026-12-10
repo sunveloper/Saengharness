@@ -80,6 +80,12 @@ impl ApiState {
         }
     }
 
+    /// Globs from `[memory] exclude_projects`: mem_search never returns matching rows.
+    pub fn with_exclude(mut self, globs: Vec<String>) -> Self {
+        self.search = self.search.with_exclude(globs);
+        self
+    }
+
     fn local_host(&self, host: &str) -> bool {
         crate::lan::loopback_host(host, self.port)
     }
@@ -174,7 +180,9 @@ pub fn start_with(
         token: token.clone(),
     });
     tracing::info!(port, "memory-api: listening");
-    let state = Arc::new(ApiState::new(conn, port, token));
+    let state = Arc::new(
+        ApiState::new(conn, port, token).with_exclude(settings.list(keys::MEMORY_EXCLUDE_PROJECTS)),
+    );
     let extra = extra(port);
     let lan_password = settings.str(crate::lan::PASSWORD_KEY);
     let api_secret = settings.str(crate::lan::SECRET_KEY);

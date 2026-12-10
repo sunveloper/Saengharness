@@ -1609,3 +1609,68 @@ fn exact_title_row_ranked_past_the_limit_survives_the_rerank() {
     assert_eq!(first.index.len(), 5);
     assert_eq!(first.index[0].id, target);
 }
+fn mixed() -> Fake {
+    Fake::new()
+        .with_search(|_| {
+            Ok(vec![
+                row("1", Kind::Observation, "Secret/Repo", "Auth hidden"),
+                row("2", Kind::Observation, "p", "Auth visible"),
+            ])
+        })
+        .with_timeline(|a| Ok(vec![a.clone()]))
+}
+
+#[test]
+fn exclude_drops_rows_from_index_and_selection() {
+    let search = engine().with_exclude(vec!["secret/*".into()]);
+    let fake = mixed();
+    let first = search.run(&fake, SCOPE, &json!({"query": "auth"})).unwrap();
+    assert_eq!(ids(&first.index), ["2"]);
+    let err = search
+        .run(
+            &fake,
+            SCOPE,
+            &json!({"continuation": first.continuation, "selectedIds": ["1"]}),
+        )
+        .unwrap_err();
+    assert_eq!(contract(err).0, "invalid_selection");
+}
+
+#[test]
+fn exclude_drops_rows_from_details_in_auto_mode() {
+    let search = engine().with_exclude(vec!["SECRET/REPO".into()]);
+    let result = search
+        .run(&mixed(), SCOPE, &json!({"query": "auth", "mode": "auto"}))
+        .unwrap();
+    assert!(
+        result
+            .observations
+            .iter()
+            .all(|d| d.row.project != "Secret/Repo")
+    );
+    assert_eq!(ids(&result.index), ["2"]);
+}
+
+#[test]
+fn exclude_filters_before_the_limit() {
+    let search = engine().with_exclude(vec!["secret/*".into()]);
+    let fake = Fake::new().with_search(|_| {
+        Ok(vec![
+            row("1", Kind::Observation, "secret/a", "Auth one"),
+            row("2", Kind::Observation, "p", "Auth two"),
+        ])
+    });
+    let r = search
+        .run(&fake, SCOPE, &json!({"query": "auth", "limit": 1}))
+        .unwrap();
+    assert_eq!(ids(&r.index), ["2"]);
+}
+
+#[test]
+fn empty_exclude_keeps_every_row() {
+    let r = engine()
+        .with_exclude(Vec::new())
+        .run(&mixed(), SCOPE, &json!({"query": "auth"}))
+        .unwrap();
+    assert_eq!(ids(&r.index), ["1", "2"]);
+}

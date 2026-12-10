@@ -473,12 +473,79 @@ pub struct MemSearch {
     secret: [u8; 32],
     now: Clock,
     cursors: Mutex<CursorStore>,
+    exclude: Vec<String>,
+}
+
+/// Backend view that drops rows of excluded projects (`[memory] exclude_projects`) so the
+/// engine never sees, ranks, caches or discloses them.
+struct Filtered<'a> {
+    inner: &'a dyn Backend,
+    globs: &'a [String],
+    dropped: std::cell::Cell<usize>,
+}
+
+impl Filtered<'_> {
+    fn excluded(&self, project: &str) -> bool {
+        crate::obs::project_excluded(self.globs, project, None)
+    }
+
+    fn keep(&self, rows: Vec<IndexRow>) -> Vec<IndexRow> {
+        let before = rows.len();
+        let rows: Vec<IndexRow> = rows
+            .into_iter()
+            .filter(|r| !self.excluded(&r.project))
+            .collect();
+        self.dropped.set(self.dropped.get() + before - rows.len());
+        rows
+    }
+}
+
+impl Backend for Filtered<'_> {
+    fn search(
+        &self,
+        query: &str,
+        project: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<IndexRow>, String> {
+        self.inner
+            .search(query, project, limit)
+            .map(|r| self.keep(r))
+    }
+
+    fn timeline(
+        &self,
+        anchor: &IndexRow,
+        depth_before: usize,
+        depth_after: usize,
+    ) -> Result<Vec<IndexRow>, String> {
+        if self.excluded(&anchor.project) {
+            self.dropped.set(self.dropped.get() + 1);
+            return Ok(Vec::new());
+        }
+        self.inner
+            .timeline(anchor, depth_before, depth_after)
+            .map(|r| self.keep(r))
+    }
+
+    fn fetch(&self, refs: &[IndexRow]) -> Result<Vec<Detail>, String> {
+        let allowed = self.keep(refs.to_vec());
+        if allowed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut details = self.inner.fetch(&allowed)?;
+        let before = details.len();
+        details.retain(|d| !self.excluded(&d.row.project));
+        self.dropped
+            .set(self.dropped.get() + before - details.len());
+        Ok(details)
+    }
 }
 
 impl MemSearch {
     pub fn new(secret: [u8; 32]) -> Self {
         Self {
             secret,
+            exclude: Vec::new(),
             now: Box::new(now_ms),
             cursors: Mutex::new(CursorStore::default()),
         }
@@ -494,6 +561,13 @@ impl MemSearch {
     /// Replaces the clock (epoch ms); tests use it to expire cursors.
     pub fn with_clock(mut self, now: impl Fn() -> i64 + Send + Sync + 'static) -> Self {
         self.now = Box::new(now);
+        self
+    }
+
+    /// `[memory] exclude_projects` globs (repo key, case-insensitive); matching rows are never
+    /// disclosed. Empty = no filter.
+    pub fn with_exclude(mut self, globs: Vec<String>) -> Self {
+        self.exclude = globs;
         self
     }
 
@@ -728,6 +802,31 @@ impl MemSearch {
         scope: &str,
         input: &Value,
     ) -> Result<SearchResult, Error> {
+        if self.exclude.is_empty() {
+            return self.run_filtered(backend, scope, input);
+        }
+        let filtered = Filtered {
+            inner: backend,
+            globs: &self.exclude,
+            dropped: std::cell::Cell::new(0),
+        };
+        let out = self.run_filtered(&filtered, scope, input);
+        if filtered.dropped.get() > 0 {
+            tracing::info!(
+                op = "memory.mem_search.exclude",
+                dropped = filtered.dropped.get(),
+                "memory-search: excluded project rows dropped"
+            );
+        }
+        out
+    }
+
+    fn run_filtered(
+        &self,
+        backend: &dyn Backend,
+        scope: &str,
+        input: &Value,
+    ) -> Result<SearchResult, Error> {
         if scope.is_empty() || scope.len() > 2048 {
             return Err(Error::Backend("unbounded search scope".into()));
         }
@@ -744,7 +843,11 @@ impl MemSearch {
             if mode != Mode::Guided {
                 return fail("invalid_input", "Continuations use guided mode.");
             }
-            let state = self.decode(scope, token)?;
+            let mut state = self.decode(scope, token)?;
+            // Globs may have changed since the cursor was issued.
+            state
+                .eligible
+                .retain(|r| !crate::obs::project_excluded(&self.exclude, &r.project, None));
             let original = serde_json::to_value(&state.options).unwrap_or(Value::Null);
             for key in [
                 "query",

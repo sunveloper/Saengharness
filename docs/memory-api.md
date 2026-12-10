@@ -71,6 +71,7 @@ the read-gate hook. Code: `crates/bot/src/{memory_api,mcp_memory,read_gate}.rs`;
 
 ## Read gate (`saengharness hook read-gate <context>`, `read_gate.rs`)
 - `[memory] exclude_projects` match (`read_gate::excluded`, called by `claude_env::read_gate_context`, claude and harness alike): no context file, so no gate and no notes. INFO `op=memory.exclude where=read_gate`.
+- `mem_search` (`MemSearch::with_exclude`, set by `ApiState::with_exclude` from `[memory] exclude_projects`) never discloses rows whose repo key matches a glob: dropped from the index, timeline context, details and continuation `selectedIds` (a selected excluded id answers `invalid_selection`), filtered before `limit`. Repo key only (stored rows carry no path, so path globs never match). INFO `op=memory.mem_search.exclude dropped=<n>` once per call that dropped rows.
 - Claude PreToolUse `Read` hook, registered when `ClaudeEnv::settings_args` wrote
   `<session_dir>/read_gate.json` (`write_context`: needs a granted repo dir and setting
   `MEMORY_READ_GATE`, default false since 2026-11-16 (owner gate B, file guards off; was true):
