@@ -5,6 +5,11 @@ to another agent live here, never in `docs/todo.md` (that page is gone). Open ta
 `- [ ] <id> <task> — verify: <check>`; tick `[x]` in the commit that finishes a task and append the
 result with measured numbers; a fully ticked section moves verbatim to `docs/done-log.md`.
 
+## Open work — same-turn `SAENGHARNESS_OBS` marker (owner 2026-12-10, design approved: docs/designs/obs-marker.md, base 30c0ef2)
+- [x] OM.1 W1 parser `crates/memory/src/obs.rs` (`Obs`, `take_obs`, `MARKER_FORMAT`) + instruction in `CuratedContext::session_block` when `repo_on` — verify: `cargo test -p memory --test all obs`, `cargo test -p memory --test all curated`. Done 2026-12-10: reviewer pass, `obs` filter 125 passed 0 failed; `curated` pass.
+- [ ] OM.2 W2 capture: `obs::record_turn`, `trace::touched_paths`, `FinishedTurn.obs`, `jobs.rs` strip, `[memory] turn_text_chars` — verify: `cargo test -p memory --test all obs`, `cargo test -p bot --test all memory_feed`, `cargo test -p bot --test all jobs::`.
+- [ ] OM.3 W3 removal: observer, queue, `memory_queue` (migration), observer keys, their tests and `docs/observer.md` — verify: `cargo test -p memory --test all migrations`, `cargo xtask check-config`.
+
 ## Open work — latest upstream tools
 - [x] VT1 Verify the upstream installer snapshot: latest by default, `SAENGHARNESS_VENDOR_CHANNEL=pinned` overrides, patched craft-anything unchanged. Verified 2026-12-09 on work branch `2026-12-09-144736`: 38 `bot --lib vendored` tests + 1 `install_build_env_carries_the_vendor_stamp` passed; `cargo check -p bot -p xtask` exit 0. [Verification](docs/craft.md#vendored-tools).
 - [ ] VT2 `crates/bot/src/vendored_build.rs`: write failing checks first for (a) latest REA install failing with pin cache available and (b) `OUT_DIR` with matching version but wrong zip digest. Preserve pin fallback and require matching digest on reuse — verify: `cargo test -p bot --lib vendored_build::tests`.

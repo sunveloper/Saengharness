@@ -97,7 +97,7 @@ context render.
 - Context skipped when the prompt already holds a sentinel (`is_injected`: regex
   `<!-- [a-z]+: fresh-session memory injected -->`, so old-product sentinels count); else
   `context(max - chars(session_block))`.
-- Session block = `MemoryUi::session_block(project)` ([curated-memory](curated-memory.md)).
+- Session block = `MemoryUi::session_block(project)` ([curated-memory](curated-memory.md)). With repo memory on for the thread it ends with `memory::obs::MARKER_FORMAT` (the `SAENGHARNESS_OBS` one-line instruction, after the curated `MARKER_FORMAT`); user-only blocks omit it. Parser: `memory::obs::take_obs` ([obs-marker](designs/obs-marker.md)). The transcript's `INJECTED_PREFIXES` curated entry ends at the curated `MARKER_FORMAT` of the failure-feedback block, not of this session block, so it is unaffected.
 
 ## Settings
 | Key | Default | Range |

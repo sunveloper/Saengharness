@@ -1235,6 +1235,9 @@ impl<'a> Store<'a> {
             format!("{GUIDANCE} {USER_ONLY}")
         });
         parts.push(MARKER_FORMAT.to_string());
+        if repo_on {
+            parts.push(crate::obs::MARKER_FORMAT.to_string());
+        }
         parts.join("\n\n")
     }
 }

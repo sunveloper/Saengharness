@@ -619,7 +619,9 @@ fn session_block_empty_store_still_teaches_the_marker() {
     let block = Store::new(&mut conn, &rows, Some(REPO), &defaults()).session_block();
     assert!(block.starts_with(SESSION_HEADER));
     assert!(!block.contains("USER PROFILE") && !block.contains("MEMORY (your personal notes)"));
-    assert!(block.contains(GUIDANCE) && block.ends_with(MARKER_FORMAT));
+    assert!(block.contains(GUIDANCE) && block.contains(MARKER_FORMAT));
+    assert!(block.ends_with(memory::obs::MARKER_FORMAT));
+    assert!(block.find(MARKER_FORMAT).unwrap() < block.find(memory::obs::MARKER_FORMAT).unwrap());
     assert!(!block.contains("Only target \"user\""));
 }
 
@@ -639,6 +641,10 @@ fn session_block_without_repo_offers_user_only() {
     let (_dir, mut conn) = open_db();
     let rows = FakeRows::default();
     let block = Store::new(&mut conn, &rows, None, &defaults()).session_block();
+    assert!(
+        !block.contains(memory::obs::MARKER_FORMAT),
+        "no repo memory, no OBS line"
+    );
     assert!(block.contains(&format!(
         "{GUIDANCE} Only target \"user\" is available in this thread (no repo is bound, or repo memory is off)."
     )));

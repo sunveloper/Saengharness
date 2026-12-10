@@ -14,6 +14,7 @@ mod inject;
 mod lookup;
 mod mem_search;
 mod migrations;
+mod obs;
 mod observer_chain;
 mod observer_classify;
 mod observer_claude;

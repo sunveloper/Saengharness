@@ -7,6 +7,7 @@ pub mod inject;
 pub mod job_memory;
 pub mod lookup;
 pub mod mem_search;
+pub mod obs;
 pub mod observer;
 pub mod queue;
 pub mod search;
