@@ -409,12 +409,11 @@ pub fn read_gate_context(
     if !settings.bool(READ_GATE_KEY) {
         return String::new();
     }
-    read_gate::write_context(
-        session_dir,
-        repo,
-        &repo_project(repo),
-        memory_api::endpoint(),
-    )
+    let project = repo_project(repo);
+    if read_gate::excluded(settings, &project, repo) {
+        return String::new();
+    }
+    read_gate::write_context(session_dir, repo, &project, memory_api::endpoint())
 }
 
 /// The repo's memory project key (`git:host/owner/repo` or a path key); `""` = no repo.

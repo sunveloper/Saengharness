@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use chrono::Local;
 use common::codegraph;
-use common::config::Settings;
+use common::config::{Settings, keys};
 use common::store::{Db, StoreError};
 use memory::continuity::{CarryoverSettings, PendingJob, maybe_build_carryover};
 use memory::inject::{
@@ -73,10 +73,22 @@ impl MemoryInject {
         inject_max_chars(&self.settings)
     }
 
+    /// The repo-memory project for `repo`: `None` when no repo or `[memory] exclude_projects`
+    /// matches (then context and recall inject nothing; job memory, carry-over, repo map stay).
+    fn repo_memory_project(&self, repo: Option<&str>, at: &str) -> Option<String> {
+        let project = crate::memory_ui::project_of(repo)?;
+        let globs = self.settings.list(keys::MEMORY_EXCLUDE_PROJECTS);
+        if memory::obs::project_excluded(&globs, &project, repo) {
+            tracing::info!(op = "memory.exclude", project = %project, r#where = at, "memory-inject: project excluded");
+            return None;
+        }
+        Some(project)
+    }
+
     /// The prompt suffix for this turn (no leading separator); `""` = nothing to add.
     /// `phase` gets the dashboard phase labels in order.
     pub fn turn_suffix(&self, turn: &Turn<'_>, phase: &dyn Fn(&str)) -> String {
-        let project = crate::memory_ui::project_of(turn.repo);
+        let project = self.repo_memory_project(turn.repo, "turn_suffix");
         let conn = self.db.conn();
         let mut carryover = String::new();
         let mut repo_map = String::new();
@@ -150,7 +162,7 @@ impl MemoryInject {
     /// A fresh CLI session's prompt: worker context (skipped when the turn suffix already
     /// carried it), the curated `session_block`, then `prompt`.
     pub fn session_prefix(&self, prompt: &str, repo: Option<&str>, session_block: &str) -> String {
-        let project = crate::memory_ui::project_of(repo);
+        let project = self.repo_memory_project(repo, "session_prefix");
         let max = self.max();
         let conn = self.db.conn();
         let out = with_session_memory(prompt, session_block, max, |limit| {

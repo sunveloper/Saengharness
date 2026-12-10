@@ -74,7 +74,7 @@ only, no parity (AGENTS.md "Repo memory stays native").
   `turn_memory` / recall / read-gate notes return empty for that repo; INFO
   `op=memory.exclude project=` once per session.
 - Token effect: saves (nothing injected for that repo).
-- Status: capture side done 2026-12-10 (W1); inject side W3.
+- Status: done 2026-12-10 (W1 capture, W3 inject).
 
 ### P6 Security observation types
 - Upstream: `plugin/modes/code.json` (`security_alert`, `security_note`).

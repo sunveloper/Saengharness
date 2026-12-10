@@ -66,6 +66,17 @@ impl Context {
     }
 }
 
+/// `true` when `[memory] exclude_projects` matches this repo: no gate, so no memory notes.
+pub fn excluded(settings: &common::config::Settings, project: &str, repo: Option<&Path>) -> bool {
+    let globs = settings.list(common::config::keys::MEMORY_EXCLUDE_PROJECTS);
+    let path = repo.map(|r| r.to_string_lossy());
+    let hit = memory::obs::project_excluded(&globs, project, path.as_deref());
+    if hit {
+        tracing::info!(op = "memory.exclude", project = %project, r#where = "read_gate", "read-gate: project excluded");
+    }
+    hit
+}
+
 /// Writes `session_dir/read_gate.json` for this turn (no token: see [`hook_env`]); returns its
 /// path, or `""` (no gate) when there is no repo dir or the write failed.
 pub fn write_context(

@@ -46,6 +46,7 @@ context render.
    `"\n\n---\n\n"`.
 
 ## Turn suffix (`turn_memory`)
+- `[memory] exclude_projects` match (`MemoryInject::repo_memory_project`, also in `session_prefix`): project = None for context and recall only, so both are empty; job memory, carry-over, repo map unchanged. INFO `op=memory.exclude project= where=turn_suffix|session_prefix`.
 - Resumed turn: the named jobs' blocks, then recall, `fit_blocks([job, recall], max)`.
 - New thread: `FRESH_SENTINEL`, then `fit_blocks([job, carryover, context, recall, repo_map],
   room)`, joined `"\n\n"`; `room = max - chars(session_block) - chars(FRESH_SENTINEL) - 2`. The

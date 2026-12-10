@@ -16,6 +16,18 @@ const BIG: &str = "class Foo:\n    def add(self, a, b):\n        return a + b\n"
 /// 2100-01-01: newer than any test file.
 const FRESH_MS: i64 = 4_102_444_800_000;
 
+#[test]
+fn an_excluded_repo_gets_no_read_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("config.toml");
+    std::fs::write(&cfg, "[memory]\nexclude_projects = [\"*secret-repo*\"]\n").unwrap();
+    let s = common::config::load(&cfg, |_| None).unwrap();
+    let repo = dir.path().join("Secret-Repo");
+    assert!(read_gate::excluded(&s, "git:x/secret-repo", Some(&repo)));
+    assert!(read_gate::excluded(&s, "", Some(&repo)), "path match");
+    assert!(!read_gate::excluded(&s, "git:x/open", Some(dir.path())));
+}
+
 /// Outlines `.py` files that define something; `max_chars < 60` cuts to "more symbols".
 struct FakeFolds;
 

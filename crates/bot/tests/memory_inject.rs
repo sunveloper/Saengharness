@@ -190,6 +190,55 @@ fn open_survives_a_failing_segmenter_check() {
     assert_eq!(inject.session_prefix("hi", None, ""), "hi");
 }
 
+// ── exclude_projects (P5 inject side) ───────────────────────────────
+
+#[test]
+fn an_excluded_repo_gets_no_context_and_no_recall_but_an_open_one_does() {
+    fake::log_sink();
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("config.toml");
+    std::fs::write(&cfg, "[memory]\nexclude_projects = [\"*excluded-repo*\"]\n").unwrap();
+    let settings = Arc::new(common::config::load(&cfg, |_| None).unwrap());
+    let db = dir.path().join("memory.db");
+    let inject = MemoryInject::open(&db, settings).unwrap();
+    let mut conn = rusqlite::Connection::open(&db).unwrap();
+    let mut paths = Vec::new();
+    for name in ["excluded-repo", "open-repo"] {
+        let p = dir.path().join(name);
+        std::fs::create_dir_all(&p).unwrap();
+        let p = p.to_string_lossy().into_owned();
+        let project = bot::memory_ui::project_of(Some(&p)).expect("a key");
+        memory::store::insert_observation(
+            &mut conn,
+            &memory::store::NewObservation {
+                memory_session_id: format!("s-{name}"),
+                project,
+                obs_type: "discovery".into(),
+                title: "zebra last time".into(),
+                prompt_number: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .expect("stored");
+        paths.push(p);
+    }
+    let mut t = turn(true);
+    t.prompt = "zebra last time";
+    t.repo = Some(&paths[1]);
+    let suffix = inject.turn_suffix(&t, &|_| {});
+    assert!(suffix.contains("zebra last time"), "{suffix}");
+    assert!(suffix.contains("recent context"), "{suffix}");
+    t.repo = Some(&paths[0]);
+    let suffix = inject.turn_suffix(&t, &|_| {});
+    assert!(!suffix.contains("zebra last time"), "{suffix}");
+    assert!(!suffix.contains("recent context"), "{suffix}");
+
+    let prefix = inject.session_prefix("hi", Some(&paths[1]), "");
+    assert!(prefix.contains("recent context"), "{prefix}");
+    assert_eq!(inject.session_prefix("hi", Some(&paths[0]), ""), "hi");
+}
+
 // ── job memory ──────────────────────────────────────────────────────
 
 /// An injector whose db holds one recorded turn (`job`) and its thread's transcript.

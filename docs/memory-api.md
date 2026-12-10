@@ -69,6 +69,7 @@ the read-gate hook. Code: `crates/bot/src/{memory_api,mcp_memory,read_gate}.rs`;
   env from `harness_env`); see [harness](harness.md#memory-tools).
 
 ## Read gate (`saengharness hook read-gate <context>`, `read_gate.rs`)
+- `[memory] exclude_projects` match (`read_gate::excluded`, called by `claude_env::read_gate_context`, claude and harness alike): no context file, so no gate and no notes. INFO `op=memory.exclude where=read_gate`.
 - Claude PreToolUse `Read` hook, registered when `ClaudeEnv::settings_args` wrote
   `<session_dir>/read_gate.json` (`write_context`: needs a granted repo dir and setting
   `MEMORY_READ_GATE`, default false since 2026-11-16 (owner gate B, file guards off; was true):
