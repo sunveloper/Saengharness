@@ -1185,7 +1185,7 @@ Throwaway Node driver (`spikes/agy-compact/`, gitignored; same shape as [agy ACP
 - Recordings in `spikes/claude-mem/rec/` (gitignored): `health.json`, `save.json`, `save_empty_400.json`, `search.json`, `observations.json`, `processing.json`, `context_inject.txt`, `mcp_initialize.json`, `mcp_tools_list.json`, `mcp_search.json`, `thai_recall_raw.json`. Not yet copied to `tests/fixtures/claude_mem/` (CM.1 coder, redact the data-dir path).
 - `~/.claude.json` holds a `claude-mem@inline` entry; not written by this spike (no `install` run), origin unknown.
 
-## Gemini Enterprise streamAssist as an Anvil transport (2026-12-10, paper stage)
+## Gemini Enterprise streamAssist as an Anvil transport (2026-12-10, closed: API dead for the aipass seat, browser path built as [ge-web](ge-web.md))
 Goal: drive the owner's Gemini Enterprise app (web UI `vertexaisearch.cloud.google/us/home/cid/<config-id>`, model picked in the UI: `Gemini 4 Neon`, default `Auto`) through the official API instead of the browser, so Anvil's tool loop can edit local files. Browser driving rejected: AGENTS.md Gemini terms (no scraping/undocumented endpoints).
 - Endpoint (GA in v1, extra fields in v1alpha): `POST https://{loc}-discoveryengine.googleapis.com/v1/projects/{project}/locations/{loc}/collections/default_collection/engines/{engine}/assistants/default_assistant:streamAssist`. `{loc}` = `us` for this app (URL path `/us/`); regional host needed for non-global.
 - Auth: OAuth scope `cloud-platform` or `discoveryengine.assist.readwrite`; IAM `discoveryengine.assistants.assist` on the assistant. Token from `gcloud auth print-access-token` or ADC; no consumer cookie.
@@ -1207,4 +1207,4 @@ Goal: drive the owner's Gemini Enterprise app (web UI `vertexaisearch.cloud.goog
   - Model: host `md-text-button#model-selector-menu-anchor.action-model-selector` (`button "Choose model"`), label `.model-selector-label`; persists across chats. Items (`md-menu-item`): `Auto`, `Gemini 4 Neon`, `Gemini 4 Hydrogen`, `Gemini 4 Carbon`, `Gemini 4 Argon`, `Gemini 3.8 Flash`, `Gemini 3.5 Flash`, `Gemini 3.1 Pro · Preview`.
   - New chat: nav `link "New chat"` (Ctrl+Shift+O). URLs: home `.../us/home/cid/<cid>?csesidx=<n>`, chat `.../cid/<cid>/r/session/<id>?csesidx=<n>` (id after first send).
   - Logged out: host `auth.cloud.google` (`/select-session`, `/submit`) or `de.aipass.net/sign-in`; signed in = `vertexaisearch.cloud.google`.
-- Open: owner IAM on the GE project (an end user of a company tenant may lack `assistants.assist` through the API); `modelId` for `Gemini 4 Neon`; whether the engine rejects a `modelId` outside its allowed list; quota per user; latency per turn (agent grounding adds searches: test with grounding off).
+- Closed (owner 2026-12-10): no admin IAM request, no pay-per-use Vertex; goal is the aipass seat only. API-side questions (`modelId` of `Gemini 4 Neon`, quota) dropped. Live-path open items live in [ge-web](ge-web.md#open-items).

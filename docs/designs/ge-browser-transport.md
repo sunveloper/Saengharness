@@ -1,6 +1,6 @@
 # ge-browser-transport: Anvil over the Gemini Enterprise web UI (aipass seat)
 
-Status: approved 2026-12-10; steps 0-4 done (`ge_web` codec, page, route, provider). Open: D5 `!ge login|status`, step 5 owner live check. Spike record: [spikes](../spikes.md#gemini-enterprise-streamassist-as-an-anvil-transport-2026-12-10-paper-stage).
+Status: approved 2026-12-10; steps 0-4 done (`ge_web` codec, page, route, provider). Open: D5 `!ge login|status`, step 5 owner live check. Spike record: [spikes](../spikes.md#gemini-enterprise-streamassist-as-an-anvil-transport-2026-12-10-closed-api-dead-for-the-aipass-seat-browser-path-built-as-ge-web). Feature doc: [ge-web](../ge-web.md).
 Owner approval for browser driving: gate 2026-12-10 (see AGENTS.md, Gemini Enterprise exception).
 
 ## Why browser

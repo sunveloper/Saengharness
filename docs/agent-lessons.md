@@ -1352,3 +1352,21 @@ this page is only for what bites every task. Append; correct a fact only with "(
   at once), then handover.
 - Push to `main` in place waits for the owner's `shell:push_in_place` card once per thread; the
   remote still prints `Changes must be made through a pull request.` (bypass, see 2026-12-08 entry).
+
+## ge_web build lessons (2026-12-10)
+- gcloud on this machine: `C:/Program Files (x86)/Google/Cloud SDK/google-cloud-sdk/bin/gcloud.cmd`
+  (winget install; not on the hosting bot's PATH until restart). `gcloud auth login` fell back to
+  `--no-browser` with `Failed to start a local webserver ... 8085 and 8184`: WinNAT reserves TCP
+  8081-8380 (`netsh interface ipv4 show excludedportrange protocol=tcp`). Fix: `--no-launch-browser`
+  flow or `net stop winnat && net start winnat` (admin; drops Hyper-V/WSL/Docker net briefly).
+- Workforce-pool login: `gcloud iam workforce-pools create-login-config locations/global/workforcePools/<pool>/providers/<provider> --output-file=<f>`
+  then `gcloud auth login --login-config=<f>`. A gate option's `<placeholder>` text can come back
+  as the owner's answer: check that an id has the real format before using it.
+- Browser recon: a browser sub-agent's long report is cut in the digest (~2000 chars) and the
+  full text is not in `notebook view full`; ask it to resend a <= 1900-char bullet digest.
+- Bot Chrome: brief a browser agent never to close the tab or Chrome when the login lives only in
+  the running CDP process ([ge-web](ge-web.md#login-constraint-troubleshooting-2026-12-10)).
+- Drift reviewer evidence from a `grep` with no match exits 1, so the attestation reads
+  pass-unverified (same as the 2026-12-07 entry); handover then needs `override_reason`.
+- `clippy -p bot --tests -- -D warnings` is red on main from `crates/common/src/efficiency/elide.rs:86`
+  (`too_many_arguments`), not from the changed files; use plain clippy + grep for the touched files.

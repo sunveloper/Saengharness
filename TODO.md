@@ -5,6 +5,11 @@ to another agent live here, never in `docs/todo.md` (that page is gone). Open ta
 `- [ ] <id> <task> — verify: <check>`; tick `[x]` in the commit that finishes a task and append the
 result with measured numbers; a fully ticked section moves verbatim to `docs/done-log.md`.
 
+## Open work — ge_web: Gemini Enterprise web UI as an Anvil provider (owner 2026-12-10, design approved: docs/designs/ge-browser-transport.md)
+- [x] GW1-GW4 recon, codec, page driver, `/ge/v1` route + config + provider + docs. Done 2026-12-10: commits `dfc6640`..`d2900f8` on `origin/main`; `cargo test -p bot --test all ge_web` 21 passed, `backend_taxonomy` 10 passed. [ge-web](docs/ge-web.md).
+- [ ] GW5 Live check: bot Chrome logged in (LINE), `ge_web = true`, one Anvil thread on `ge_neon` edits a scratch file; record tool_call compliance and stop-button behaviour in docs/ge-web.md — verify: the scratch file changed and the thread shows the tool calls.
+- [ ] GW6 Design D5 `!ge login` (open bot Chrome on `[ge_web] url`, never kill a running one) and `!ge status` (tab, logged in, model chip, queue), `t!(th,en)` text — verify: `cargo test -p bot --test all ge_web`.
+
 ## Open work — latest upstream tools
 - [x] VT1 Verify the upstream installer snapshot: latest by default, `SAENGHARNESS_VENDOR_CHANNEL=pinned` overrides, patched craft-anything unchanged. Verified 2026-12-09 on work branch `2026-12-09-144736`: 38 `bot --lib vendored` tests + 1 `install_build_env_carries_the_vendor_stamp` passed; `cargo check -p bot -p xtask` exit 0. [Verification](docs/craft.md#vendored-tools).
 - [ ] VT2 `crates/bot/src/vendored_build.rs`: write failing checks first for (a) latest REA install failing with pin cache available and (b) `OUT_DIR` with matching version but wrong zip digest. Preserve pin fallback and require matching digest on reuse — verify: `cargo test -p bot --lib vendored_build::tests`.
