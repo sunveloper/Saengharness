@@ -1,6 +1,6 @@
 # ge-browser-transport: Anvil over the Gemini Enterprise web UI (aipass seat)
 
-Status: proposed 2026-12-10. Spike record: [spikes](../spikes.md#gemini-enterprise-streamassist-as-an-anvil-transport-2026-12-10-paper-stage).
+Status: approved 2026-12-10; steps 0-4 done (`ge_web` codec, page, route, provider). Open: D5 `!ge login|status`, step 5 owner live check. Spike record: [spikes](../spikes.md#gemini-enterprise-streamassist-as-an-anvil-transport-2026-12-10-paper-stage).
 Owner approval for browser driving: gate 2026-12-10 (see AGENTS.md, Gemini Enterprise exception).
 
 ## Why browser
@@ -31,7 +31,7 @@ Owner approval for browser driving: gate 2026-12-10 (see AGENTS.md, Gemini Enter
 ### D1 Route `bot::ge_web` (new module, pattern of `grok_api`)
 - `POST /ge/v1/chat/completions` (stream and non-stream; stream = one content chunk + finish + `[DONE]` through `api_proxy::openai::chunk`), `GET /ge/v1/models` (one entry: `gemini-4-neon`).
 - Guard: `api_proxy::guarded(router, ProxyGuard{lan: false, op: "ge_web"})`, loopback only.
-- Config: `[saengharness] ge_web = false` (off by default), `[ge_web] url` (the owner's `.../home/cid/<id>` URL), `model_label = "Gemini 4 Neon"`, `answer_timeout_secs = 600`, `min_gap_ms = 1500`. Keys via `keys::`, defaults in `config.example.toml`.
+- Config: `[saengharness] ge_web = false` (off by default), `[ge_web] url` (the owner's `.../home/cid/<id>` URL), `model_label = "Gemini 4 Neon"`, `answer_timeout_s = 600`, `min_gap_ms = 1500`. Keys via `keys::`, defaults in `config.example.toml`.
 
 ### D2 Browser driver `ge_web::page`
 - Uses the bot's own Chrome (`[browser] own_chrome`, profile `<data>/browser-profile`) through the existing CDP client in the harness browser crate; one dedicated tab pinned to `[ge_web] url`.
@@ -64,7 +64,7 @@ Owner approval for browser driving: gate 2026-12-10 (see AGENTS.md, Gemini Enter
 5. Live check by the owner: one Anvil thread on the profile edits a scratch file.
 
 ## Verification
-- `cargo test -p bot --test ge_web_codec`, `--test ge_web_page`, `--test ge_web_route` (names fixed when the coder creates them).
+- `cargo test -p bot --test all ge_web` (modules `ge_web_codec`, `ge_web_page`, `ge_web_route` in the aggregated `all` target).
 - `cargo xtask check-config` (new keys).
 - Live: step 5, report the turn and the edited file.
 
