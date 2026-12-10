@@ -6,7 +6,7 @@ to another agent live here, never in `docs/todo.md` (that page is gone). Open ta
 result with measured numbers; a fully ticked section moves verbatim to `docs/done-log.md`.
 
 ## Open work — claude-mem via MCP (owner 2026-12-10, design approved: docs/designs/claude-mem-mcp.md, base `bd8fe97`)
-- [ ] CM.0 spike: owner installs pinned claude-mem (npm latest 17.3.2) + Bun 1.4.5; record `health`, `memory/save`, `context/inject`, MCP `tools/list` + `search` into `tests/fixtures/claude_mem/` (redacted); confirm `save` queues no LLM; Thai recall set hit@5 >= 0.8 — verify: dated entry in `docs/spikes.md`.
+- [x] CM.0 spike: owner installs pinned claude-mem (npm latest 17.3.2) + Bun 1.4.5; record `health`, `memory/save`, `context/inject`, MCP `tools/list` + `search` into `tests/fixtures/claude_mem/` (redacted); confirm `save` queues no LLM; Thai recall set hit@5 >= 0.8 — verify: dated entry in `docs/spikes.md`. Done 2026-12-10: worker 17.3.2 on 37777, 12 saves 0 LLM calls after settings off-list (first boot spent one Claude call: default settings), Thai hit@5 20/20 unsegmented, MCP 19 tools; `/api/context/inject` ignores manual saves. Design revision 4 proposed (R4.1-R4.7). Fixtures still in `spikes/claude-mem/rec/`, copy in CM.1.
 - [ ] CM.1 client + keys + `SAENGHARNESS_OBS` marker (design step 1) — verify: `cargo test -p memory --test all claude_mem obs_marker`.
 - [ ] CM.2 Anvil + shared capture/injection (step 2) — verify: `cargo test -p bot --test all memory_feed memory_inject mcp_memory`, `cargo test -p harness --test all host_tools`.
 - [ ] CM.3 claude backend MCP entry + plugin detection (step 3).

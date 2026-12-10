@@ -143,6 +143,16 @@ Facts come from two read-only surveys (repo map; upstream v17.3.1 docs + source)
 7. Upstream churn (v17, docs lag): pinned version + fixture contract tests.
 8. Telemetry / hosted observer: documented as off; startup logs effective values.
 
+## Step 0 results and revision 4 (2026-12-10, proposed)
+Evidence: [spikes](../spikes.md#claude-mem-1732-worker-token-free-save-2026-12-10-design-claude-mem-mcp-step-0). Changes to the design above:
+- R4.1 Thai: upstream FTS already finds Thai words and substrings (20/20 hit@5, no segmentation). Drop the segmented copy and `segment.rs`; all of native `search.rs` goes in step 5.
+- R4.2 Injection: `/api/context/inject` ignores `manual-*` sessions (always `No previous sessions found.` for our saves). The bot renders the index itself from `GET /api/observations?project=<identity>&limit=<n>` (id, time, type, title; upstream legend shape), wrapped in `<claude-mem-context>`, same `inject_max_chars` cap.
+- R4.3 Worker settings: a fresh data dir defaults to observer on, work-view auto refresh, tier routing, auto update, Chroma, telemetry, cloud sync ws; the first boot spent a Claude call (`Agent run (scheduled)` with the owner's OAuth token). Env vars do not override `settings.json`. The bot owns its data dir (`keys::MEMORY_CLAUDE_MEM_DATA_DIR`, default `<data>/claude-mem`), writes the off-list from the spike into `settings.json` before every start (rewrites drift, INFO `op=claude_mem.settings fixed=<keys>`), port from `keys::MEMORY_CLAUDE_MEM_URL`.
+- R4.4 Start: `claude-mem start` needs `claude-mem install`, which wires hooks into Claude Code. Never run it. The bot starts `bun <plugin>/scripts/worker-service.cjs` with `CLAUDE_MEM_DATA_DIR`, and the MCP server as `node <plugin>/scripts/mcp-server.cjs` with the same env. `<plugin>` = `<npm root -g>/claude-mem/plugin`, resolved at startup.
+- R4.5 Install (owner 2026-12-10: the installer installs every dependency): `cargo xtask install` runs `npm i -g --allow-scripts=bun bun@<pin> claude-mem@<pin>` and `bun install --production` in `<plugin>` when the version differs; follows the latest-release policy for vendored tools with the pin as fallback ([vendored tools](../craft.md#vendored-tools)).
+- R4.6 Record shape: `/api/memory/save` is `.strict()` (`text, title, project, metadata, cwd` only) and maps nothing from `metadata` to columns (`type` is always `discovery`). Marker `type`, `facts`, `files` go into `text` as labelled lines plus `metadata`; body sent as UTF-8 JSON.
+- R4.7 Tool allow-list default: `search,timeline,get_observations,save_memory` stays (19 tools upstream; corpus/review/smart_* tools are not exposed).
+
 ## Implementation plan
 0. Spike (no tracked code): install pinned claude-mem on Windows; record `health`, `memory/save`,
    `context/inject`, MCP `tools/list` + `search` into `tests/fixtures/claude_mem/` (redacted);
