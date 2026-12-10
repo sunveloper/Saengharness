@@ -4432,6 +4432,73 @@ async fn a_work_turn_runs_as_a_job_so_the_thread_shows_the_progress_card() {
     );
 }
 
+/// A job host whose implement turn trips the rejecting hook and whose hook-fix turn clears it.
+struct HookJobHost {
+    repo: PathBuf,
+}
+
+impl WorkHost for HookJobHost {
+    fn run(&self, _backend: &str, _prompt: &str, _channel: u64, _job: &str) -> String {
+        "the run path".into()
+    }
+
+    fn start_job(
+        &self,
+        _channel: u64,
+        prompt: &str,
+    ) -> Option<(String, tokio::sync::oneshot::Receiver<(bool, String)>)> {
+        let mut reply = "READY";
+        if prompt.contains("git hook rejected the bot's `git commit`") {
+            std::fs::remove_file(self.repo.join(".hook-marker")).unwrap();
+            reply = "FIXED-MARKER";
+        } else if bot::dispatch::pending_repo_path(prompt).is_none() {
+            std::fs::write(self.repo.join("apps/api/made.txt"), "code\n").unwrap();
+            std::fs::write(self.repo.join(".hook-marker"), "").unwrap();
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tx.send((false, reply.into())).ok()?;
+        Some(("job".into(), rx))
+    }
+
+    fn prepare_session(&self, _channel: u64) -> Result<PathBuf, String> {
+        Ok(std::env::temp_dir())
+    }
+
+    fn bind_thread(&self, _thread: u64, _backend: &str, _repo: &str) {}
+
+    fn kill_job(&self, _job: &str) {}
+}
+
+/// The hook-fix turn runs as a job that posts its own reply; the work loop must not repost it.
+#[tokio::test]
+async fn a_job_path_hook_fix_reply_is_not_reposted_by_the_work_loop() {
+    let (_tmp, clone) = repo();
+    install_rejecting_hook(&clone);
+    let fake = server(auto_board("New", CREATOR));
+    let cfg = auto_cfg(&fake.url, &clone);
+    let host = Arc::new(HookJobHost {
+        repo: clone.clone(),
+    });
+    let (_scratch, store) = store();
+    let discord = fake::Fake::new();
+    let work = Work::new(
+        cfg,
+        store.clone(),
+        host,
+        fake::new_queue(&discord),
+        Some(MAIN),
+    );
+    work.poll_at(true, work::mono_now(), thu()).await;
+    let row = store.get(42).expect("row stored");
+    assert_eq!(row.status, work::CODES_REVIEW, "{row:?}");
+    let sent = discord.lock().sent_contents().join("\n");
+    assert!(sent.contains("(รอบ 1/1)"), "the fix round ran: {sent}");
+    assert!(
+        !sent.contains("FIXED-MARKER"),
+        "the work loop re-posted the hook-fix job reply: {sent}"
+    );
+}
+
 /// The job posts its own reply in the thread; the work loop must not post it a second time.
 #[tokio::test]
 async fn a_job_path_turn_reply_is_not_reposted_by_the_work_loop() {

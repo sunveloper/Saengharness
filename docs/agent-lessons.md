@@ -1272,7 +1272,8 @@ this page is only for what bites every task. Append; correct a fact only with "(
   The `say` dates from before work turns became jobs (2026-11-20).
 - Fix (`e5245a6`): `Work::turn_posted` returns `(reply, posted)`; turn 0, implement and the gate
   answer loop `say` only when `posted` is false (fallback `host.run`). Test in `daily_work.rs`.
-- Open: `hook_fix_round` still `say`s the fix-turn reply (TODO WD1).
+- `hook_fix_round` got the same fix 2026-12-10 (TODO WD1, test
+  `a_job_path_hook_fix_reply_is_not_reposted_by_the_work_loop`).
 - Lesson: before a caller posts a turn's reply, check whether the turn ran as a job; a job posts its
   own answer. Grep `self.say(.*reply` after any new `start_job` path.
 

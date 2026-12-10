@@ -1993,15 +1993,17 @@ impl Work {
         )
         .await;
         let reply = self
-            .turn(
+            .turn_posted(
                 prompt::hook_fix_prompt(repo, command, output),
                 thread,
                 self.cfg.impl_timeout,
             )
             .await;
         match reply {
-            Some(r) if !crate::kill_job::is_error_result(&r) => {
-                self.say(thread, r.trim()).await;
+            Some((r, posted)) if !crate::kill_job::is_error_result(&r) => {
+                if !posted {
+                    self.say(thread, r.trim()).await;
+                }
                 true
             }
             _ => {
