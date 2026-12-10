@@ -74,6 +74,7 @@ mod gate;
 mod gate_card;
 mod gate_remind;
 mod ge_web_codec;
+mod ge_web_page;
 mod git_bash_install;
 mod git_guard;
 mod goal;

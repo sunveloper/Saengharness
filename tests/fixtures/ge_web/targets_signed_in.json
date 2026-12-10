@@ -1,0 +1,5 @@
+[
+  {"id": "T0", "type": "page", "title": "New Tab", "url": "chrome://newtab/", "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/T0"},
+  {"id": "T1", "type": "page", "title": "Gemini Enterprise", "url": "https://vertexaisearch.cloud.google/us/home/cid/example-cid?csesidx=0", "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/T1"},
+  {"id": "S1", "type": "service_worker", "title": "sw", "url": "https://vertexaisearch.cloud.google/sw.js", "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/S1"}
+]

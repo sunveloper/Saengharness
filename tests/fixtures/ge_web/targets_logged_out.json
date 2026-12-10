@@ -1,0 +1,4 @@
+[
+  {"id": "T0", "type": "page", "title": "Sign in", "url": "https://auth.cloud.google/select-session", "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/T0"},
+  {"id": "T1", "type": "page", "title": "Sign in", "url": "https://de.aipass.net/sign-in", "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/T1"}
+]
