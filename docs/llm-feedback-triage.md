@@ -766,6 +766,21 @@ Snapshot 5 ids. Confirmed = read in code on `0ea15d0`.
   - #24: pipefail strictness is correct; the reviewer's own pipe. #33: covered by item 8.
   - #35 #47: low value.
 
+### 33. saengharness 2026-12-10 rows #1-#13 (build .121321) — DONE 2026-12-10 (main `4bd2aa6`)
+Design [feedback-1210-fixes](designs/feedback-1210-fixes.md). Confirmed = read in code on `97b4496`.
+- Fixed: #1 (shell passes hook-only `SAENGHARNESS_HOOK_IN_PLACE`, not `SAENGHARNESS_WORKSPACE`; the
+  row's "scrub every SAENGHARNESS_* var" fix would have broken the in-place check-branch exception);
+  #2 (no approved design = no drift review, in place too, owner gate 2026-12-10; the row's other claim
+  is wrong: `handover_blocker` already skips drift items, a drift item needs no accept); #9 #10
+  (not-found error: literal `\n` hint + `File EOL:`; no auto-unescape, a guess could edit the wrong
+  place); #8 #13 (`-r` no-op, `-o` explicit error, description line); #11 (warning per missing
+  concrete `files.write` path; no refusal, new files are legal; no auto-widened scope);
+  #6 #7 (read_files description names the outline; no gate opt-out, it would always be taken).
+- Rejected: #3 (write_file is create-or-replace by contract; an overwrite flag breaks callers);
+  #4 (str_replace already returns `replaced` line numbers; the model wrote a wrong newString);
+  #5 #12 (`recover_string_replacements` already parses JSON strings and leaked `"oldString">`
+  markup, `old_string`/`new_string` already aliases; more guessing risks wrong edits).
+
 ## Owner call
 - Item 29 #2/#4: an owner-approved one-off source write by the orchestrator (an approval-card key
   for `write_file`/`str_replace` on one path). Today code goes to a coder only; open-shell D3 kept it.

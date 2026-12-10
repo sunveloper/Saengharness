@@ -291,6 +291,8 @@ cargo xtask check-config
   `use keys::NAME`, an unlisted one with `config key NAME is not in config.example.toml`.
   `env::var("NAME")` / `env::var_os("NAME")` with a section prefix fails unless NAME is listed or
   `// config-ok: <reason>` is on its line or the line above (child env, marker, not a setting).
+  A comment above a multi-line call does not cover reads two or more lines down: put a trailing
+  `// config-ok:` on each `env::var` line (hit 2026-12-10, `check_branch.rs::in_place`).
 - Ceiling: text match only; `env::var(CONST)` and getters taking a non-`keys::` value are not seen.
 - Output: fail, exit 1, one line per site: `<path>:<line>: <message> (docs/dev-scripts.md#check-config)`.
   Pass, exit 0: `check-config ok: <n> files, <m> keys` (2026-10-25: 254 files, 165 keys). Exit 2:
@@ -464,7 +466,7 @@ cargo xtask check-push     # .githooks/pre-push, git's push lines on stdin
   Known limit: the env is a convention, not a secret; a shell that sets it by hand passes the
   hook. The harness push card (`shell:push_in_place`) is the hard gate.
   Fixed 2026-12-08 (gap observed 2026-12-07): the harness shell's `terminal::scrub_env` drops every
-  `SAENGHARNESS_` var not in `KEPT_ENV_VARS`; `SAENGHARNESS_WORKSPACE` is now in that list, so an agent's
+  `SAENGHARNESS_` var not in `KEPT_ENV_VARS`; `SAENGHARNESS_WORKSPACE` was added to that list (superseded 2026-12-10, below), so an agent's
   `git commit` hook sees the env (history: [lesson](agent-lessons.md#in-place-commit-on-main-refused-the-harness-shell-scrubs-saengharness_workspace-2026-12-07)).
   Changed 2026-12-10: `scrub_env` no longer keeps `SAENGHARNESS_WORKSPACE` (test binaries read it as in-place mode); when the parent is
   `in_place` it sets the hook-only `SAENGHARNESS_HOOK_IN_PLACE=1` (`terminal::HOOK_IN_PLACE_ENV`), and `check-branch`/`check-push` treat

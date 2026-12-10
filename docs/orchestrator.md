@@ -1143,8 +1143,10 @@ Phase 2 of [thread-settings](designs/thread-settings.md) (P0-P10, built 2026-12-
 - Non-git thread repo in place: `on_owner_turn_at` stores no `base_tree` (INFO `orchestrator.workspace` reason=not a git repo, no ERROR); `in_place_notice` says the folder is not a git repo instead of `committed: no` (INFO `orchestrator.handover`).
 - Env: `bot::harness::orchestrator_env` passes `SAENGHARNESS_WORKSPACE=in_place|worktree`
   (`WORKSPACE_ENV`) to every harness turn, orchestrator and base3; children inherit it;
-  the harness shell keeps it (`terminal` KEPT_ENV_VARS), so a hook run by an agent's `git commit` sees it and
-  `check-branch` applies the in-place exception ([check-branch](dev-scripts.md#check-branch)). Harness reader `shell_guard::in_place()` = `common::rule_hook::in_place()`; test seam
+  the harness shell drops it from commands and sets the hook-only `SAENGHARNESS_HOOK_IN_PLACE=1`
+  (`terminal::HOOK_IN_PLACE_ENV`, since 2026-12-10: test binaries read `SAENGHARNESS_WORKSPACE` as
+  in-place mode), so a hook run by an agent's `git commit` still applies the in-place exception
+  ([check-branch](dev-scripts.md#check-branch)). Harness reader `shell_guard::in_place()` = `common::rule_hook::in_place()`; test seam
   `shell_guard::in_place_for_test` (also seen by R7). `shell_guard::shared_tree()` =
   `main_only() || in_place()`: child leaves changes uncommitted, diff base = tree snapshot
   (`brief::diff_facts`, `agents.rs` `main_only_line` coder text `Leave changes uncommitted: never

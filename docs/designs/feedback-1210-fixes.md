@@ -68,3 +68,18 @@ thread; rows #3, #4, #5, #12 rejected (behaviour by design or already recovered 
 - `cargo test -p xtask check_branch` for W5.
 - W5 acceptance: in this in-place thread, `cargo test -p common --test all rule_hook_r7` with no
   `env -u` prefix passes (10 tests that fail today).
+
+## Outcome
+- Done 2026-12-10, one commit on main `4bd2aa6` (in place, unpushed at handover). Drift review: pass
+  (nits only: message reads `File EOL: lf.` not `file eol: lf`; D3 hint fires only when the
+  unescaped text exists in the file; `HOOK_IN_PLACE_ENV` lives in `crates/harness/src/tools/terminal.rs`).
+- Filtered runs (with `env -u SAENGHARNESS_WORKSPACE -u SAENGHARNESS_ORCH_MAIN_ONLY`):
+  `code_search` 7, `tools_files` 50, `drift`+`notebook::` 24, `tools_agents` 75, `tools_exec` 63,
+  `cargo test -p xtask check_branch` 7; all 0 failed. Full suite not run.
+- Symbols: `edit.rs::not_found(old, content)` + `process_str_replace` appends `File EOL:`;
+  `agents.rs::missing_write_warnings` (INFO `op=agent.brief.missing_write_path`);
+  `notebook::drift_verdict` early return on empty `base_sha` (INFO `op=notebook.handover drift=not_needed`);
+  `check_branch::in_place_from(workspace, hook_marker)`.
+- Pre-commit `check-config` rejected the multi-line `env::var` reads in `check_branch.rs::in_place`
+  (comment above did not cover them); fixed with trailing `// config-ok:` per line.
+- Unverified: G1 in a live shell (this thread's shell runs the old binary): TODO FB1.

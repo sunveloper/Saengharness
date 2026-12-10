@@ -1280,6 +1280,13 @@ this page is only for what bites every task. Append; correct a fact only with "(
   error, report unreadable). Ask for plain `{"path": ...}` objects in `constraints`.
 - Running the `common` test exe directly (no cargo) fails
   `config_layers::process_env_reads_the_real_environment`: it needs the cargo env. Run via `cargo test`.
+- Feedback triage (2026-12-10): a row's proposed fix is a hypothesis too. #1 proposed scrubbing every
+  `SAENGHARNESS_*` var from the shell, which would re-break the in-place commit hook (fixed 2026-12-08);
+  #2 claimed a drift item needs its own accept, but `handover_blocker` skips drift items. Grep the
+  history in this file and the code before accepting a row's fix ([triage 33](llm-feedback-triage.md)).
+- Orchestrator accept without a per-item reviewer: allowed with `override_reason` when the orchestrator
+  read the diff and the item's filter ran green; one drift review then covers all items. Cheaper for
+  S items; a coder report whose `modified` entries carry a `lines` string still breaks the parser (above).
 - Python doc edits: a non-raw string with `\b` silently missed the match, and `"\n"` literals miss a CRLF
   file. Use raw strings, read with `newline=''`, and translate `\n` to the file's own ending before
   `replace`; `assert old in s` so a miss fails loudly.
