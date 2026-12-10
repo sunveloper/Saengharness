@@ -8,6 +8,9 @@ pub const SEND_ALT: &str = "[data-aria-label=Submit]";
 pub const MIC: &str = "md-icon-button.send-button.microphone";
 pub const BUSY: &str = "[aria-busy=true], .send-button[data-aria-busy=true]";
 pub const ANSWER: &str = "ucs-fast-markdown";
+/// Ancestor (across shadow roots) that marks an answer node; the prompt echo sits under
+/// `ucs-conversation` / `ucs-results` instead (2026-12-11 probe).
+pub const ANSWER_HOST: &str = "UCS-RESPONSE-MARKDOWN";
 pub const ANSWER_BODY: &str = ".markdown-document";
 pub const MODEL_ANCHOR: &str = "#model-selector-menu-anchor";
 pub const MODEL_LABEL: &str = ".model-selector-label";
@@ -22,13 +25,17 @@ pub const LOGIN_HOSTS: &[&str] = &["auth.cloud.google", "de.aipass.net"];
 
 /// Walks `document` and every open shadow root in DOM order; `deep(sel)` = matching elements.
 const DEEP_JS: &str = "const deep=(sel)=>{const out=[];const walk=(n)=>{for(const e of n.children||[]){if(e.matches(sel))out.push(e);if(e.shadowRoot)walk(e.shadowRoot);walk(e);}};walk(document);return out;};\
-const textOf=(n)=>{const b=n.shadowRoot&&n.shadowRoot.querySelector($ANSWER_BODY);return (b?b.innerText:n.innerText)||'';};\
+const isAnswer=(e)=>{let x=e;while(x){if(x.tagName===$ANSWER_HOST)return true;x=x.parentElement||x.getRootNode().host||null;}return false;};\
+const answers=()=>deep($ANSWER).filter(isAnswer);\
+const BLOCK=new Set(['P','DIV','LI','UL','OL','H1','H2','H3','H4','H5','H6','TR','BR','BLOCKQUOTE','TABLE']);\
+const partsOf=(n)=>{const b=n.shadowRoot&&n.shadowRoot.querySelector($ANSWER_BODY);const parts=[];let buf='';const flush=()=>{if(buf){parts.push({kind:'text',lang:'',text:buf});buf='';}};const walk=(r)=>{for(const c of r.childNodes){if(c.nodeType===3){buf+=c.textContent.replace(/\\s+/g,' ');}else if(c.nodeType===1){const t=c.tagName;if(t==='STYLE'||t==='SCRIPT')continue;if(t==='UCS-CODE-BLOCK'){flush();parts.push({kind:'code',lang:c.getAttribute('language')||'',text:c.getAttribute('code')||''});}else if(t==='PRE'){flush();const code=c.querySelector('code')||c;const m=(code.className||'').match(/language-(\\S+)/);parts.push({kind:'code',lang:m?m[1]:'',text:code.textContent||''});}else{walk(c.childNodes.length||!c.shadowRoot?c:c.shadowRoot);if(BLOCK.has(t))buf+='\\n';}}}};walk(b||n);flush();return parts;};\
 const click=(e)=>{if(!e)return false;e.click();return true;};";
 
 /// Placeholder to value; longer names first so `$SEND_ALT` is not eaten by `$SEND`.
-fn tokens() -> [(&'static str, &'static str); 10] {
+fn tokens() -> [(&'static str, &'static str); 11] {
     [
         ("$ANSWER_BODY", ANSWER_BODY),
+        ("$ANSWER_HOST", ANSWER_HOST),
         ("$ANSWER", ANSWER),
         ("$COMPOSER", COMPOSER),
         ("$SEND_ALT", SEND_ALT),
@@ -51,8 +58,9 @@ pub fn script(body: &str, arg: &str) -> String {
     s.replace("$ARG", &serde_json::Value::from(arg).to_string())
 }
 
-/// `{count, busy, mic, text}`: answer node count, busy marker, mic back, last answer raw text.
-pub const STATE: &str = "const n=deep($ANSWER);const last=n[n.length-1];return {count:n.length,busy:deep($BUSY).length>0,mic:deep($MIC).length>0,text:last?textOf(last):''};";
+/// `{count, busy, mic, parts}`: answer node count (prompt echoes excluded), busy marker, mic back,
+/// last answer as `[{kind:'text'|'code', lang, text}]` (Rust joins it, code parts become fences).
+pub const STATE: &str = "const n=answers();const last=n[n.length-1];return {count:n.length,busy:deep($BUSY).length>0,mic:deep($MIC).length>0,parts:last?partsOf(last):[]};";
 /// Focuses the composer; true when found.
 pub const FOCUS_COMPOSER: &str =
     "const e=deep($COMPOSER)[0];if(!e)return false;e.focus();return true;";

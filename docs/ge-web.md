@@ -49,6 +49,8 @@ Gemini Enterprise (aipass seat) web chat as an Anvil provider. Design:
 - Stale `<profile>/DevToolsActivePort` after Chrome exits: the port in it may not listen. Probe it (`curl http://127.0.0.1:<port>/json/version`) before trusting it; the route re-reads it on attach.
 - Logged-out URLs: host `auth.cloud.google` (`/signin`, `/select-session`, `/submit`), `accounts.google.com`, `de.aipass.net/sign-in`. Signed in = `vertexaisearch.cloud.google`.
 - UI facts (shadow DOM, selectors, model list) are in [spikes](spikes.md) under `UI recon`; selectors live in `ge_web/selectors.rs` only.
+- Answer node rule (fixed 2026-12-11, GW5): each turn has two `ucs-fast-markdown`: the prompt echo (under `ucs-conversation` > `ucs-results`, `data-turn-index=0`) and the answer (under `ucs-response-markdown`). `STATE` counts and reads only nodes with a `UCS-RESPONSE-MARKDOWN` ancestor (walks across shadow hosts); before the fix the echo satisfied `is_done` and was returned as the answer.
+- Code fence rule: `innerText` drops fences (`<pre><code class="language-tool_call">` in `ucs-code-block`). The page script returns `parts [{kind:text|code, lang, text}]`; `page::join_parts` writes each code part as a fence with `lang` as info string so `codec::parse_answer` sees ```tool_call.
 
 ## Tests
 `cargo test -p bot --test all ge_web` (`tests/ge_web_route.rs` uses a fake `Driver`; no browser), `backend_taxonomy`.
@@ -56,6 +58,6 @@ Gemini Enterprise (aipass seat) web chat as an Anvil provider. Design:
 ## Open items
 - `!ge login|status` owner commands (design D5) not built.
 - Usage numbers are estimates; no rate-limit bar.
-- Tool-call format compliance of the model unmeasured live.
+- Tool-call format: first live probe (2026-12-11): Gemini 4 Neon answered with exactly one ```tool_call block, correct name and arguments. One sample only.
 - Never run live (design step 5): one Anvil thread on `ge_neon` editing a scratch file.
 - Stop button while generating never observed (answers < 2 s); done = mic back + `Copy response` + text stable 1 s.

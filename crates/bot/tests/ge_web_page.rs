@@ -87,6 +87,43 @@ fn done_needs_every_condition() {
 }
 
 #[test]
+fn code_part_becomes_a_tool_call_fence() {
+    let parts: Vec<Part> = serde_json::from_value(json!([
+        {"kind": "text", "text": "Sure\n"},
+        {"kind": "code", "lang": "tool_call", "text": "{\"name\":\"ls\",\"arguments\":{\"p\":\".\"}}\n"}
+    ]))
+    .unwrap();
+    let text = join_parts(&parts);
+    assert!(text.contains("```tool_call\n{"), "{text}");
+    let p = bot::ge_web::codec::parse_answer(&text);
+    assert_eq!(p.tool_calls.len(), 1);
+    assert_eq!(p.tool_calls[0].name, "ls");
+    assert_eq!(p.content.as_deref(), Some("Sure"));
+}
+
+#[test]
+fn indented_text_is_trimmed_around_the_fence() {
+    let parts: Vec<Part> = serde_json::from_value(json!([
+        {"kind": "text", "text": "\n      \n   \n  \n"},
+        {"kind": "code", "lang": "tool_call", "text": "{\"name\":\"ls\",\"arguments\":{}}"},
+        {"kind": "text", "text": "   \n      "}
+    ]))
+    .unwrap();
+    let text = join_parts(&parts);
+    assert_eq!(
+        text.trim(),
+        "```tool_call\n{\"name\":\"ls\",\"arguments\":{}}\n```"
+    );
+    assert_eq!(bot::ge_web::codec::parse_answer(&text).tool_calls.len(), 1);
+}
+
+#[test]
+fn answer_script_filters_prompt_echo() {
+    let s = selectors::script(selectors::STATE, "");
+    assert!(s.contains("UCS-RESPONSE-MARKDOWN") && s.contains("answers()"));
+}
+
+#[test]
 fn error_display_names_the_models_seen() {
     let e = PageError::ModelMissing {
         wanted: "X".into(),

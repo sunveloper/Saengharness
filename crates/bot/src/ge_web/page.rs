@@ -43,12 +43,60 @@ pub struct Target {
 }
 
 /// What the page script `selectors::STATE` returns.
-#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UiState {
     pub count: usize,
     pub busy: bool,
     pub mic: bool,
     pub text: String,
+}
+
+/// One piece of the answer as the page script returns it.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct Part {
+    /// `text` or `code`.
+    pub kind: String,
+    #[serde(default)]
+    pub lang: String,
+    #[serde(default)]
+    pub text: String,
+}
+
+/// Joins answer parts into markdown: a `code` part becomes a fenced block with its language as
+/// info string (the page's `innerText` drops fences, so ```tool_call would never parse).
+pub fn join_parts(parts: &[Part]) -> String {
+    let mut raw = String::new();
+    for p in parts {
+        if p.kind == "code" {
+            raw.push_str(&format!(
+                "\n```{}\n{}\n```\n",
+                p.lang,
+                p.text.trim_end_matches('\n')
+            ));
+        } else {
+            raw.push_str(&p.text);
+        }
+    }
+    // Template indentation pollutes text parts: trim every line, at most one blank line.
+    // ponytail: code lines lose indentation too (JSON stays valid), upgrade: skip fenced lines.
+    let mut out = String::new();
+    let mut blanks = 0;
+    for line in raw.lines().map(str::trim) {
+        blanks = if line.is_empty() { blanks + 1 } else { 0 };
+        if blanks <= 1 {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+#[derive(Deserialize)]
+struct RawState {
+    count: usize,
+    busy: bool,
+    mic: bool,
+    parts: Vec<Part>,
 }
 
 /// First line of `DevToolsActivePort` = the debugging port.
@@ -164,7 +212,14 @@ impl Page {
 
     async fn state(&mut self) -> Result<UiState, PageError> {
         let v = self.eval(selectors::STATE, "").await?;
-        serde_json::from_value(v).map_err(|e| PageError::Script(format!("bad state: {e}")))
+        let r: RawState =
+            serde_json::from_value(v).map_err(|e| PageError::Script(format!("bad state: {e}")))?;
+        Ok(UiState {
+            count: r.count,
+            busy: r.busy,
+            mic: r.mic,
+            text: join_parts(&r.parts),
+        })
     }
 
     async fn click(&mut self, body: &str, arg: &str, what: &str) -> Result<(), PageError> {
