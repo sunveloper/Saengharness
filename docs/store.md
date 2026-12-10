@@ -11,7 +11,7 @@
 2. `Connection::open`, then `busy_timeout(BUSY_TIMEOUT)` = 5000 ms, set explicitly (S3 rule 1).
 3. `PRAGMA journal_mode=WAL`, busy-retried like `write` (up to 3 runs): the switch upgrades to the write lock without the busy handler (`sqlite3BtreeSetVersion`), so of two connections switching a fresh file together one gets SQLITE_BUSY without waiting; its rerun waits for the other's commit.
 4. Result must equal `wal` (any case), else `NotWal`.
-5. `PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;`
+5. `PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA journal_size_limit=4194304;`
 6. `set_transaction_behavior(TransactionBehavior::Immediate)`: from here every `conn.transaction()` is `BEGIN IMMEDIATE`.
 7. Migrations, crate by crate in slice order (below).
 - `store::open_read_only(path)`: `SQLITE_OPEN_READ_ONLY | NO_MUTEX`, busy timeout; no create, no pragmas, no migrations (`saengharness diag thread`). Missing file = `StoreError::Sqlite`.
@@ -54,7 +54,7 @@
 - `db_opens_migrated_and_its_conn_survives_a_poisoned_lock`, `db_wraps_a_connection_and_reports_an_open_error`: `Db` (smoke S11.245 on a real `.dev/data/bot.db`).
 - Test steps have no `IF NOT EXISTS` on purpose (`store_migrations.rs:13`): a step run twice fails.
 - `fresh_db_gets_every_step`, `reopening_applies_nothing`, `failing_step_rolls_back`, `newer_db_is_refused`: the migration rules above; failure: [Gotchas](#gotchas).
-- `open_sets_wal_and_pragmas`: `journal_mode` = `wal`, `synchronous` = `1`, `foreign_keys` = `1`, `busy_timeout` = `5000`.
+- `open_sets_wal_and_pragmas`: `journal_mode` = `wal`, `synchronous` = `1`, `foreign_keys` = `1`, `journal_size_limit` = `4194304`, `busy_timeout` = `5000`.
 - `transaction_takes_the_write_lock_at_begin`: with `conn.transaction()` open, a second connection's `BEGIN IMMEDIATE` (busy_timeout 0) gets `DatabaseBusy`.
 - `two_connections_writing_at_once_both_succeed`: two connections writing concurrently, 100 rows, 100 distinct.
   - Flaky under full-suite load (2026-10-24, `cargo xtask test --all`): panicked at `store_migrations.rs:133` (`store::open(..).unwrap()` in a writer thread); 3/3 green alone. Suspected (not confirmed): two first-time `open` calls race the migration step on a fresh file and one gets `database is locked` before `busy_timeout` applies. Next: print the error, check `open` sets `busy_timeout` before migrating.

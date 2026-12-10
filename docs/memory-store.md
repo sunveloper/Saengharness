@@ -90,6 +90,10 @@ context injection read. SQLite store and search modelled on the memory worker.
 - Timeline probes apply the project filter.
 - Strip also covers any `*-mem-context` tag.
 
+## Maintenance
+- `maint::run_maintenance(conn, now_ms, keep_days)` (memory-feed tick, [memory-feed](memory-feed.md)): `INSERT INTO <fts>(<fts>, rank) VALUES('merge', 200)` on `observations_fts{,_tri,_word}` and `summaries_fts{,_tri,_word}`; deletes `tool_uses` with `created_at_epoch` < now - `[memory] tool_uses_keep_days` days (`keys::MEMORY_TOOL_USES_KEEP_DAYS`, default 30, clamp 0..=3650, <= 0 = keep all). Observations and their FTS rows stay.
+- `common::store::open` sets `PRAGMA journal_size_limit=4194304` (the WAL file shrinks to 4 MiB after a checkpoint).
+
 ## Log lines
 Prefixes `memory-store: ` and `memory-search: `. Convention: [logging](logging.md).
 - INFO `memory-store: session ready` (session, project, id).

@@ -55,7 +55,7 @@ in `crates/memory/src/store.rs`) so the version chain stays valid.
 
 ## Loops (`memory_feed::loops`, pushed into `Wiring.loops` by `lifecycle::wiring::open_feed`)
 - Maintenance: `prune_traces(traces, STORAGE_TRACES_KEEP_DAYS)` at boot and each tick; every
-  `SAENGHARNESS_CONSOLIDATE_INTERVAL_S` (default 21600) `experience::consolidate::consolidate`.
+  `SAENGHARNESS_CONSOLIDATE_INTERVAL_S` (default 21600) `experience::consolidate::consolidate`, then `memory::maint::run_maintenance` (own blocking task, `common::busy::hold("memory-maint")`): bounded FTS5 `merge` on the 6 memory FTS tables and `DELETE FROM tool_uses` older than `[memory] tool_uses_keep_days` (30; 0 = keep). One INFO `op=memory.maint fts_merged=<n> tool_uses_deleted=<n>`; a failure logs ERROR `op=memory.maint` and the loop continues.
 
 ## Settings
 `[memory] turn_text_chars` (1500, clamp 100..=20000; `keys::MEMORY_TURN_TEXT_CHARS`). Read: `SAENGHARNESS_CONSOLIDATE_INTERVAL_S`, `SAENGHARNESS_CONSOLIDATE_STEPS`,

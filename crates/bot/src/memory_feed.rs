@@ -232,6 +232,7 @@ pub fn loops(feed: &Arc<Feed>, settings: &Settings) -> Vec<FeedLoop> {
     let mut out: Vec<FeedLoop> = Vec::new();
     let cfg = ConsolidateConfig::from_settings(settings);
     let keep_days = trace::keep_days(settings);
+    let tool_uses_keep_days = memory::maint::tool_uses_keep_days(settings);
     let feed = feed.clone();
     out.push(Box::pin(async move {
         let interval = Duration::from_secs(cfg.interval_s.max(1));
@@ -258,6 +259,27 @@ pub fn loops(feed: &Arc<Feed>, settings: &Settings) -> Vec<FeedLoop> {
             .await
             {
                 tracing::warn!(%error, "memory-feed: consolidate failed");
+            }
+            let f = feed.clone();
+            match tokio::task::spawn_blocking(move || {
+                let _busy = common::busy::hold("memory-maint");
+                f.with(|c| {
+                    memory::maint::run_maintenance(
+                        c,
+                        (now_s() * 1000.0) as i64,
+                        tool_uses_keep_days,
+                    )
+                })
+            })
+            .await
+            {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => {
+                    tracing::error!(op = "memory.maint", keep_days = tool_uses_keep_days, %error, "memory-feed: maintenance failed, next tick retries");
+                }
+                Err(error) => {
+                    tracing::error!(op = "memory.maint", %error, "memory-feed: maintenance task panicked");
+                }
             }
         }
     }));

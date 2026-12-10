@@ -233,6 +233,7 @@ fn open_sets_wal_and_pragmas() {
     };
     assert_eq!(pragma("journal_mode"), "wal");
     assert_eq!(pragma("synchronous"), "1");
+    assert_eq!(pragma("journal_size_limit"), "4194304");
     assert_eq!(pragma("foreign_keys"), "1");
     assert_eq!(pragma("busy_timeout"), "5000");
 }

@@ -403,6 +403,8 @@ skip_bash_patterns = ["^\\s*(ls|cd|pwd|cat|git status|git diff --stat)\\b"]
 exclude_projects = []
 # Per-prompt recall only searches observations newer than this many days (0 = no limit; 0..=3650); mem_search stays unbounded.
 recall_recency_days = 90
+# The memory maintenance tick deletes tool_uses rows older than this many days (0 = keep all; 0..=3650).
+tool_uses_keep_days = 30
 
 [craft]
 # The exe carries the patched craft-anything fork; release policy for other bundles is in

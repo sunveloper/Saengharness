@@ -168,6 +168,8 @@ only, no parity (AGENTS.md "Repo memory stays native").
     (`common/src/store.rs:75-89`; upstream `sqlite/connection.ts:~107-125`) so the WAL file
     shrinks after a checkpoint. Not `auto_vacuum` (only applies to an empty DB).
 - Token effect: neutral.
+- Status: done 2026-12-10 (W6). An unparsable `tool_uses_keep_days` falls back to the default 30
+  (`Settings::int`), not 0; a negative value clamps to 0 (keep).
 
 ### P13 Memory doctor
 - Upstream: `worker-service.ts` `doctor` / `status` commands.

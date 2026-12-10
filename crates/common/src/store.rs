@@ -86,8 +86,10 @@ pub fn open(path: &Path, migrations: &[Migrations]) -> Result<Connection, StoreE
             mode,
         });
     }
-    conn.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;")
-        .map_err(sqlite)?;
+    conn.execute_batch(
+        "PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA journal_size_limit=4194304;",
+    )
+    .map_err(sqlite)?;
     conn.set_transaction_behavior(TransactionBehavior::Immediate);
     for crate_migrations in migrations {
         migrate(path, &mut conn, crate_migrations)?;

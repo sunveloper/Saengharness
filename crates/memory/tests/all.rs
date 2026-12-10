@@ -13,6 +13,7 @@ mod experience_consolidate;
 mod experience_trace;
 mod inject;
 mod lookup;
+mod maint;
 mod mem_search;
 mod migrations;
 mod obs;
