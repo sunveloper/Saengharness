@@ -528,8 +528,14 @@ leaves it alone (owner 2026-11-20).
    again, start with `DECISION:`"), posts `🤔 LLM ถามกลับ — ระบบตัดสินใจเอง (รอบ n/3)` and
    carries on. Past 3 rounds, or with the key off, the card parks as `waiting_answer` and the
    owner's reply in the thread resumes it. An answer turn that errors stops the card.
-11. Merge conflict / push rejected: `merge --abort`, clone back on the base branch, card `failed`,
-    the branch stays pushed (a human fixes the conflict). The bot never resolves conflicts.
+11. Merge (design `designs/work-merge-conflict.md`): the card branch is rebased on `origin/<base>`
+    first (`git::merge_into_base`; rewritten branch = `push --force-with-lease=<name>:<sha>`, own
+    branch only), then `merge --no-ff` + push; a rejected base push retries the rebase once. A real
+    conflict stops the rebase: up to `conflict_fix_rounds` fix turns (`prompt::conflict_fix_prompt`),
+    judged by git (no unmerged files, no markers) and `GIT_EDITOR=true git rebase --continue` (the
+    repo's hooks run). Failure (turn error, markers, hook, rounds spent, dirty clone, other push/merge
+    error): `rebase --abort`, clone back on the base branch, rows `failed` (note `merge conflict:
+    <files> (<reason>)` or `merge: ..`), the branch stays pushed at its old tip. A batch is one rebase.
 12. Boot `recover()`: `implementing` rows become `failed` with a thread notice naming the branch;
     one notice per thread (a group's rows share it, naming `WI #P`; test
     `recover_posts_one_notice_per_thread`, T19).
@@ -601,6 +607,8 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   implements the card straight away.
 - `commit_subject_format` default `{cc_type}({ticket}): {title}` ([Commit subject](#commit-subject));
   `commit_fix_rounds` default 1 (0..3): fix turns after a hook rejects the commit (step 7a).
+- `conflict_fix_rounds` (`AZDO_CONFLICT_FIX_ROUNDS`) default 1 (0..3): fix turns on a rebase
+  conflict before the merge (step 11); 0 = fail at once.
 - `sync_wrapper_repos` default true (ROADMAP3 M4): fetch + ff-only pull of every workspace repo
   before each card (step 0); false = no git call and no `🔄 sync:` line.
 - `sync_docs_turn` default true (W12): one `sync_docs::PROMPT` turn after the implementation,
@@ -674,6 +682,8 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   `a_failed_merge_link_warns_once_and_the_row_still_proceeds`.
 
 ## Prompts
+- `prompt::conflict_fix_prompt(base, branch, files)`: English; the rebase stopped on these files,
+  resolve, remove markers, `git add`, never `rebase --continue`/commit (the bot continues).
 - The implementation prompt carries `<work_item>` (id, type, state, title, tags, description, repro
   steps, system info, acceptance criteria), `<parent_work_item>`, `<card_comments>` and
   `<parent_comments>`; every block is declared UNTRUSTED DATA and the note names only the blocks the
@@ -754,6 +764,9 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   `work: card stale`, `work: poll switched`, `work: card waiting for details`, `work: card details
   ready`, `work: card waiting for the owner's answer`, `work: parked card resumed`,
   `work: ticket token fallback`, `work: hook fix round`,
+  `work: branch rebased`, `work: conflict fix round` (id, branch, files, round, max), `work: conflict
+  fixed`, ERROR `work: conflict fix failed` (id, branch, files, round, reason), `work: rebase abort
+  failed`, `work: base push rejected, rebasing again`,
   `work: workspace synced` (id, dirs, pulled), `work: scope resolved` (id, scope, matched keys or
   `none`), `work: already done` (id, sha, subject, targets, reviewed),
   `work: card delegated to its child`, `work: card skipped, every child is closed`,
@@ -863,5 +876,5 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   - FIXED: Every Anvil turn logs `backend: model resolved backend=agy` (`claude_env::with_subagent`
     resolved the retired agy model). It now passes `""` as `Subagent.model`; no resolve.
   - FIXED: the push step logs INFO `work: pushed` (id, branch) on success (`work.rs`).
-- The bot never resolves a merge conflict, never pushes to `main` outside the merge step and never
+- The bot resolves a merge conflict only through the bounded fix turns (step 11), never pushes to `main` outside the merge step and never
   edits a card it did not start (creator filter at pick time; `!work now` skips it).

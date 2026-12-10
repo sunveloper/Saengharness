@@ -766,6 +766,21 @@ one line per fix you made."
     )
 }
 
+/// docs/designs/work-merge-conflict.md D2: the turn that resolves a stopped rebase of `branch`
+/// onto `origin/<base>`. English only.
+pub fn conflict_fix_prompt(base: &str, branch: &str, files: &[String]) -> String {
+    let list: String = files.iter().map(|f| format!("- {f}\n")).collect();
+    format!(
+        "A `git rebase origin/{base}` of branch `{branch}` stopped on merge conflicts in these \
+files:\n\n{list}\n\
+Resolve every conflict, keeping the intent of both sides. Remove all conflict markers \
+(`<<<<<<<`, `=======`, `>>>>>>>`) and `git add` each resolved file. Do not run `git rebase \
+--continue`, `git commit`, `git push`, `git reset` or `git checkout` yourself: the bot continues \
+the rebase when you reply. Do not touch other files. Reply with one line per file on what you \
+kept."
+    )
+}
+
 /// Owner 2026-11-20: the prompt that answers a turn's own question bot-side (`!work` is full auto).
 /// English only, like every prompt to a backend.
 pub fn answer_prompt(gate: &serde_json::Value) -> String {

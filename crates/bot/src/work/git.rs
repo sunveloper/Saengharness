@@ -85,27 +85,166 @@ pub fn push(dir: &str, name: &str) -> Result<(), String> {
     git(dir, &["push", "--set-upstream", "origin", name], &[]).map(drop)
 }
 
-/// `origin/<base>` gets `<name>` merged with `--no-ff` and pushed again; the clone is left on
-/// `<base>`. A conflict aborts the merge and reports the conflicted files. A non-empty `trailer`
-/// goes after a blank line in the merge message (docs/designs/work-parent-link.md). Returns the
-/// full merge sha.
-pub fn merge_into_base(dir: &str, base: &str, name: &str, trailer: &str) -> Result<String, String> {
+/// Why [`merge_into_base`] / [`rebase_continue`] stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeError {
+    /// The rebase of the card branch onto `origin/<base>` stopped on these files and is still in
+    /// progress: resolve then [`rebase_continue`], or [`rebase_abort`].
+    Conflict {
+        files: Vec<String>,
+    },
+    Other(String),
+}
+
+impl std::fmt::Display for MergeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Conflict { files } => write!(f, "merge conflict: {}", files.join(", ")),
+            Self::Other(e) => f.write_str(e),
+        }
+    }
+}
+
+impl From<String> for MergeError {
+    fn from(e: String) -> Self {
+        Self::Other(e)
+    }
+}
+
+/// Files git lists as unmerged (a rebase or merge stopped on them).
+pub fn conflicted_files(dir: &str) -> Result<Vec<String>, String> {
+    let out = git(dir, &["diff", "--name-only", "--diff-filter=U"], &[])?;
+    Ok(out
+        .lines()
+        .map(|l| l.trim().to_owned())
+        .filter(|l| !l.is_empty())
+        .collect())
+}
+
+/// A conflict marker line (`<<<<<<< ` / `>>>>>>> `) is left in one of `files` (relative to `dir`).
+pub fn has_markers(dir: &str, files: &[String]) -> Result<bool, String> {
+    for f in files {
+        let text = std::fs::read_to_string(Path::new(dir).join(f))
+            .map_err(|e| format!("read {f}: {e}"))?;
+        if text
+            .lines()
+            .any(|l| l.starts_with("<<<<<<< ") || l.starts_with(">>>>>>> "))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `git rebase --continue` without an editor (the repo's hooks run on each replayed commit). A
+/// stop on a later commit = `Conflict`; a hook rejection or other failure = `Other`.
+pub fn rebase_continue(dir: &str) -> Result<(), MergeError> {
+    match git(
+        dir,
+        &["rebase", "--continue"],
+        &[("GIT_EDITOR", Path::new("true"))],
+    ) {
+        Ok(_) => Ok(()),
+        Err(e) => match conflicted_files(dir) {
+            Ok(files) if !files.is_empty() => Err(MergeError::Conflict { files }),
+            _ => Err(MergeError::Other(e)),
+        },
+    }
+}
+
+/// Aborts a stopped rebase (the branch is back at its pushed tip) and returns the clone to `<base>`.
+pub fn rebase_abort(dir: &str, base: &str) -> Result<(), String> {
+    git(dir, &["rebase", "--abort"], &[])?;
+    git(
+        dir,
+        &["switch", "-f", "-C", base, &format!("origin/{base}")],
+        &[],
+    )
+    .map(drop)
+}
+
+/// Force-pushes the card branch, leased on the sha last pushed (`origin/<name>`): a branch
+/// someone else pushed to is never overwritten.
+pub fn push_force_with_lease(dir: &str, name: &str) -> Result<(), String> {
+    let pushed = git(dir, &["rev-parse", &format!("origin/{name}")], &[])?;
+    git(
+        dir,
+        &[
+            "push",
+            &format!("--force-with-lease={name}:{pushed}"),
+            "origin",
+            name,
+        ],
+        &[],
+    )
+    .map(drop)
+}
+
+/// Replays `<name>` on `origin/<base>` (fetched) and force-pushes it when that rewrote it. A
+/// conflict leaves the rebase in progress (`Conflict`).
+fn rebase_onto_base(dir: &str, base: &str, name: &str) -> Result<(), MergeError> {
+    git(dir, &["fetch", "origin", base], &[])?;
+    // A rebase already stopped and continued by the caller leaves a clean tree on `name`.
+    if !is_clean(dir)? {
+        return Err(MergeError::Other("working tree is not clean".to_owned()));
+    }
+    git(dir, &["switch", name], &[])?;
+    if let Err(e) = git(dir, &["rebase", &format!("origin/{base}")], &[]) {
+        let files = conflicted_files(dir).unwrap_or_else(|e2| {
+            tracing::warn!(branch = name, error = %e2, "work: conflicted files not read");
+            Vec::new()
+        });
+        if !files.is_empty() {
+            return Err(MergeError::Conflict { files });
+        }
+        if let Err(e2) = git(dir, &["rebase", "--abort"], &[]) {
+            tracing::warn!(branch = name, error = %e2, "work: rebase abort failed");
+        }
+        return Err(MergeError::Other(e));
+    }
+    let head = git(dir, &["rev-parse", "HEAD"], &[])?;
+    if head != git(dir, &["rev-parse", &format!("origin/{name}")], &[])? {
+        push_force_with_lease(dir, name)?;
+        tracing::info!(branch = name, base, "work: branch rebased");
+    }
+    Ok(())
+}
+
+/// `<name>` is rebased on `origin/<base>` (docs/designs/work-merge-conflict.md), then merged
+/// with `--no-ff` and pushed to `<base>`; the clone is left on `<base>`. A rebase conflict
+/// returns `Conflict` with the rebase still in progress. A rejected push (base moved again)
+/// retries once. A non-empty `trailer` goes after a blank line in the merge message
+/// (docs/designs/work-parent-link.md). Returns the full merge sha.
+pub fn merge_into_base(
+    dir: &str,
+    base: &str,
+    name: &str,
+    trailer: &str,
+) -> Result<String, MergeError> {
     let message = if trailer.is_empty() {
         format!("Merge branch '{name}'")
     } else {
         format!("Merge branch '{name}'\n\n{trailer}")
     };
-    git(dir, &["fetch", "origin", base], &[])?;
-    git(dir, &["switch", "-C", base, &format!("origin/{base}")], &[])?;
-    if let Err(e) = git(dir, &["merge", "--no-ff", "-m", &message, name], &[]) {
-        let aborted = git(dir, &["merge", "--abort"], &[]);
-        return Err(match aborted {
-            Ok(_) => format!("{e} (merge aborted)"),
-            Err(e2) => format!("{e} (merge abort failed: {e2})"),
-        });
+    for attempt in 0..2 {
+        rebase_onto_base(dir, base, name)?;
+        git(dir, &["switch", "-C", base, &format!("origin/{base}")], &[])?;
+        if let Err(e) = git(dir, &["merge", "--no-ff", "-m", &message, name], &[]) {
+            let aborted = git(dir, &["merge", "--abort"], &[]);
+            return Err(MergeError::Other(match aborted {
+                Ok(_) => format!("{e} (merge aborted)"),
+                Err(e2) => format!("{e} (merge abort failed: {e2})"),
+            }));
+        }
+        match git(dir, &["push", "origin", base], &[]) {
+            Ok(_) => return Ok(git(dir, &["rev-parse", "HEAD"], &[])?),
+            Err(e) if attempt == 0 => {
+                tracing::warn!(branch = name, base, error = %e, "work: base push rejected, rebasing again");
+            }
+            Err(e) => return Err(MergeError::Other(e)),
+        }
     }
-    git(dir, &["push", "origin", base], &[])?;
-    git(dir, &["rev-parse", "HEAD"], &[])
+    Err(MergeError::Other("merge retry exhausted".to_owned()))
 }
 
 /// Drops a gated turn's partial work: back to `<base>`, working tree forced clean, the local

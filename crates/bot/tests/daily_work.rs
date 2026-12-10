@@ -1969,9 +1969,162 @@ fn a_merge_conflict_aborts_and_leaves_the_clone_on_the_base_branch() {
     git(&clone, &["commit", "-q", "-a", "-m", "main edit"]);
     git(&clone, &["push", "-q", "origin", "main"]);
     let err = work::git::merge_into_base(dir, "main", "feature/x", "").unwrap_err();
-    assert!(err.contains("merge aborted"), "{err}");
+    assert_eq!(
+        err,
+        work::git::MergeError::Conflict {
+            files: vec!["apps/api/a.txt".to_owned()]
+        }
+    );
+    // the rebase stays in progress for the fix turn; aborting returns to the base and the pushed tip
+    let tip = git(&clone, &["rev-parse", "origin/feature/x"]);
+    work::git::rebase_abort(dir, "main").unwrap();
     assert_eq!(work::git::current_branch(dir).unwrap(), "main");
     assert!(work::git::is_clean(dir).unwrap());
+    assert_eq!(git(&clone, &["rev-parse", "feature/x"]), tip);
+}
+
+#[test]
+fn merge_into_base_rebases_when_the_base_moved_without_overlap() {
+    let (_tmp, clone) = repo();
+    let dir = clone.to_str().unwrap();
+    work::git::create_branch(dir, "main", "feature/x").unwrap();
+    std::fs::write(clone.join("apps/api/b.txt"), "work\n").unwrap();
+    work::git::commit_all(dir, "WI #42", "b").unwrap();
+    work::git::push(dir, "feature/x").unwrap();
+    git(&clone, &["switch", "-q", "main"]);
+    std::fs::write(clone.join("apps/api/c.txt"), "other\n").unwrap();
+    git(&clone, &["add", "-A"]);
+    git(&clone, &["commit", "-q", "-m", "main edit"]);
+    git(&clone, &["push", "-q", "origin", "main"]);
+    let merge = work::git::merge_into_base(dir, "main", "feature/x", "").unwrap();
+    assert_eq!(git(&clone, &["rev-parse", "origin/main"]).trim(), merge);
+    assert!(clone.join("apps/api/b.txt").exists() && clone.join("apps/api/c.txt").exists());
+    assert_eq!(
+        git(&clone, &["rev-parse", "origin/feature/x"]),
+        git(&clone, &["rev-parse", "feature/x"]),
+        "the rebased branch was force-pushed"
+    );
+}
+
+#[test]
+fn conflict_fix_prompt_names_files_and_forbids_continue() {
+    let p =
+        work::prompt::conflict_fix_prompt("main", "feature/x", &["a.txt".into(), "b.txt".into()]);
+    for want in [
+        "origin/main",
+        "feature/x",
+        "- a.txt",
+        "- b.txt",
+        "Do not run `git rebase --continue`",
+    ] {
+        assert!(p.contains(want), "{want} missing\n{p}");
+    }
+}
+
+/// A turn that edits `a.txt` on the card branch while another clone pushes a conflicting
+/// `a.txt` to origin/main; the fix turn (prompt names the stopped rebase) writes `fix`.
+fn conflict_host(clone: &Path, fix: &'static str, stage: bool) -> Arc<Host> {
+    let clone = clone.to_path_buf();
+    Host::new(move |prompt, _| {
+        if prompt.contains("stopped on merge conflicts") {
+            std::fs::write(clone.join("apps/api/a.txt"), fix).unwrap();
+            if stage {
+                git(&clone, &["add", "apps/api/a.txt"]);
+            }
+            return "kept both".into();
+        }
+        std::fs::write(clone.join("apps/api/a.txt"), "branch side\n").unwrap();
+        let origin = clone.parent().unwrap().join("origin.git");
+        let other = clone.parent().unwrap().join("other");
+        if !other.exists() {
+            let tmp = clone.parent().unwrap();
+            git(
+                tmp,
+                &[
+                    "clone",
+                    "-q",
+                    origin.to_str().unwrap(),
+                    other.to_str().unwrap(),
+                ],
+            );
+            git(&other, &["config", "user.email", "o@example.com"]);
+            git(&other, &["config", "user.name", "o"]);
+        }
+        std::fs::write(other.join("apps/api/a.txt"), "main side\n").unwrap();
+        git(&other, &["commit", "-q", "-a", "-m", "main edit"]);
+        git(&other, &["push", "-q", "origin", "main"]);
+        "ทำเสร็จแล้ว".into()
+    })
+}
+
+#[tokio::test]
+async fn a_resolving_fix_turn_lets_the_conflicting_card_merge() {
+    let (_tmp, clone) = repo();
+    let fake = server(auto_board("New", CREATOR));
+    let r = rig(
+        auto_cfg(&fake.url, &clone),
+        conflict_host(&clone, "both\n", true),
+    );
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    let row = r.store.get(42).expect("row stored");
+    assert_eq!(row.status, work::CODES_REVIEW, "{row:?} {}", r.texts());
+    assert_eq!(
+        git(&clone, &["show", "origin/main:apps/api/a.txt"]),
+        "both\n"
+    );
+}
+
+#[tokio::test]
+async fn a_fix_turn_leaving_markers_fails_the_rows_and_keeps_the_pushed_tip() {
+    let (_tmp, clone) = repo();
+    let fake = server(auto_board("New", CREATOR));
+    let r = rig(
+        auto_cfg(&fake.url, &clone),
+        conflict_host(&clone, "<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> b\n", true),
+    );
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    let row = r.store.get(42).expect("row stored");
+    assert_eq!(row.status, work::FAILED, "{row:?}");
+    let note = row.note.clone().unwrap_or_default();
+    assert!(note.contains("merge conflict:"), "{note}");
+    let origin = clone.parent().unwrap().join("origin.git");
+    let branches = git(&origin, &["branch", "--format=%(refname:short)"]);
+    let feature = branches
+        .lines()
+        .find(|b| *b != "main")
+        .expect("feature branch");
+    assert_eq!(
+        git(&origin, &["show", &format!("{feature}:apps/api/a.txt")]),
+        "branch side\n",
+        "pushed tip untouched"
+    );
+    assert_eq!(
+        git(&origin, &["show", "main:apps/api/a.txt"]),
+        "main side\n"
+    );
+    assert_eq!(
+        work::git::current_branch(clone.to_str().unwrap()).unwrap(),
+        "main"
+    );
+}
+
+#[tokio::test]
+async fn zero_conflict_fix_rounds_fails_at_once() {
+    let (_tmp, clone) = repo();
+    let fake = server(auto_board("New", CREATOR));
+    let cfg = auto_cfg_more(&fake.url, &clone, &[("AZDO_CONFLICT_FIX_ROUNDS", "0")]);
+    let host = conflict_host(&clone, "both\n", true);
+    let r = rig(cfg, host.clone());
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    let row = r.store.get(42).expect("row stored");
+    assert_eq!(row.status, work::FAILED, "{row:?}");
+    assert!(
+        row.note
+            .clone()
+            .unwrap_or_default()
+            .contains("merge conflict:")
+    );
+    assert_eq!(host.calls().len(), 1, "no fix turn with 0 rounds");
 }
 
 fn auto_board(state: &str, creator: &str) -> Board {

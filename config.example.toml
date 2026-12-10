@@ -505,6 +505,10 @@ review_fields = "Custom.Fixedstatus=2-Ready to test;Custom.RootCauseValue=Coding
 # ROADMAP3 M1: when the target repo's git hook rejects the bot's commit or push, one fix turn per
 # round quotes the hook's output to the model and the bot commits again (0 = fail at once, max 3).
 commit_fix_rounds = 1
+# docs/designs/work-merge-conflict.md: a card branch is rebased on origin/<base> before the merge; on
+# a real conflict one fix turn per round resolves it (judged by git and the repo's hooks).
+# 0 = fail the card at once (max 3).
+conflict_fix_rounds = 1
 # ROADMAP3 M1: the commit subject. Tokens {cc_type} ({type} as a Conventional Commits type,
 # feature -> feat) {type} {ticket} {id} {title} (title cut at 72 chars). The pre-ROADMAP3 subject
 # was "WI #{id} {title}".

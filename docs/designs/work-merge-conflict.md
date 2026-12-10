@@ -1,6 +1,10 @@
 # Merge conflict handling (`!work`, `merge_into_base`)
 
-Owner 2026-12-10. Status: proposed.
+Owner 2026-12-10. Status: implemented (2026-12-10). Deviations: `has_markers` reads the files (no `git grep`); the
+D2 loop lives in `Work::conflict_fix` and, once fixed, `merge_into_base` runs again (its rebase is a
+no-op); `rebase_abort` also switches the clone back to `<base>`; the retry of a rejected base push is
+inside `merge_into_base`; the row note is `merge: merge conflict: <files> (<reason>)` (the existing
+`merge: ` prefix of every merge failure is kept).
 
 ## Today
 - `work/git.rs::merge_into_base(dir, base, name, trailer)`: `fetch origin <base>`, `switch -C <base>
@@ -90,5 +94,5 @@ Owner 2026-12-10. Status: proposed.
 
 ## Verification
 - `cargo test -p bot --test all daily_work`
-- `cargo test -p bot --lib work::prompt`
+- the prompt test lives in `crates/bot/tests/daily_work.rs` (covered by the line above)
 - `cargo xtask check-config`

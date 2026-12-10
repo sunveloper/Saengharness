@@ -209,6 +209,8 @@ pub struct Config {
     pub commit_subject_format: String,
     /// ROADMAP3 M1: fix turns after the target repo's hook rejects the commit or push (0..3).
     pub commit_fix_rounds: i64,
+    /// docs/designs/work-merge-conflict.md: LLM fix turns on a rebase conflict (0..3).
+    pub conflict_fix_rounds: i64,
     /// W12: one `sync_docs::PROMPT` turn after the implementation, before the commit.
     pub sync_docs_turn: bool,
     /// W13: delete a card's thread once `watch_reviews` sees it Done (a group: its last child).
@@ -327,6 +329,7 @@ impl Config {
             sync_wrapper_repos: s.bool(keys::AZDO_SYNC_WRAPPER_REPOS),
             commit_subject_format: text(keys::AZDO_COMMIT_SUBJECT_FORMAT),
             commit_fix_rounds: int(keys::AZDO_COMMIT_FIX_ROUNDS, 0, 3),
+            conflict_fix_rounds: int(keys::AZDO_CONFLICT_FIX_ROUNDS, 0, 3),
             sync_docs_turn: s.bool(keys::AZDO_SYNC_DOCS_TURN),
             delete_thread_on_done: s.bool(keys::AZDO_DELETE_THREAD_ON_DONE),
             batch_parents: s.bool(keys::AZDO_BATCH_PARENTS),
@@ -2004,6 +2007,85 @@ impl Work {
             _ => {
                 tracing::warn!(id, command, round = *round, "work: hook fix turn failed");
                 false
+            }
+        }
+    }
+
+    /// D2: up to `AZDO_CONFLICT_FIX_ROUNDS` fix turns on a stopped rebase; git judges the result
+    /// (no unmerged files, no markers, `rebase --continue` passes the repo's hooks). Ok = the
+    /// rebase finished; Err = the reason (the caller aborts the rebase).
+    async fn conflict_fix(
+        &self,
+        id: i64,
+        thread: u64,
+        branch_name: &str,
+        mut files: Vec<String>,
+    ) -> Result<(), String> {
+        let (repo, base) = (self.cfg.repo_path.clone(), self.cfg.base_branch.clone());
+        let max = self.cfg.conflict_fix_rounds;
+        let mut round = 0i64;
+        loop {
+            if round >= max {
+                return Err(format!("{round}/{max} fix rounds spent"));
+            }
+            round += 1;
+            let list = files.join(", ");
+            tracing::info!(id, branch = %branch_name, files = %list, round, max, "work: conflict fix round");
+            self.say(
+                thread,
+                &t!(
+                    th: format!("🔀 merge conflict กับ `{base}` — ให้ LLM แก้ (รอบ {round}/{max})\n{list}"),
+                    en: format!("🔀 Merge conflict with `{base}` — asking the model to fix it (round {round}/{max})\n{list}")
+                ),
+            )
+            .await;
+            let reply = self
+                .turn_posted(
+                    prompt::conflict_fix_prompt(&base, branch_name, &files),
+                    thread,
+                    self.cfg.impl_timeout,
+                )
+                .await;
+            match reply {
+                Some((r, posted)) if !crate::kill_job::is_error_result(&r) => {
+                    if !posted {
+                        self.say(thread, r.trim()).await;
+                    }
+                }
+                _ => {
+                    tracing::warn!(id, round, "work: conflict fix turn failed");
+                    return Err("fix turn failed".to_owned());
+                }
+            }
+            let (r, f) = (repo.clone(), files.clone());
+            let judged = tokio::task::spawn_blocking(move || {
+                let left = git::conflicted_files(&r)?;
+                if !left.is_empty() {
+                    return Ok::<_, String>(Some(format!("still unmerged: {}", left.join(", "))));
+                }
+                if git::has_markers(&r, &f)? {
+                    return Ok(Some("conflict markers left".to_owned()));
+                }
+                Ok(None)
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()))?;
+            if let Some(why) = judged {
+                return Err(why);
+            }
+            let r = repo.clone();
+            let cont = tokio::task::spawn_blocking(move || git::rebase_continue(&r))
+                .await
+                .unwrap_or_else(|e| Err(git::MergeError::Other(e.to_string())));
+            match cont {
+                Ok(()) => return Ok(()),
+                Err(git::MergeError::Conflict { files: next }) => files = next,
+                Err(git::MergeError::Other(e)) => {
+                    return Err(format!(
+                        "rebase --continue: {}",
+                        common::text::clip_chars(&e, 300)
+                    ));
+                }
             }
         }
     }
@@ -5068,13 +5150,52 @@ impl Work {
             self.cfg.base_branch.clone(),
             branch_name.clone(),
         );
-        let merged =
-            tokio::task::spawn_blocking(move || git::merge_into_base(&r, &base, &name, &mention))
+        let mut merged = {
+            let (r, base, name, m) = (r.clone(), base.clone(), name.clone(), mention.clone());
+            tokio::task::spawn_blocking(move || git::merge_into_base(&r, &base, &name, &m))
                 .await
-                .unwrap_or_else(|e| Err(e.to_string()));
+                .unwrap_or_else(|e| Err(git::MergeError::Other(e.to_string())))
+        };
+        // docs/designs/work-merge-conflict.md D2: a rebase conflict gets LLM fix rounds, then
+        // the merge runs again (the rebase is already done, so it only pushes and merges).
+        if let Err(git::MergeError::Conflict { files }) = &merged {
+            let files = files.clone();
+            match self
+                .conflict_fix(id, thread, &branch_name, files.clone())
+                .await
+            {
+                Ok(()) => {
+                    tracing::info!(id, branch = %branch_name, "work: conflict fixed");
+                    let (r, base, name, m) = (r.clone(), base.clone(), name.clone(), mention);
+                    merged = tokio::task::spawn_blocking(move || {
+                        git::merge_into_base(&r, &base, &name, &m)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(git::MergeError::Other(e.to_string())));
+                }
+                Err(reason) => {
+                    tracing::error!(
+                        id, branch = %branch_name, files = %files.join(","),
+                        reason = %reason, "work: conflict fix failed"
+                    );
+                    let (r, b) = (r.clone(), base.clone());
+                    let aborted = tokio::task::spawn_blocking(move || git::rebase_abort(&r, &b))
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()));
+                    if let Err(e) = aborted {
+                        tracing::error!(id, error = %e, "work: rebase abort failed");
+                    }
+                    merged = Err(git::MergeError::Other(format!(
+                        "merge conflict: {} ({reason})",
+                        files.join(", ")
+                    )));
+                }
+            }
+        }
         let merge_full = match merged {
             Ok(sha) => sha,
             Err(e) => {
+                let e = e.to_string();
                 tracing::error!(id, branch = %branch_name, error = %e, "work: merge failed");
                 self.say(
                     thread,
