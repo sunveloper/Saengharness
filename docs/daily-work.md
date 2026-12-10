@@ -534,8 +534,11 @@ leaves it alone (owner 2026-11-20).
     conflict stops the rebase: up to `conflict_fix_rounds` fix turns (`prompt::conflict_fix_prompt`),
     judged by git (no unmerged files, no markers) and `GIT_EDITOR=true git rebase --continue` (the
     repo's hooks run). Failure (turn error, markers, hook, rounds spent, dirty clone, other push/merge
-    error): `rebase --abort`, clone back on the base branch, rows `failed` (note `merge conflict:
+    error): `rebase --abort`, clone back on the base branch, rows `failed` (note `merge: merge conflict:
     <files> (<reason>)` or `merge: ..`), the branch stays pushed at its old tip. A batch is one rebase.
+    A card that already failed this way is not re-merged by the bot (no `!work merge`, owner
+    2026-12-10): ask the LLM in the card's thread to rebase, fix and `merge --no-ff` the pushed
+    branch; then set the AzDO commit link / state by hand (the store row stays `failed`).
 12. Boot `recover()`: `implementing` rows become `failed` with a thread notice naming the branch;
     one notice per thread (a group's rows share it, naming `WI #P`; test
     `recover_posts_one_notice_per_thread`, T19).

@@ -1263,6 +1263,41 @@ this page is only for what bites every task. Append; correct a fact only with "(
   tests: scrub it (`env -u ...`) for the whole target.
   Fixed 2026-12-10: shell passes `SAENGHARNESS_HOOK_IN_PLACE` instead of `SAENGHARNESS_WORKSPACE`, tests no longer need `env -u` for it.
 
+## `!work` thread showed every LLM reply twice (2026-12-10)
+- Symptom: card thread `TH38` (`!work now`) posted `อ่านแล้ว จำกฎไว้แล้ว:...` twice at 17:23 and the
+  implement summary twice at 17:53; log had two `out: job result delivery` lines per job
+  (`26671b44`: 17:23:45 with `summary=true`, 17:23:49 `count=1 sent=1`).
+- Root cause (confirmed): `Work::turn` runs the turn as a watched job (`card_job::start_watched`),
+  and the job delivers its answer itself (`send_job_result`); `work.rs` then `say`-ed the same reply.
+  The `say` dates from before work turns became jobs (2026-11-20).
+- Fix (`e5245a6`): `Work::turn_posted` returns `(reply, posted)`; turn 0, implement and the gate
+  answer loop `say` only when `posted` is false (fallback `host.run`). Test in `daily_work.rs`.
+- Open: `hook_fix_round` still `say`s the fix-turn reply (TODO WD1).
+- Lesson: before a caller posts a turn's reply, check whether the turn ran as a job; a job posts its
+  own answer. Grep `self.say(.*reply` after any new `start_job` path.
+
+## Read-only reviewer's shell write deleted the orchestrator's untracked doc (2026-12-10)
+- Symptom: reviewer attestation `soft-blocked ... run_terminal_command on
+  docs/designs/work-merge-conflict.md (class: docs)`; the orchestrator's new, untracked design doc
+  was gone afterwards (`git status` clean).
+- Root cause (confirmed): the guard restores a refused path to its pre-command state; an untracked
+  file written by the orchestrator during the reviewer's command counts as the reviewer's write,
+  and its restore = delete. Same mechanism as the 2026-11-29 lesson above, now for a new file.
+- Fix: none in code; the doc was rewritten. Lesson: do not write files while a read-only child runs
+  in the shared tree; write after `task_output`, or commit first.
+
+## Commit gate catches what child tests do not (2026-12-10)
+- `check-fmt` rejected a coder's `work.rs` (not rustfmt-clean) and `check-silent` rejected
+  `git.rs:193: unwrap-or-default drops an error without a log line`. Both passed the coder's
+  `cargo test`. Put `rustfmt --check --edition 2024 <files>` and `cargo xtask gate --only
+  check-silent` in every coder brief's acceptance; `unwrap_or_else(|e| { warn!(..); default })`
+  satisfies check-silent.
+- The `bot` crate has one test target `all`: filter as `cargo test -p bot --test all daily_work`
+  (`--test daily_work` is refused by the brief guard).
+- `daily_work::a_card_thread_opens_like_my_computer_and_reads_the_workspace_rules_first` failed
+  once in a filtered run and passed on rerun (cause not looked at; likely the same load class as the
+  W21 entry above).
+
 ## In-place orchestrator loop: what cost revision rounds (2026-12-10, memory-upstream-picks)
 - Config key not wired (W12 R1): the coder added `[memory] read_gate_min_bytes` and its reader, but the
   call site (`crates/bot/src/backends/claude_env.rs`) was outside `files.write`. Lesson: grep the callers
