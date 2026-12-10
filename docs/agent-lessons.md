@@ -455,6 +455,13 @@ this page is only for what bites every task. Append; correct a fact only with "(
   git). Lesson: a "same source" hash must read what git sees, never the raw directory.
 
 ## Sub agents (lead mode)
+- Removal brief needs a workspace-wide grep first (2026-12-10, obs-marker W3: 3 coder rounds). The
+  first brief scoped only `crates/memory` + wiring; leftovers sat in `crates/bot/src/{forget,capabilities,feedback}.rs`,
+  root `tests/smoke_*.rs` (not built by `-p bot`) and `assets/memory/observer_mode.json`. Before
+  briefing a deletion: `grep -rln '<symbol>\|<table>\|<doc>.md' crates tests xtask assets docs`,
+  put every hit in `files.write`, and verify with `cargo check -p <every pkg> -p saengharness --tests`.
+- A brief whose `files.write` overlaps an item still open is refused (`overlaps OM1 (active ...)`):
+  accept or close the earlier item first.
 - A sub agent dispatched from a worktree task wrote into the MAIN checkout (2026-11-04, round 1:
   `crates/bot/src/profiles.rs` + its test). Every dispatch names the worktree's absolute path as
   the only place to write; after each round run `git -C <main checkout> status --short` (must be

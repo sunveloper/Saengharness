@@ -42,6 +42,7 @@
 3. Steps run inside the transaction: no `BEGIN`/`COMMIT`, no `VACUUM`, no `PRAGMA journal_mode`; `PRAGMA foreign_keys` is a no-op there (SQLite rules).
 4. Pass it at open: `store::open(&paths.db, &[bot::MIGRATIONS, memory::MIGRATIONS])`; `ctx.db` takes its own list. Every opener passes every crate it reads or writes: a crate not passed is neither migrated nor checked for `TooNew`.
 5. Test like `store_migrations.rs`: a fresh temp DB gets every step, reopening applies nothing.
+6. Retiring a table (2026-12-10, `memory_queue`): the module owning its `SCHEMA` may be deleted, but its step stays in the list as a frozen byte-identical copy (`QUEUE_SCHEMA_RETIRED` in `crates/memory/src/store.rs`), and a new last step drops it (`DROP TABLE IF EXISTS`). Deleting the step would shift every later index and make old DBs skip or rerun steps.
 
 ## Errors (`StoreError` Display, exact)
 - `Io`, `Sqlite`: `{path}: {source}`

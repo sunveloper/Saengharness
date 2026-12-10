@@ -113,6 +113,16 @@ rejected [claude-mem-mcp](claude-mem-mcp.md#same-turn-summary-marker-revision-3)
    observation, queue untouched), `crates/bot/tests/jobs.rs` (marker line not in the posted text).
 3. W3 removal: files, wiring, keys, migration, tests and docs under Removal.
 
+## Follow-ups (2026-12-10, after implementation)
+- Done: `op=memory.obs` / `op=memory.obs.record` logs carry `backend=` and `model=` (`-` when empty), so the `marker=missing` rate reads per model (bd919c6).
+- Weak model that never writes the marker: already covered by the raw record (tool turns) and nothing stored for chat-only turns; loss = no self-written title/summary and no `summaries` row.
+- Deferred until the per-model `marker=missing` rate is measured from bot logs:
+  - Better raw record: title from the final answer's first sentence; a raw `summaries` row so `inject::render_context` lists the turn (cost: low-quality text eats the inject budget).
+  - Per-profile switch to skip the OBS instruction for models that ignore it (saves ~100 input tokens per session).
+  - Lenient parser: marker inside a code fence or indented, misspelled field names.
+- Rejected: an extra turn asking the model for the marker (tokens, latency); a cheap LLM to summarize (reintroduces the observer this design removed).
+- Open: `cargo xtask test --all` for the milestone (owner deferred 2026-12-10; TODO OM.3).
+
 ## Verification
 - `cargo test -p memory --test all obs`
 - `cargo test -p memory --test all curated`
