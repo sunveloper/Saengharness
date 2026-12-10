@@ -117,6 +117,12 @@ fn the_migrated_line_counts_the_rows_the_steps_rewrote() {
 
     let (_dir, path) = db();
     let rows = Rows::default();
+    // A parallel test thread that first hits a `store:` callsite while only this thread has a
+    // scoped subscriber registers it against its own (none) default and caches Interest::never
+    // for every thread. A registered global dispatcher makes each registration consult it too
+    // (sometimes), and registering it rebuilds the cache for callsites already poisoned.
+    // Err = another test installed one already, which is just as good.
+    let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry());
     let subscriber = tracing_subscriber::registry().with(rows.clone());
     tracing::subscriber::with_default(subscriber, || {
         const DATA: Migrations = Migrations {
@@ -191,7 +197,7 @@ fn two_connections_writing_at_once_both_succeed() {
             let (path, start) = (path.clone(), Arc::clone(&start));
             thread::spawn(move || {
                 start.wait();
-                let mut conn = store::open(&path, &[ALPHA]).unwrap();
+                let mut conn = store::open(&path, &[ALPHA]).expect("concurrent first open");
                 for _ in 0..50 {
                     // Read then write: fails at once with `database is locked` when DEFERRED.
                     store::write(&mut conn, |tx| {

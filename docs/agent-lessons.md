@@ -1233,3 +1233,24 @@ this page is only for what bites every task. Append; correct a fact only with "(
 ## Push to `main` prints `Changes must be made through a pull request.` (2026-12-08)
 - `git push origin main` from an in-place thread prints that remote line, yet the push lands
   (`3c1671c..7f91040 main -> main`): the owner's account bypasses the branch rule. Not an error; no PR needed.
+
+## `store_migrations` flakes under parallel tests (2026-12-10)
+- Symptom 1 (3 of 4 runs, then 8 of 8 after a first failed fix): `the_migrated_line_counts_the_rows_the_steps_rewrote`
+  `assertion left == right failed: [] left: [] right: ["3", "2"]`; passes alone, fails with the other
+  `store_migrations` tests (needs a sibling that opens a store).
+- Root cause (confirmed by elimination: alone ok; `rebuild_interest_cache()` inside `with_default` did NOT fix it;
+  a registered global dispatcher did): `tracing` callsites of `common::store` cache `Interest` process-wide. A
+  sibling test thread reaching `store: migrated` first, with no global dispatcher and no scoped one on that thread,
+  caches `Interest::never` for every thread. `with_default` registers only a thread-local dispatcher, which (with
+  `has_just_one`) never rebuilds the cache.
+- Fix (test only): the test first calls `tracing::subscriber::set_global_default(tracing_subscriber::registry())`
+  (result ignored). A registered global dispatcher makes registrations ask more than the thread default, and
+  its registration rebuilds callsites already cached as never. No production change.
+- Symptom 2 (1 of 4 runs, not reproduced in 25 later runs): `two_connections_writing_at_once_both_succeed`
+  unwrap on `store::open` of a fresh DB from two threads. Root cause SUSPECTED: the WAL switch busy upgrade
+  (already handled by `retry_busy` in `store::open`, `WRITE_ATTEMPTS` = 3) lost all attempts under load. No
+  error text captured; the unwrap is now `.expect("concurrent first open")` so the next failure prints the error.
+  No store.rs change without evidence.
+- Lesson: a test that asserts on captured `tracing` events in a binary with parallel tests must make sure a global
+  dispatcher exists. Running `cargo test` from an agent shell with `SAENGHARNESS_*` env set fails 10 `rule_hook_r7`
+  tests: scrub it (`env -u ...`) for the whole target.
