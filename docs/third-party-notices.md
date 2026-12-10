@@ -283,16 +283,15 @@ SOFTWARE.
 - Rule: adapt only from upstream `36b0929f` (2026-05-08) or later, the Apache-2.0 versions.
 - Reviewed up to: `19472b6abfe79a308849ae102cc9cfa4d8c25eb5` (`main`, 2026-12-10; release tag `v17.3.2` = `295342a8`). Baseline pin only: nothing was diffed or ported at this commit (the original port recorded no commit). Next review: `git diff 19472b6a..<new>` on upstream, port what is worth it, then bump this line with the date and what was taken.
 - Local clone (owner, 2026-12-10): `F:\1\_TypeScript\claude-mem`, read-only reference, HEAD `19472b6a`.
-- Feature survey at `19472b6a` (2026-12-10, nothing ported yet; candidates, upstream `src/` paths):
-  - Tool skip list for capture (`shared/is-tool-skipped.ts`): S, no native counterpart.
-  - Search recency window, default 90 days (`shared/search-settings.ts:7`, `worker/search/SearchOrchestrator.ts`): S; native `recall_block` has no age bound.
-  - Cross-session tier-0 dedup by normalized title + `occurrence_count` (`services/sqlite/dedup-store.ts`, `dedup/normalize.ts`): M; native hash is per session.
-  - ACT-R reinforcement ranking for injected context (`services/reinforcement/{strength,rank,persist}.ts`): M; needs tier-0 dedup as its signal.
-  - Context budget fit with binary refinement (`services/context/ContextBudget.ts`): S; native `inject::render_context` halves sessions/observations.
-  - Observation types `security_alert|security_note` (`plugin/modes/code.json`): S.
-  - Memory doctor (`worker-service.ts` `doctor`/`status`): M.
-  - Rejected: Chroma/vector search, LLM field condense, knowledge/corpus agents, observer providers (token-free rule); Claude-only transcript import; viewer, backup, telemetry, team, cloud sync.
-- Used in: translated from TypeScript to Rust and modified: `crates/memory/src/{inject,lookup,mem_search,search,store}.rs`, `crates/memory/src/store/privacy.rs`, `crates/bot/src/memory_feed.rs`, `crates/memory/tests/mem_search.rs`.
+- Feature surveys at `19472b6a` (2026-12-10, two passes): picks in [memory-upstream-picks](designs/memory-upstream-picks.md) (P1-P13, owner approved the list, nothing ported yet).
+- Never port (owner, 2026-12-10; the next review skips these without asking). Rule: a feature is out when it spends extra LLM tokens (an extra LLM call, or a bigger per-turn prompt); code size, columns and config keys do not count against it.
+  - LLM-spending: observer providers and observer recovery/usage (`services/worker/*Provider*`); LLM field condense (`field-optimizer.ts`); knowledge/corpus agents (`services/worker/knowledge/*`, `build_corpus`/`query_corpus`); deep-search child; LLM-written session summaries.
+  - Bigger prompts: per-row `~Nt` token columns in context (`AgentFormatter.ts`, `TokenCalculator.ts`); `work_state` entries injected as a block (`services/sqlite/work-state.ts`); multi-mode/localized mode files and concept taxonomies in the marker.
+  - No adjudicator without an LLM: IDF-cosine near-duplicate tier (`dedup/nearDuplicate.ts`, `token_df`).
+  - Infrastructure we do not run: Chroma/vector search (`services/vector`, `ChromaSearchStrategy`, `HybridSearchStrategy`); context read worker/cache and invalidation (`ContextReadWorkerClient`, `shared/context-cache.ts`); SSE broadcaster, viewer UI, backup, auto-update, telemetry, team (`TeamBrain`), cloud sync, Notion, Grok index.
+  - Already native or covered: smart-file-read tree-sitter (native `outline`/`unfold`); FTS match query builder and substring index (`search-query.ts`, `memory-substring-index.ts`); worktree adoption and project merge (native `repo_identity` folds clones/worktrees); time ditto and day headers; system-reminder/tag stripping (`privacy.rs` covers more); listing offset cap (mem_search 64 KiB + signed continuations); read-gate "file changed since the notes" rule; token savings line.
+  - Host-specific: Claude/Codex transcript import and watcher, `PostCompact`/subagent-context hooks, Codex/Grok/`<task-notification>` prompt filters, Cursor/IDE integrations, Docker, installers.
+  - Not worth it here: MCP write tools `save_memory` and `get_tool_uses` (native MCP is read-only; curated memory uses the `SAENGHARNESS_MEMORY` marker; raw tool payloads are a privacy surface); per-session file-context claim gate (`file-context-dedupe.ts`: native read gate injects nothing on allow); line anchors; prompt dedupe window (hook retries only); subagent observation skip (observer fan-out only); observation retention (upstream has none either).
 
 ## CodebuffAI/freebuff (Codebuff)
 - Source: https://github.com/CodebuffAI/freebuff (formerly `CodebuffAI/codebuff`; `agents/`, `common/src/`, `packages/agent-runtime/src/`, `packages/llm-providers/src/`, `sdk/src/`); adapted commit not recorded, licence texts from `08e6e90f`.
