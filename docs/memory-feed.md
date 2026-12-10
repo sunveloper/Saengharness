@@ -66,6 +66,10 @@ in `crates/memory/src/store.rs`) so the version chain stays valid.
 `memory-feed: session completed|session end failed|experience skipped|trace not captured|
 maintenance loop started|traces pruned|consolidate failed|off`; plus `experience: trace written`.
 
+## Dedup (P8)
+- `obs::record_turn` with a valid marker first calls `dedup::merge_in`: same project + `title_key` + identifier-token guard (`exact_title_match`) = no new row; `occurrence_count += 1`, facts and files unioned (caps 5 facts / 20 files), `seg` refreshed, reinforcement appended; INFO `op=memory.obs marker=valid dedup=merged obs_id=`. The summary row is still written. Raw records never merge.
+- `Feed::open` runs `dedup::backfill_title_keys` after the segmenter stamp: one transaction, stamp `memory_meta.title_key_version`; above 50,000 rows WARN `op=memory.dedup.backfill skipped rows=`; failure logs ERROR `op=memory.dedup.backfill` and open continues.
+
 ## Gotchas
 - `Feed::open` stamps the segmenter version (`search::ensure_segmenter_version`); a DB that cannot
   open logs `memory-feed: off` and turns run without it.

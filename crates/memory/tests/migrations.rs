@@ -35,6 +35,23 @@ fn all_memory_migrations_apply_on_one_database() {
     common::store::open(&path, &[memory::MIGRATIONS]).unwrap();
 }
 
+#[test]
+fn dedup_columns_exist_after_migrate() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn =
+        common::store::open(&dir.path().join("saengharness.db"), &[memory::MIGRATIONS]).unwrap();
+    let cols: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('observations')")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for c in ["title_key", "occurrence_count", "reinforced_at"] {
+        assert!(cols.iter().any(|x| x == c), "missing {c}: {cols:?}");
+    }
+}
+
 /// Owner 2026-11-02: an observation delete's `ON DELETE SET NULL` check on `tool_uses` must use
 /// an index (`!clear` held bot.db 75 s scanning `tool_uses` once per deleted observation).
 #[test]

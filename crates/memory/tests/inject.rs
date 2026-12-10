@@ -16,6 +16,7 @@ use memory::job_memory::{
     DEFAULT_JOB_MEMORY_MAX_CHARS, HEADER as JOB_HEADER, JobRecord, TurnText, job_memory_max_chars,
     job_not_found, job_refs, render_job,
 };
+use memory::store::DEDUP_SCHEMA;
 use memory::store::{NewObservation, NewSummary, SCHEMA, insert_observation, insert_summary};
 use rusqlite::Connection;
 
@@ -27,7 +28,7 @@ fn db() -> (tempfile::TempDir, Connection) {
         &dir.path().join("memory.db"),
         &[Migrations {
             crate_name: "memory",
-            steps: &[SCHEMA],
+            steps: &[SCHEMA, DEDUP_SCHEMA],
         }],
     )
     .unwrap();
@@ -96,6 +97,24 @@ fn summary(conn: &mut Connection, request: &str, epoch: i64) -> i64 {
         },
     )
     .unwrap()
+}
+
+#[test]
+fn reinforced_old_row_outranks_a_plain_one_and_the_recency_head_stays() {
+    use memory::inject::pick_ranked;
+    let now = 1_000 * 86_400_000_i64;
+    let day = 86_400_000_i64;
+    // newest first: 3 head rows, then 30-days-old plain and reinforced rows.
+    let mut pool: Vec<(i64, Vec<i64>)> = (1..=3).map(|i| (now - i * 1000, vec![])).collect();
+    pool.push((now - 30 * day, vec![]));
+    pool.push((now - 30 * day - 1, vec![(now - day) / 1000]));
+    assert_eq!(pick_ranked(&pool, 4, now), vec![0, 1, 2, 4]);
+    // The head survives even when older rows score higher.
+    let weak: Vec<(i64, Vec<i64>)> = vec![(now - 90 * day, vec![]); 3]
+        .into_iter()
+        .chain([(now - 90 * day - 1, vec![(now - day) / 1000; 5])])
+        .collect();
+    assert_eq!(pick_ranked(&weak, 3, now), vec![0, 1, 2]);
 }
 
 fn s(text: &str) -> String {

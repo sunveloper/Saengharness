@@ -45,6 +45,9 @@ context render.
 5. Runner, fresh session only: `[context, session block, prompt]` non-empty, joined
    `"\n\n---\n\n"`.
 
+## Context ranking (P9)
+- `context_rows` reads the newest `5 x CONTEXT_OBSERVATIONS` rows, keeps the 3 newest (`CONTEXT_RECENCY_HEAD`), fills the rest by `dedup::act_r_score = ln(1 + age^-0.5 + sum(reinforce_age^-0.5))` (days, floor 1 h; pure `inject::pick_ranked`, injectable now), then renders in date order as before.
+
 ## Turn suffix (`turn_memory`)
 - `[memory] exclude_projects` match (`MemoryInject::repo_memory_project`, also in `session_prefix`): project = None for context and recall only, so both are empty; job memory, carry-over, repo map unchanged. INFO `op=memory.exclude project= where=turn_suffix|session_prefix`.
 - Resumed turn: the named jobs' blocks, then recall, `fit_blocks([job, recall], max)`.

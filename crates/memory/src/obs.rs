@@ -365,8 +365,17 @@ pub fn record_turn(conn: &mut Connection, t: &TurnRecord<'_>) -> rusqlite::Resul
             _ => ("skipped", None),
         };
         let mut obs_id = None;
+        let mut merged = false;
         if let Some(new_obs) = &new_obs {
-            obs_id = store::insert_observation_in(tx, new_obs)?.map(|(id, _)| id);
+            // Only marker rows merge across sessions; a raw record's title is a prompt line.
+            let is_marker = marker == "valid";
+            if is_marker {
+                obs_id = crate::dedup::merge_in(tx, new_obs, now / 1000, MAX_FACTS, MAX_FILES)?;
+                merged = obs_id.is_some();
+            }
+            if obs_id.is_none() {
+                obs_id = store::insert_observation_keyed(tx, new_obs, is_marker)?.map(|(id, _)| id);
+            }
         }
         if let Obs::Valid(f) = t.obs {
             store::insert_summary_in(
@@ -407,10 +416,16 @@ pub fn record_turn(conn: &mut Connection, t: &TurnRecord<'_>) -> rusqlite::Resul
                 },
             )?;
         }
-        Ok((marker, obs_id))
+        Ok((marker, obs_id, merged))
     });
     match stored {
-        Ok((marker, obs_id)) => {
+        Ok((marker, obs_id, merged)) => {
+            if merged {
+                tracing::info!(
+                    op = "memory.obs", marker, dedup = "merged", obs_id = obs_id.unwrap_or(-1),
+                    session = %session, "memory-obs: merged into existing observation"
+                );
+            }
             let reason = match t.obs {
                 Obs::Invalid(r) => r.as_str(),
                 _ if marker == "skipped" => "chat-only turn",

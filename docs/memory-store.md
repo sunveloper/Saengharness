@@ -15,6 +15,7 @@ context injection read. SQLite store and search modelled on the memory worker.
   `(memory_session_id, content_hash)`), `summaries`, `user_prompts`, `tool_uses` (`tool_use_id`
   UNIQUE, `observation_id` FK SET NULL), `obs_files` (`observation_id` FK CASCADE, `kind`
   `read`|`modified`, normalized `path`), `memory_meta` (key/value).
+- Step 8 `store::DEDUP_SCHEMA` (P8/P9, after `DROP_MEMORY_QUEUE`): `observations.title_key TEXT` (NULL = never merges), `occurrence_count INTEGER NOT NULL DEFAULT 1`, `reinforced_at TEXT NOT NULL DEFAULT '[]'` (JSON epoch seconds, newest 10, at most one per UTC day), index `observations_title_key (project, title_key)`. `memory_meta.title_key_version` stamps `dedup::backfill_title_keys`. Key = first 16 hex of sha256(project \0 normalized title); normalizer in `dedup.rs` (NFKC, lowercase, runs of letters/digits/marks, Thai marks kept). `insert_observation_in` stores the key and, on an exact-duplicate conflict, reinforces the row (no `occurrence_count` bump). Raw records (`insert_observation_keyed(.., false)`) store a NULL key: they never merge. Test DBs that open `SCHEMA` alone must append `DEDUP_SCHEMA`.
 - Step 6 `store::TOOL_USES_OBSERVATION_INDEX` (owner 2026-11-02): index `tool_uses_observation`
   on `tool_uses (observation_id)`. With `foreign_keys=ON` each observation delete checks its
   `SET NULL` children; without the index that is a full `tool_uses` scan per row (`!clear` of the

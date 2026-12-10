@@ -4,7 +4,7 @@ use memory::obs::{
     MARKER_FORMAT, Obs, TurnRecord, call_shell_skipped, compile_skip_patterns, is_tool_skipped,
     project_excluded, record_turn, shell_skipped, take_obs,
 };
-use memory::store::SCHEMA;
+use memory::store::{DEDUP_SCHEMA, SCHEMA};
 use rusqlite::Connection;
 use serde_json::json;
 
@@ -112,7 +112,7 @@ fn db() -> (tempfile::TempDir, Connection) {
         &dir.path().join("memory.db"),
         &[Migrations {
             crate_name: "memory",
-            steps: &[SCHEMA],
+            steps: &[SCHEMA, DEDUP_SCHEMA],
         }],
     )
     .unwrap();
@@ -176,6 +176,81 @@ fn record_valid_marker_stores_observation_and_summary() {
     assert_eq!((kind.as_str(), title.as_str()), ("bugfix", "Fix x"));
     assert_eq!(narrative, "Fixed x");
     assert!(read.contains("a/b.rs"), "{read}");
+}
+
+fn marker(title: &str, fact: &str) -> Obs {
+    take_obs(&format!(
+        "SAENGHARNESS_OBS {{\"title\":\"{title}\",\"summary\":\"s\",\"facts\":[\"{fact}\"],\"files\":[\"{fact}.rs\"]}}"
+    ))
+    .1
+}
+
+fn rec_in<'a>(channel: &'a str, calls: &'a [ToolCall], obs: &'a Obs) -> TurnRecord<'a> {
+    TurnRecord {
+        channel,
+        ..rec(calls, obs)
+    }
+}
+
+#[test]
+fn same_title_in_two_sessions_merges() {
+    let (_d, mut conn) = db();
+    let (a, b) = (marker("Fix build", "f1"), marker("fix  BUILD!", "f2"));
+    let first = record_turn(&mut conn, &rec_in("1", &[], &a)).unwrap();
+    let second = record_turn(&mut conn, &rec_in("2", &[], &b)).unwrap();
+    assert_eq!(first.obs_id, second.obs_id);
+    assert_eq!(count(&conn, "observations"), 1);
+    assert_eq!(
+        count(&conn, "summaries"),
+        2,
+        "summary row stays per session"
+    );
+    let (n, facts, modified, re): (i64, String, String, String) = conn
+        .query_row(
+            "SELECT occurrence_count, facts, files_modified, reinforced_at FROM observations",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(n, 2);
+    assert!(facts.contains("f1") && facts.contains("f2"), "{facts}");
+    assert!(
+        modified.contains("f1.rs") && modified.contains("f2.rs"),
+        "{modified}"
+    );
+    assert_eq!(
+        re.matches(',').count(),
+        0,
+        "same-day merge reinforces at most once: {re}"
+    );
+}
+
+#[test]
+fn guard_mismatch_makes_two_rows() {
+    let (_d, mut conn) = db();
+    let (a, b) = (marker("Port to C++", "f1"), marker("Port to C", "f2"));
+    record_turn(&mut conn, &rec_in("1", &[], &a)).unwrap();
+    record_turn(&mut conn, &rec_in("2", &[], &b)).unwrap();
+    assert_eq!(count(&conn, "observations"), 2);
+}
+
+#[test]
+fn same_day_replay_does_not_grow_reinforced_at() {
+    let (_d, mut conn) = db();
+    let a = marker("Fix build", "f1");
+    for ch in ["1", "2", "3"] {
+        record_turn(&mut conn, &rec_in(ch, &[], &a)).unwrap();
+    }
+    let (n, re): (i64, String) = conn
+        .query_row(
+            "SELECT occurrence_count, reinforced_at FROM observations",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(n, 3);
+    let len = serde_json::from_str::<Vec<i64>>(&re).unwrap().len();
+    assert!(len <= 1, "{re}");
 }
 
 fn valid_obs() -> Obs {

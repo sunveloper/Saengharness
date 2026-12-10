@@ -35,6 +35,8 @@ pub const MIGRATIONS: common::store::Migrations = common::store::Migrations {
         crate::store::TOOL_USES_OBSERVATION_INDEX,
         // The observer queue is gone (turns record straight through `obs::record_turn`).
         DROP_MEMORY_QUEUE,
+        // P8/P9: cross-session title dedup and reinforcement history.
+        crate::store::DEDUP_SCHEMA,
     ],
 };
 
@@ -61,6 +63,15 @@ const DROP_MEMORY_QUEUE: &str = "DROP TABLE IF EXISTS memory_queue;";
 /// `foreign_keys=ON`) looks rows up by it; without it each deleted observation scans `tool_uses`.
 pub const TOOL_USES_OBSERVATION_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS tool_uses_observation ON tool_uses (observation_id);";
+
+/// Step 8: `title_key` (normalized-title hash, NULL = never merges; filled by
+/// `dedup::backfill_title_keys` at open), `occurrence_count`, `reinforced_at` (JSON epoch seconds).
+pub const DEDUP_SCHEMA: &str = "
+ALTER TABLE observations ADD COLUMN title_key TEXT;
+ALTER TABLE observations ADD COLUMN occurrence_count INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE observations ADD COLUMN reinforced_at TEXT NOT NULL DEFAULT '[]';
+CREATE INDEX observations_title_key ON observations (project, title_key);
+";
 
 /// The memory schema as one migration step (crate `memory`).
 pub const SCHEMA: &str = r#"
@@ -397,11 +408,11 @@ pub fn clean(text: &str, max: usize) -> String {
     cap_chars(&common::redact::global().redact(stripped.trim()), max)
 }
 
-fn clean_opt(text: Option<&str>, max: usize) -> Option<String> {
+pub(crate) fn clean_opt(text: Option<&str>, max: usize) -> Option<String> {
     text.map(|t| clean(t, max)).filter(|t| !t.is_empty())
 }
 
-fn clean_list(items: &[String]) -> Vec<String> {
+pub(crate) fn clean_list(items: &[String]) -> Vec<String> {
     items
         .iter()
         .map(|t| clean(t, FIELD_MAX_CHARS))
@@ -409,7 +420,7 @@ fn clean_list(items: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn paths(items: &[String]) -> Vec<String> {
+pub(crate) fn paths(items: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for p in items
         .iter()
@@ -422,11 +433,11 @@ fn paths(items: &[String]) -> Vec<String> {
     out
 }
 
-fn json(items: &[String]) -> String {
+pub(crate) fn json(items: &[String]) -> String {
     serde_json::to_string(items).unwrap_or_else(|_| "[]".into())
 }
 
-fn list(text: String) -> Vec<String> {
+pub(crate) fn list(text: String) -> Vec<String> {
     serde_json::from_str(&text)
         .map_err(|e| tracing::warn!(error = %e, reason = "stored list unparsable, treated as empty", "memory-store: list column invalid"))
         .unwrap_or_default()
@@ -565,6 +576,16 @@ pub fn insert_observation_in(
     tx: &Connection,
     obs: &NewObservation,
 ) -> rusqlite::Result<Option<(i64, bool)>> {
+    insert_observation_keyed(tx, obs, true)
+}
+
+/// [`insert_observation_in`]; `keyed = false` stores a NULL `title_key` (a raw record, whose
+/// title is a prompt line, never a merge candidate).
+pub(crate) fn insert_observation_keyed(
+    tx: &Connection,
+    obs: &NewObservation,
+    keyed: bool,
+) -> rusqlite::Result<Option<(i64, bool)>> {
     let title = clean(&obs.title, FIELD_MAX_CHARS);
     if title.is_empty() {
         tracing::warn!(session = %obs.memory_session_id, "memory-store: observation skipped, empty title");
@@ -585,13 +606,18 @@ pub fn insert_observation_in(
         &concepts,
     );
     let epoch = obs.created_at_epoch.unwrap_or_else(now_ms);
+    let key = if keyed {
+        crate::dedup::title_key(&obs.project, &title)
+    } else {
+        None
+    };
     let inserted: Option<i64> = tx
         .query_row(
             "INSERT INTO observations
                     (memory_session_id, project, type, title, subtitle, narrative, facts, concepts,
                      files_read, files_modified, prompt_number, discovery_tokens, content_hash, seg,
-                     created_at, created_at_epoch)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                     created_at, created_at_epoch, title_key)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
                  ON CONFLICT (memory_session_id, content_hash) DO NOTHING
                  RETURNING id",
             params![
@@ -610,7 +636,8 @@ pub fn insert_observation_in(
                 hash,
                 seg,
                 iso(epoch),
-                epoch
+                epoch,
+                key
             ],
             |r| r.get(0),
         )
@@ -621,6 +648,8 @@ pub fn insert_observation_in(
             params![obs.memory_session_id, hash],
             |r| r.get(0),
         )?;
+        // A replayed duplicate strengthens the row once per UTC day; occurrence_count stays.
+        crate::dedup::reinforce_in(tx, id, now_ms() / 1000)?;
         return Ok(Some((id, false)));
     };
     let mut file = tx.prepare(

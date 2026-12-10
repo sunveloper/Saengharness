@@ -118,6 +118,7 @@ only, no parity (AGENTS.md "Repo memory stays native").
     recorded; INFO `op=memory.obs marker=valid dedup=merged obs_id=`. The summary row is still
     written (it is per session). Raw records never merge (their titles are prompts).
 - Token effect: saves (fewer duplicate rows in injected context).
+- Status: done 2026-12-10 (W4). Raw records store a NULL `title_key` (never merge).
 
 ### P9 ACT-R reinforcement ranking of injected context
 - Upstream: `services/reinforcement/strength.ts:17` (`ACT_R_DECAY` 0.5), `:23`
@@ -132,6 +133,7 @@ only, no parity (AGENTS.md "Repo memory stays native").
   without bumping `occurrence_count`; at most one reinforcement per UTC day per row
   (`strength.ts` `appendReinforcement`), so a replayed marker does not inflate strength.
 - Token effect: neutral (same row count, better rows).
+- Status: done 2026-12-10 (W4).
 
 ### P10 Specificity-ranked read-gate notes
 - Upstream: `cli/handlers/file-context.ts:89` (`deduplicateObservations`: one per session, +2 if

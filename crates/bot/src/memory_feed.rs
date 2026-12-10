@@ -80,6 +80,9 @@ impl Feed {
                 source,
             }
         })?;
+        if let Err(error) = memory::dedup::backfill_title_keys(&mut conn) {
+            tracing::error!(op = "memory.dedup.backfill", db = %db.display(), err = %error, "memory-feed: title key backfill failed, continuing");
+        }
         Ok(Feed {
             db: Db::new(conn),
             traces_dir,

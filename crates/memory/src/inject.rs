@@ -191,22 +191,54 @@ struct SummaryRow {
     epoch: i64,
 }
 
+/// Newest rows always kept before ranking by strength.
+pub const CONTEXT_RECENCY_HEAD: usize = 3;
+/// Pool of newest rows read for ranking: this x [`CONTEXT_OBSERVATIONS`].
+pub const CONTEXT_POOL_FACTOR: usize = 5;
+
+/// `pool` is newest first as `(row id, epoch ms, reinforced epochs in s)`; returns the indexes
+/// to keep (at most `n`): the first [`CONTEXT_RECENCY_HEAD`], then the best ACT-R scores, in pool
+/// (newest first) order.
+pub fn pick_ranked(pool: &[(i64, Vec<i64>)], n: usize, now_ms: i64) -> Vec<usize> {
+    let head = CONTEXT_RECENCY_HEAD.min(n).min(pool.len());
+    let mut rest: Vec<(usize, f64)> = (head..pool.len())
+        .map(|i| (i, crate::dedup::act_r_score(pool[i].0, &pool[i].1, now_ms)))
+        .collect();
+    rest.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut keep: Vec<usize> = (0..head).collect();
+    keep.extend(rest.into_iter().take(n - head).map(|(i, _)| i));
+    keep.sort_unstable();
+    keep
+}
+
 fn context_rows(conn: &Connection, project: &str) -> rusqlite::Result<Vec<Row>> {
     let kinds = TYPES.map(|(k, _)| format!("'{k}'")).join(",");
-    conn.prepare(&format!(
-        "SELECT id, type, title, created_at_epoch
-         FROM observations WHERE project = ?1 COLLATE NOCASE AND type IN ({kinds})
-         ORDER BY created_at_epoch DESC, id DESC LIMIT ?2"
-    ))?
-    .query_map(params![project, CONTEXT_OBSERVATIONS as i64], |r| {
-        Ok(Row {
-            id: r.get(0)?,
-            kind: r.get(1)?,
-            title: r.get(2)?,
-            epoch: r.get(3)?,
-        })
-    })?
-    .collect()
+    let pool: Vec<(Row, Vec<i64>)> = conn
+        .prepare(&format!(
+            "SELECT id, type, title, created_at_epoch, reinforced_at
+             FROM observations WHERE project = ?1 COLLATE NOCASE AND type IN ({kinds})
+             ORDER BY created_at_epoch DESC, id DESC LIMIT ?2"
+        ))?
+        .query_map(
+            params![project, (CONTEXT_OBSERVATIONS * CONTEXT_POOL_FACTOR) as i64],
+            |r| {
+                let reinforced: String = r.get(4)?;
+                Ok((
+                    Row {
+                        id: r.get(0)?,
+                        kind: r.get(1)?,
+                        title: r.get(2)?,
+                        epoch: r.get(3)?,
+                    },
+                    crate::dedup::parse_reinforced(&reinforced),
+                ))
+            },
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    let scored: Vec<(i64, Vec<i64>)> = pool.iter().map(|(r, re)| (r.epoch, re.clone())).collect();
+    let keep = pick_ranked(&scored, CONTEXT_OBSERVATIONS, Utc::now().timestamp_millis());
+    let mut rows: Vec<Option<Row>> = pool.into_iter().map(|(r, _)| Some(r)).collect();
+    Ok(keep.into_iter().filter_map(|i| rows[i].take()).collect())
 }
 
 fn summary_rows(conn: &Connection, project: &str) -> rusqlite::Result<Vec<SummaryRow>> {

@@ -7,6 +7,7 @@ mod continuity;
 mod curated;
 mod curated_rows;
 mod curated_vectors;
+mod dedup;
 mod experience;
 mod experience_consolidate;
 mod experience_trace;

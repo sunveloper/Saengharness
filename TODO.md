@@ -9,7 +9,7 @@ result with measured numbers; a fully ticked section moves verbatim to `docs/don
 - [x] UP.1 W1 capture filters P1-P5 (skip_tools, retrieval tools, segment-aware skip_bash_patterns, private-only prompt, exclude_projects capture side) — done 2026-12-10; `obs` 27 passed, `memory_feed` 7 passed; verify: `cargo test -p memory --test all obs`, `cargo test -p bot --test all memory_feed`, `cargo xtask check-config`.
 - [x] UP.2 W2 P6 security types, P7 recall recency, P11 budget fit — verify: `cargo test -p memory --test all obs` (29 passed), `cargo test -p memory --test all inject` (28 passed); bot memory_inject 15, jobs:: 171, memory_feed 7 passed.
 - [x] UP.3 W3 P5 exclude on the inject side — done 2026-12-10; `read_gate` 20 passed (+1 new), `memory_inject` 16 passed (+1 new) — verify: `cargo test -p memory --test all inject`, `cargo test -p bot --test all read_gate`.
-- [ ] UP.4 W4 P8 title dedup + P9 reinforcement — verify: `cargo test -p memory --test all obs`, `cargo test -p memory --test all migrations`.
+- [x] UP.4 W4 P8 title dedup + P9 reinforcement — verify: `cargo test -p memory --test all obs`, `cargo test -p memory --test all migrations`. Result 2026-12-10: dedup 10, obs 32, inject 29, migrations 3 (memory all 284), bot memory_ 82 passed.
 - [ ] UP.5 W5 P10 read-gate ranking — verify: `cargo test -p memory --test all lookup`.
 - [ ] UP.6 W6 P12 FTS merge, tool_uses retention, journal_size_limit — verify: `cargo test -p bot --test all memory_feed`.
 - [ ] UP.7 W7 P13 doctor + FTS repair at open — verify: `cargo test -p memory --test all doctor`, `cargo test -p bot --test all memory_ui`.
