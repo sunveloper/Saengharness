@@ -31,7 +31,7 @@ async fn api() -> Api {
         insert_observation(
             &mut conn,
             &NewObservation {
-                memory_session_id: format!("s-{project}"),
+                memory_session_id: format!("s-{project}-{epoch}"),
                 project: project.into(),
                 obs_type: "decision".into(),
                 title: title.into(),

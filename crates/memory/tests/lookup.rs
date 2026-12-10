@@ -170,6 +170,99 @@ fn observations_by_file_without_paths_or_limit_is_empty() {
     );
 }
 
+fn file_obs(
+    conn: &mut Connection,
+    session: &str,
+    epoch: i64,
+    read: &[&str],
+    modified: &[&str],
+) -> i64 {
+    insert_observation(
+        conn,
+        &NewObservation {
+            memory_session_id: session.into(),
+            project: PROJECT.into(),
+            obs_type: "change".into(),
+            title: format!("{session}-{epoch}"),
+            files_read: read.iter().map(|s| s.to_string()).collect(),
+            files_modified: modified.iter().map(|s| s.to_string()).collect(),
+            created_at_epoch: Some(epoch),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .expect("stored")
+}
+
+fn by_file(conn: &Connection, limit: usize) -> Vec<i64> {
+    observations_by_file(conn, &["src/a.rs".to_string()], &[], limit)
+        .unwrap()
+        .iter()
+        .map(|o| o.id)
+        .collect()
+}
+
+#[test]
+fn by_file_modified_outranks_newer_read_only() {
+    let (_dir, mut conn) = db();
+    let modified = file_obs(&mut conn, "s1", EPOCH, &[], &["src/a.rs"]);
+    let read = file_obs(&mut conn, "s2", EPOCH + 1, &["src/a.rs"], &[]);
+    assert_eq!(by_file(&conn, 5), vec![modified, read]);
+}
+
+#[test]
+fn by_file_few_files_outranks_newer_many_files() {
+    let (_dir, mut conn) = db();
+    let few = file_obs(&mut conn, "s1", EPOCH, &["src/a.rs"], &[]);
+    let many: Vec<String> = (0..19).map(|i| format!("src/m{i}.rs")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let wide = file_obs(&mut conn, "s2", EPOCH + 1, &many, &["src/a.rs"]);
+    // wide: modified +2, 20 files +0 = 2; few: read-only, 1 file +2 = 2 -> tie, newest first.
+    assert_eq!(by_file(&conn, 5), vec![wide, few]);
+    let wide_read = file_obs(
+        &mut conn,
+        "s3",
+        EPOCH + 2,
+        &["src/a.rs", "x1", "x2", "x3", "x4"],
+        &[],
+    );
+    // 5 files: +1 only; few (+2) still outranks the newer row.
+    assert_eq!(by_file(&conn, 5), vec![wide, few, wide_read]);
+}
+
+#[test]
+fn by_file_one_row_per_session_best_then_newest() {
+    let (_dir, mut conn) = db();
+    let best = file_obs(&mut conn, "s1", EPOCH, &[], &["src/a.rs"]);
+    file_obs(&mut conn, "s1", EPOCH + 5, &["src/a.rs"], &[]);
+    let tie_old = file_obs(&mut conn, "s2", EPOCH + 1, &["src/a.rs"], &[]);
+    let tie_new = file_obs(&mut conn, "s2", EPOCH + 2, &["src/a.rs"], &[]);
+    assert_eq!(by_file(&conn, 5), vec![best, tie_new]);
+    assert_ne!(tie_old, tie_new);
+}
+
+#[test]
+fn by_file_ties_newest_first_and_limit_cuts_after_ranking() {
+    let (_dir, mut conn) = db();
+    let a = file_obs(&mut conn, "s1", EPOCH, &["src/a.rs"], &[]);
+    let b = file_obs(&mut conn, "s2", EPOCH + 1, &["src/a.rs"], &[]);
+    let c = file_obs(&mut conn, "s3", EPOCH + 2, &["src/a.rs"], &[]);
+    assert_eq!(by_file(&conn, 5), vec![c, b, a]);
+    let top = file_obs(&mut conn, "s4", EPOCH - 1, &[], &["src/a.rs"]);
+    assert_eq!(by_file(&conn, 2), vec![top, c]);
+}
+
+#[test]
+fn by_file_pool_is_wider_than_limit() {
+    let (_dir, mut conn) = db();
+    let top = file_obs(&mut conn, "s0", EPOCH, &[], &["src/a.rs"]);
+    for i in 1..=10 {
+        file_obs(&mut conn, &format!("n{i}"), EPOCH + i, &["src/a.rs"], &[]);
+    }
+    // Oldest row sits at date position 11, past limit 3, yet ranks first.
+    assert_eq!(by_file(&conn, 3).first(), Some(&top));
+}
+
 #[test]
 fn search_merges_kinds_with_prefixed_ids_and_title_evidence_first() {
     let (_dir, mut conn) = db();

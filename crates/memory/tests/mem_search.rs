@@ -472,7 +472,7 @@ fn observations_by_file_matches_any_spelling_newest_first() {
         insert_observation(
             conn,
             &NewObservation {
-                memory_session_id: format!("s-{project}"),
+                memory_session_id: format!("s-{project}-{epoch}"),
                 project: project.into(),
                 obs_type: "change".into(),
                 title: title.into(),

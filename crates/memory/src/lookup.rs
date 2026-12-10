@@ -2,7 +2,7 @@
 //! Read paths for the memory API: the SQLite [`Backend`] of mem-search, observations by file,
 //! and worker-shaped JSON (snake_case) of stored rows.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, params_from_iter, types::Value as Sql};
 use serde_json::{Value, json};
@@ -46,7 +46,13 @@ pub fn prompt_json(p: &UserPrompt) -> Value {
     })
 }
 
-/// Observations that read or modified any of `paths` (normalized, exact match), newest first.
+/// Newest matching rows fetched before ranking (at least `limit`).
+const CANDIDATE_POOL: usize = 40;
+
+/// Observations that read or modified any of `paths` (normalized, exact match), best first.
+/// Candidates are the newest `max(40, limit)` matches; score = +2 when a queried path is in
+/// `files_modified`, +2 when the row touches <= 3 distinct files (else +1 when <= 8); one row per
+/// `memory_session_id` (best score, tie newest); sorted by score desc, then newest first.
 /// `projects` empty: every project; else any of them (case-insensitive).
 pub fn observations_by_file(
     conn: &Connection,
@@ -79,14 +85,45 @@ pub fn observations_by_file(
          GROUP BY o.id ORDER BY o.created_at_epoch DESC, o.id DESC LIMIT ?",
         marks(paths.len())
     );
+    let queried: HashSet<String> = paths.iter().cloned().collect();
     let mut args: Vec<Sql> = paths.into_iter().map(Sql::Text).collect();
     args.extend(projects.iter().cloned().map(Sql::Text));
-    args.push(Sql::Integer(limit as i64));
+    args.push(Sql::Integer(limit.max(CANDIDATE_POOL) as i64));
     let ids: Vec<i64> = conn
         .prepare(&sql)?
         .query_map(params_from_iter(args), |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    get_observations(conn, &ids, Order::DateDesc)
+    let candidates = get_observations(conn, &ids, Order::DateDesc)?;
+    let score = |o: &Observation| -> u8 {
+        let mut s = 0;
+        if o.files_modified
+            .iter()
+            .any(|f| queried.contains(&normalize_path(f)))
+        {
+            s += 2;
+        }
+        let distinct: HashSet<&String> = o.files_read.iter().chain(&o.files_modified).collect();
+        match distinct.len() {
+            0..=3 => s += 2,
+            4..=8 => s += 1,
+            _ => {}
+        }
+        s
+    };
+    let rank = |o: &Observation| (score(o), o.created_at_epoch, o.id);
+    let mut best: HashMap<String, Observation> = HashMap::new();
+    for o in candidates {
+        match best.get(&o.memory_session_id) {
+            Some(b) if rank(b) >= rank(&o) => {}
+            _ => {
+                best.insert(o.memory_session_id.clone(), o);
+            }
+        }
+    }
+    let mut out: Vec<Observation> = best.into_values().collect();
+    out.sort_by_key(|o| std::cmp::Reverse(rank(o)));
+    out.truncate(limit);
+    Ok(out)
 }
 
 fn row_id(kind: Kind, id: i64) -> String {

@@ -143,6 +143,7 @@ only, no parity (AGENTS.md "Repo memory stays native").
 - Change: fetch 40, score as upstream, one per `memory_session_id`, ties newest first, cut to the
   caller's limit.
 - Token effect: neutral.
+- Status: done 2026-12-10 (W5).
 
 ### P11 Context budget fit by binary search
 - Upstream: `services/context/ContextBudget.ts:56-128`.
