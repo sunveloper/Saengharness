@@ -71,6 +71,33 @@ fn state_round_trips_and_clears() {
 }
 
 #[test]
+fn button_toggle_arms_then_disarms_and_the_card_text_follows() {
+    use bot::compact_button::{CUSTOM_ID, card_parts, toggle};
+    let _en = bot::i18n::scoped(bot::i18n::Lang::En);
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(toggle(dir.path()), Some(true));
+    assert!(load(dir.path()).armed);
+    assert_eq!(toggle(dir.path()), Some(false));
+    assert!(!load(dir.path()).armed);
+    let text = |armed| {
+        let (content, rows) = card_parts(armed);
+        let twilight_model::channel::message::Component::ActionRow(row) = &rows[0] else {
+            panic!("{rows:?}")
+        };
+        let twilight_model::channel::message::Component::Button(b) = &row.components[0] else {
+            panic!("{row:?}")
+        };
+        assert_eq!(b.custom_id.as_deref(), Some(CUSTOM_ID));
+        (content, b.label.clone().unwrap())
+    };
+    assert_eq!(text(true).0, "🗜️ Will compact before the next prompt");
+    assert_eq!(text(true).1, "↩️ Cancel");
+    assert_eq!(text(false).1, "🗜️ Compact");
+    // A missing dir: the write fails, no new state.
+    assert_eq!(toggle(&dir.path().join("nope")), None);
+}
+
+#[test]
 fn corrupt_state_reads_as_defaults() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join(compact_offer::OFFER_FILE), "{nope").unwrap();

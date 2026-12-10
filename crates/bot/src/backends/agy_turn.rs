@@ -163,6 +163,26 @@ impl Backends {
         self.strip_followups_in(channel_id, text, Some(brain))
     }
 
+    /// The turn-end compact button inputs of a Gemini thread (same trigger as `rollover_decision`).
+    pub(super) fn agy_offer_info(&self, dir: std::path::PathBuf) -> compact_offer::OfferInfo {
+        let agy = AgySettings::from_settings(&self.d.settings);
+        let (state, _) = load_agy_state(&dir.join(acp::AGY_STATE_FILE));
+        let limits = Limits {
+            max_turns: agy.rollover_turns,
+            max_tokens: agy.rollover_tokens,
+            push_min_tokens: 0,
+        };
+        let reached =
+            should_rollover(state.turn_base, state.prefix_tokens, false, &limits).is_some();
+        compact_offer::OfferInfo {
+            dir,
+            prefix: state.prefix_tokens,
+            threshold: agy.rollover_tokens,
+            reached,
+            auto: agy.auto_compact,
+        }
+    }
+
     /// `!compact` on a Gemini thread: `/compact` on the saved ACP session, the same step as the
     /// pre-prompt path ([`compact_step`]). Blocking; the caller holds the channel's turn lock.
     /// A failure keeps the session (no clear) and answers the error.

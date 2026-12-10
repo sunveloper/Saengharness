@@ -549,7 +549,10 @@ fn the_goal_block_is_stubbed_on_resume_and_a_rollover_leads_with_the_gate_answer
 #[test]
 #[ignore = "live: real z.ai GLM turns + Discord test channel; run with --ignored"]
 fn a_session_past_the_token_threshold_rolls_over_with_a_handoff() {
-    let r = rig(&[("ANVIL_ROLLOVER_TOKENS", "1000")]);
+    let r = rig(&[
+        ("ANVIL_ROLLOVER_TOKENS", "1000"),
+        ("ANVIL_AUTO_ROLLOVER", "true"),
+    ]);
     let first = r.turn("smoke-s5-3-a", REMEMBER);
     assert!(
         !first.starts_with('⚠') && !first.starts_with('❌'),
@@ -576,7 +579,10 @@ fn a_session_past_the_token_threshold_rolls_over_with_a_handoff() {
 #[ignore = "live: real z.ai GLM turns + Discord test channel; run with --ignored"]
 fn a_rollover_seed_carries_owner_messages_not_the_folded_first_turn() {
     use bot::clear::{folded_rules_text, reply_language_directive};
-    let r = rig(&[("ANVIL_ROLLOVER_TOKENS", "1000")]);
+    let r = rig(&[
+        ("ANVIL_ROLLOVER_TOKENS", "1000"),
+        ("ANVIL_AUTO_ROLLOVER", "true"),
+    ]);
     let repo = tempfile::tempdir().unwrap();
     let instruction = bot::dispatch::repo_instruction_prompt(&repo.path().to_string_lossy());
     let rules = folded_rules_text(&["### Project rules\n\nBe terse.".to_owned()]).unwrap();
@@ -645,7 +651,10 @@ fn a_rollover_seed_carries_owner_messages_not_the_folded_first_turn() {
 #[test]
 #[ignore = "live: real z.ai GLM turns + Discord test channel; run with --ignored"]
 fn after_a_rollover_the_new_session_continues_the_latest_owner_task() {
-    let r = rig(&[("ANVIL_ROLLOVER_TOKENS", "1000")]);
+    let r = rig(&[
+        ("ANVIL_ROLLOVER_TOKENS", "1000"),
+        ("ANVIL_AUTO_ROLLOVER", "true"),
+    ]);
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("done.txt");
     let task = format!(
@@ -691,6 +700,7 @@ fn after_a_rollover_the_new_session_continues_the_latest_owner_task() {
 fn the_handoff_and_seed_follow_the_configured_char_caps() {
     let r = rig(&[
         ("ANVIL_ROLLOVER_TOKENS", "1000"),
+        ("ANVIL_AUTO_ROLLOVER", "true"),
         ("CLAUDE_HANDOFF_MAX_CHARS", "1000"),
         ("CLAUDE_SEED_MAX_CHARS", "1500"),
     ]);
@@ -718,7 +728,10 @@ fn the_handoff_and_seed_follow_the_configured_char_caps() {
 #[test]
 #[ignore = "live: real z.ai GLM turns + Discord test channel; run with --ignored"]
 fn a_failed_forced_new_run_keeps_the_size_so_the_next_turn_rolls_over_again() {
-    let r = rig(&[("ANVIL_ROLLOVER_TOKENS", "1000")]);
+    let r = rig(&[
+        ("ANVIL_ROLLOVER_TOKENS", "1000"),
+        ("ANVIL_AUTO_ROLLOVER", "true"),
+    ]);
     let first = r.turn("smoke-s5-35-a", REMEMBER);
     assert!(
         !first.starts_with('⚠') && !first.starts_with('❌'),

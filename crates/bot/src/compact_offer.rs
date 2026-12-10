@@ -83,6 +83,20 @@ pub fn offer(
     }
 }
 
+/// What the turn-end button decision needs from a backend (`RunBackend::compact_offer_info`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfferInfo {
+    /// The channel's session dir (holds [`OFFER_FILE`]).
+    pub dir: std::path::PathBuf,
+    /// Stored session size in tokens.
+    pub prefix: Option<i64>,
+    pub threshold: i64,
+    /// The backend's own trigger (turns or tokens) fired.
+    pub reached: bool,
+    /// The auto switch of the backend (`AGY_AUTO_COMPACT` / `[anvil] auto_rollover`).
+    pub auto: bool,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OfferState {
     pub armed: bool,

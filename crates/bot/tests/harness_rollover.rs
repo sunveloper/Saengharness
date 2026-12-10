@@ -92,6 +92,7 @@ struct Rig {
     kill_tag: Arc<Mutex<Option<String>>>,
     sessions: Arc<SessionStore>,
     procs: Arc<JobProcs>,
+    pending: Arc<Pending>,
     /// The claude account layer the cc-api turns ask (`caps`: a pinned thread at its cap).
     accounts: Arc<models_fake::FakeAccounts>,
     _models_tmp: crate::scratch::Scratch,
@@ -174,7 +175,12 @@ fn rig_full(
     let kill_tag: Arc<Mutex<Option<String>>> = Arc::default();
     let (log, answers, kill_on) = (seen.clone(), queue.clone(), kill_tag.clone());
     let procs = Arc::new(JobProcs::default());
-    let mut all = vec![KEY];
+    let pending = Arc::new(Pending::new(
+        common::store::open(&tmp.path().join("bot.db"), &[bot::MIGRATIONS]).unwrap(),
+    ));
+    // Auto rollover on by default here (the tests below pin today's rollover); a test passes
+    // `ANVIL_AUTO_ROLLOVER=false` in `pairs` to override.
+    let mut all = vec![KEY, ("ANVIL_AUTO_ROLLOVER", "true")];
     all.extend_from_slice(pairs);
     let deps = Deps {
         settings: Arc::new(settings(tmp.path(), &all)),
@@ -189,11 +195,9 @@ fn rig_full(
             "",
         )),
         procs: procs.clone(),
+        pending: pending.clone(),
         phases: Arc::new(JobPhases::new()),
         snapshots: Arc::new(Snapshots::default()),
-        pending: Arc::new(Pending::new(
-            common::store::open(&tmp.path().join("bot.db"), &[bot::MIGRATIONS]).unwrap(),
-        )),
         exe: tmp.path().join("saengharness.exe"),
         home: tmp.path().join("home"),
         ctx_db: tmp.path().join("ctx.db"),
@@ -233,6 +237,7 @@ fn rig_full(
         kill_tag,
         sessions,
         procs,
+        pending,
         accounts: e.accounts,
         _models_tmp: e.tmp,
         _tmp: tmp,
@@ -271,6 +276,25 @@ impl Rig {
     fn run(&self, prompt: &str) -> String {
         self.backends.run("anvil", prompt, CID, JOB)
     }
+}
+
+fn set_kind(r: &Rig, kind: bot::dispatch::TurnKind) {
+    r.pending
+        .write(&bot::session::pending::Marker {
+            job_id: JOB.into(),
+            channel_id: CID,
+            backend: "anvil".into(),
+            prompt: "hi".into(),
+            message_id: None,
+            connecting_message_id: None,
+            output_file: String::new(),
+            error_file: String::new(),
+            pid: None,
+            cli_image: None,
+            started_at: 1.0,
+            kind,
+        })
+        .unwrap();
 }
 
 fn has(args: &[String], flag: &str) -> bool {
@@ -1108,4 +1132,97 @@ fn compact_session_spawns_harness_compact_and_reports_the_counts() {
     let reply = r.backends.compact_session(CID);
     assert!(reply.starts_with('❌'), "{reply}");
     assert_eq!(r.prefix(), Some(1000));
+}
+
+// ── manual compact (docs/designs/manual-compact.md) ────────────────────
+
+const AUTO_OFF: (&str, &str) = ("ANVIL_AUTO_ROLLOVER", "false");
+
+#[test]
+fn auto_off_an_owner_turn_over_the_threshold_spawns_no_handoff() {
+    let r = rig(&[AUTO_OFF], "");
+    r.session_at(Some(430_000));
+    set_kind(&r, bot::dispatch::TurnKind::Owner);
+    r.push(out(&ok("REPLY"), ""));
+    assert_eq!(r.run("go"), "REPLY");
+    let seen = r.seen();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(!has(&seen[0].args, "--force-new"));
+}
+
+#[test]
+fn auto_off_a_loop_turn_still_rolls_over() {
+    let r = rig(&[AUTO_OFF], "");
+    r.session_at(Some(430_000));
+    set_kind(&r, bot::dispatch::TurnKind::GoalLoop);
+    r.run("go");
+    let seen = r.seen();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen[0].tag, ".handoff");
+    assert!(has(&seen[1].args, "--force-new"));
+}
+
+#[test]
+fn auto_off_the_hard_ceiling_rolls_over_an_owner_turn() {
+    let r = rig(&[AUTO_OFF], "");
+    r.session_at(Some(700_000));
+    r.run("go");
+    let seen = r.seen();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen[0].tag, ".handoff");
+}
+
+#[test]
+fn an_armed_offer_runs_the_deterministic_compact_then_the_prompt_and_clears_the_state() {
+    let _en = bot::i18n::scoped(bot::i18n::Lang::En);
+    let r = rig(&[AUTO_OFF], "");
+    r.session_at(Some(1_000));
+    let dir = r.sessions.dir(CID);
+    assert!(bot::compact_offer::save(
+        &dir,
+        &bot::compact_offer::OfferState {
+            armed: true,
+            last_offered: Some(1_000),
+        }
+    ));
+    let line = json!({"type": "compact_result", "status": "compacted", "tokens_before": 52000,
+        "tokens_after": 9100, "messages_before": 60, "messages_after": 13});
+    r.push(out(&format!("{line}\n"), ""));
+    r.push(out(&ok("REPLY"), ""));
+    let reply = r.run("go");
+    let seen = r.seen();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(&seen[0].args[..2], ["harness", "compact"]);
+    assert_eq!(seen[1].stdin, "go");
+    assert!(
+        reply.contains("52,000") && reply.ends_with("REPLY"),
+        "{reply}"
+    );
+    assert_eq!(
+        bot::compact_offer::load(&dir),
+        bot::compact_offer::OfferState::default()
+    );
+}
+
+#[test]
+fn a_failed_armed_compact_still_runs_the_prompt_and_clears_the_state() {
+    let r = rig(&[AUTO_OFF], "");
+    r.session_at(Some(1_000));
+    let dir = r.sessions.dir(CID);
+    bot::compact_offer::save(
+        &dir,
+        &bot::compact_offer::OfferState {
+            armed: true,
+            last_offered: None,
+        },
+    );
+    r.push(Err(RunError::Other("boom".into())));
+    r.push(out(&ok("REPLY"), ""));
+    let reply = r.run("go");
+    assert_eq!(r.seen().len(), 2);
+    assert!(
+        reply.contains("boom") && reply.ends_with("REPLY"),
+        "{reply}"
+    );
+    assert!(!bot::compact_offer::load(&dir).armed);
 }

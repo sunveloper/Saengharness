@@ -302,6 +302,9 @@ workspace = "in_place"
 
 # The Anvil backend (owner 2026-11-05: was [harness]; boot renames an old [harness] table here).
 [anvil]
+# false = an owner-typed turn never rolls the session over at rollover_tokens (compact with `!compact` or the
+# turn-end button instead); unattended turns and a size >= 2 x the threshold still roll over.
+auto_rollover = false
 default_profile = ""
 hosted_max_context_tokens = 100000
 key_link_port = 8767

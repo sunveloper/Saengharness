@@ -1730,7 +1730,10 @@ Owner Q&A 2026-11-03 (job fd8180e6); answer from here when asked again.
 - Rollover vs compaction: rollover (bot, `[anvil] rollover_tokens`, between turns) starts a
   new session from an LLM handoff summary when the last call's input reached the threshold;
   `0` (default since 2026-11-03) = 80% of the profile's `context_tokens` (205000 at 256000),
-  so it fires before compaction would cut detail ([runner](runner.md)).
+  so it fires before compaction would cut detail ([runner](runner.md)). Since 2026-12-10 an
+  owner-typed turn skips it unless `[anvil] auto_rollover = true` (default `false`): the owner runs
+  `!compact` (this deterministic compaction) or arms the turn-end `🗜️ Compact` button; unattended
+  turns and a size >= 2 x the threshold still roll over.
 - Between turns: no compaction at turn end; the next turn's first step checks the threshold,
   plus `cache_expiry` (gap > 30 min and >= the 35% floor: 90000 at 256000).
 

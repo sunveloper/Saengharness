@@ -178,7 +178,7 @@ fn a_rollover_on_a_capped_account_spawns_nothing_and_names_the_window() {
     std::fs::write(
         tmp.path().join("config.toml"),
         format!(
-            "[anvil]\nrollover_tokens = 1000\n\n[provider_cc]\nbase_url = \"{bot_url}/v1\"\n\n[profile_cc]\nprovider = \"cc\"\nmodel = \"claude-opus-5-5\"\neffort = \"high\"\n"
+            "[anvil]\nrollover_tokens = 1000\nauto_rollover = true\n\n[provider_cc]\nbase_url = \"{bot_url}/v1\"\n\n[profile_cc]\nprovider = \"cc\"\nmodel = \"claude-opus-5-5\"\neffort = \"high\"\n"
         ),
     )
     .unwrap();

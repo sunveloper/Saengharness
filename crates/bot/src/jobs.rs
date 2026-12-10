@@ -146,6 +146,17 @@ pub trait RunBackend: Send + Sync {
         let _ = channel_id;
         String::new()
     }
+    /// The turn-end compact button inputs of `backend` on `channel_id` (session dir, size,
+    /// threshold, auto flag); `None` = no button for this backend. Default: `None` (test fakes).
+    fn compact_offer_info(
+        &self,
+        backend: &str,
+        channel_id: u64,
+    ) -> Option<crate::compact_offer::OfferInfo> {
+        // silent-ok: unused default-method parameters, not an error
+        let _ = (backend, channel_id);
+        None
+    }
     /// The rules payload `!clear` re-primes with; `""` = none (no re-prime).
     fn rules_text(&self) -> String {
         String::new()
@@ -366,6 +377,13 @@ impl RunBackend for Backends {
     }
     fn compact_session(&self, channel_id: u64) -> String {
         Backends::compact_session(self, channel_id)
+    }
+    fn compact_offer_info(
+        &self,
+        backend: &str,
+        channel_id: u64,
+    ) -> Option<crate::compact_offer::OfferInfo> {
+        Backends::compact_offer_info(self, backend, channel_id)
     }
     fn held_job(&self, prompt: &str, channel_id: u64) -> Option<String> {
         Backends::held_job(self, prompt, channel_id)
@@ -3724,6 +3742,9 @@ impl Jobs {
         .await;
         self.post_turn_end_card(&id, ch, is_loop_turn(&job), backend, review_due)
             .await;
+        if job.kind == TurnKind::Owner && !error {
+            self.post_compact_button(&id, ch, backend).await;
+        }
         // The job's one owner ping: a lone `<@owner>` after every card and notice above
         // (owner 2026-11-03); none when the thread is gone, none in a card thread (owner
         // 2026-12-10: `!work` and kanban card threads carry no @owner tag).
@@ -3849,6 +3870,49 @@ impl Jobs {
             }
             Err(error) => {
                 tracing::warn!(op = "marker_feedback.card", job = %id, channel = cid, markers = %markers, review_due, %error, next = "buttons not offered; the feedback is dropped", "job: turn-end card not sent");
+            }
+        }
+    }
+
+    /// Manual compact (docs/designs/manual-compact.md): after a done owner turn on anvil / agy whose
+    /// session reached the threshold with auto off, one `🗜️ Compact` card (separate from the
+    /// feedback card, which only exists after a verified turn).
+    async fn post_compact_button(&self, id: &str, ch: Id<ChannelMarker>, backend: &str) {
+        let cid = ch.get();
+        let run = self.p.backend.clone();
+        let name = backend.to_owned();
+        let Some(info) = tokio::task::spawn_blocking(move || run.compact_offer_info(&name, cid))
+            .await
+            .unwrap_or_else(|error| {
+                tracing::error!(op = "compact.button", job = %id, channel = cid, %error, next = "no button", "job: compact offer task failed");
+                None
+            })
+        else {
+            return;
+        };
+        let state = crate::compact_offer::load(&info.dir);
+        let offer = crate::compact_offer::offer(
+            info.auto,
+            info.reached,
+            info.prefix,
+            info.threshold,
+            state.armed,
+            state.last_offered,
+        );
+        tracing::info!(op = "compact.button", job = %id, channel = cid, backend, offer, prefix = ?info.prefix, threshold = info.threshold, auto = info.auto, armed = state.armed, last_offered = ?state.last_offered, "job: compact button decision");
+        if !offer {
+            return;
+        }
+        match self
+            .p
+            .queue
+            .out()
+            .send(ch, &crate::compact_button::card())
+            .await
+        {
+            Ok(_) => crate::compact_button::mark_offered(&info.dir, info.prefix),
+            Err(error) => {
+                tracing::warn!(op = "compact.button", job = %id, channel = cid, %error, next = "button not offered", "job: compact button not sent");
             }
         }
     }

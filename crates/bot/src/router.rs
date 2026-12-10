@@ -318,6 +318,7 @@ impl Router {
             Some("ask" | "followup") => self.answer(click).await,
             Some(llm_feedback::KIND) => self.feedback(click).await,
             Some(llm_feedback::SYNC_DOCS_KIND) => self.sync_docs(click).await,
+            Some(crate::compact_button::KIND) => self.compact(click).await,
             Some(crate::marker_feedback::KIND) => self.marker_fix(click).await,
             Some(crate::memory_tool::REVIEW_KIND) => self.memory_review(click).await,
             Some(preference::KIND) => self.preference(click).await,
@@ -470,6 +471,54 @@ impl Router {
         // The card may also hold the sync-docs button: only this one is marked pressed.
         let edit = Edit {
             components: Some(disable_one(&click.components, llm_feedback::CUSTOM_ID)),
+            v2: click.v2,
+            delete_button: DeleteButton::Never,
+            ..Edit::default()
+        };
+        self.queue.respond_edit(&mut click.interaction, edit).await;
+    }
+
+    /// The turn-end compact button (`saengharness:compact:arm`): toggle `armed` in the thread's
+    /// session dir and edit the card to the armed / disarmed state.
+    async fn compact(&self, mut click: Click) {
+        let (Some(sessions), Some(channel)) = (self.approvals.clone(), click.channel) else {
+            tracing::error!(op = "compact.button", outcome = "skipped", custom_id = %click.custom_id, channel = ?click.channel.map(Id::get), reason = "sessions or channel missing", next = "click acked only", "router: compact click");
+            self.ack(&click.interaction).await;
+            return;
+        };
+        if click.custom_id != crate::compact_button::CUSTOM_ID {
+            tracing::warn!(custom_id = %click.custom_id, reason = "unknown action", "router: compact click acked only");
+            self.ack(&click.interaction).await;
+            return;
+        }
+        let dir = sessions.dir(channel.get());
+        let armed = tokio::task::spawn_blocking(move || crate::compact_button::toggle(&dir))
+            .await
+            .unwrap_or_else(|error| {
+                tracing::error!(op = "compact.button", channel = channel.get(), %error, "router: compact toggle task failed");
+                None
+            });
+        let Some(armed) = armed else {
+            tracing::error!(
+                op = "compact.button",
+                outcome = "write_failed",
+                channel = channel.get(),
+                next = "click acked, card unchanged",
+                "router: compact click"
+            );
+            self.ack(&click.interaction).await;
+            return;
+        };
+        tracing::info!(
+            op = "compact.button",
+            outcome = if armed { "armed" } else { "disarmed" },
+            channel = channel.get(),
+            "router: compact click"
+        );
+        let (content, components) = crate::compact_button::card_parts(armed);
+        let edit = Edit {
+            content: Some(content),
+            components: Some(components),
             v2: click.v2,
             delete_button: DeleteButton::Never,
             ..Edit::default()

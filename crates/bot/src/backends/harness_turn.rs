@@ -15,6 +15,7 @@ use crate::claude::run::{
     ClaudeSettings, SEPARATOR, dedupe_inject, git_diff_stat, log_preview, repo_rules_context_with,
     seed_from, seed_then_prompt, size_notice, with_rollover_notice,
 };
+use crate::compact_offer::{self, Pre};
 use crate::harness::{self, IDLE_RETRY_PROMPT, IDLE_TIMEOUT_MARK, idle_retry_notice};
 use crate::kill_job::owner_killed_result;
 use crate::model_resolve::ThreadStore as _;
@@ -36,6 +37,8 @@ const LOG_LEVEL_ENV: &str = "HARNESS_LOG_LEVEL";
 /// `[anvil] rollover_tokens`); 0 = 80% of the profile's `context_tokens`
 /// ([`harness::rollover_threshold`]), `< 0` disables it. A thread's local_ctx profile overrides it.
 const ROLLOVER_TOKENS_KEY: IntKey = keys::ANVIL_ROLLOVER_TOKENS;
+/// `[anvil] auto_rollover` (default off): an owner-typed turn rolls over at the threshold on its own.
+const AUTO_ROLLOVER_KEY: BoolKey = keys::ANVIL_AUTO_ROLLOVER;
 /// `[anvil] vision` (default on; old names `[harness] vision`, `openai_vision` still read): off
 /// = the endpoint takes no image parts, `view_image` sends OCR text only. docs/harness.md#view_image.
 const VISION_KEY: BoolKey = keys::ANVIL_VISION;
@@ -107,6 +110,59 @@ impl Backends {
         if self.d.sessions.get_backend(channel_id) == crate::model_resolve::AGY {
             return self.agy_compact_session(channel_id);
         }
+        self.anvil_compact_session(channel_id)
+    }
+
+    /// What the turn-end compact button needs for `backend` (`anvil` / `agy`) on `channel_id`;
+    /// `None` for any other backend or an unresolved profile.
+    pub fn compact_offer_info(
+        &self,
+        backend: &str,
+        channel_id: u64,
+    ) -> Option<compact_offer::OfferInfo> {
+        let d = &self.d;
+        let dir = d.sessions.dir(channel_id);
+        if backend == crate::model_resolve::AGY {
+            return Some(self.agy_offer_info(dir));
+        }
+        crate::harness::backend_profile(backend)?;
+        let resolved = crate::profiles::profile_for(
+            d.settings.config_file(),
+            &dir,
+            None,
+            &d.settings.str(DEFAULT_PROFILE_KEY),
+        )
+        .inspect_err(|reply| {
+            tracing::warn!(op = "compact.button", channel = channel_id, reason = %log_preview(reply), next = "no button", "harness: compact offer profile unresolved");
+        })
+        .ok()?;
+        let threshold = d.sessions.get_local_ctx(channel_id).map_or_else(
+            || {
+                harness::rollover_threshold(
+                    d.settings.int(ROLLOVER_TOKENS_KEY, i64::MIN, i64::MAX),
+                    resolved
+                        .profile
+                        .context_tokens
+                        .map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
+                )
+            },
+            |c| i64::from(c.rollover),
+        );
+        let prefix =
+            load_state(&dir.join(crate::claude::rollover::HARNESS_STATE_FILE)).prefix_tokens;
+        let reached = threshold > 0 && prefix.is_some_and(|p| p >= threshold);
+        Some(compact_offer::OfferInfo {
+            dir,
+            prefix,
+            threshold,
+            reached,
+            auto: d.settings.bool(AUTO_ROLLOVER_KEY),
+        })
+    }
+
+    /// The Anvil part of [`Self::compact_session`]; also the armed pre-prompt step of a turn.
+    /// A reply starting with `❌` is a failure.
+    fn anvil_compact_session(&self, channel_id: u64) -> String {
         let d = &self.d;
         let dir = d.sessions.dir(channel_id);
         let file = dir.join(format!("{}.json", harness::SESSION_ID));
@@ -188,6 +244,7 @@ impl Backends {
                     state.inject_hash = None;
                     save_harness_state(&state_path, &state);
                 }
+                crate::compact_offer::clear(&dir);
                 tracing::info!(op = "compact", channel = channel_id, status = %r.status, tokens_before = r.tokens_before, tokens_after = r.tokens_after, messages_before = r.messages_before, messages_after = r.messages_after, window = window.unwrap_or(harness::DEFAULT_CONTEXT_TOKENS), size_cleared = compacted, ms, "harness: compact");
                 harness::compact_reply(&r)
             }
@@ -838,7 +895,56 @@ impl Backends {
                 push_min_tokens: 0,
             };
             let prefix = load_state(&state_path).prefix_tokens;
-            if let Some(reason) = should_rollover(0, prefix, false, &limits) {
+            let reached = should_rollover(0, prefix, false, &limits);
+            // Manual compact (docs/designs/manual-compact.md): auto off = an owner turn does not
+            // roll over at the threshold; unattended turns, the hard ceiling and an armed button do.
+            let window = local_ctx.map(|c| i64::from(c.budget)).or(resolved
+                .profile
+                .context_tokens
+                .map(|n| i64::try_from(n).unwrap_or(i64::MAX)));
+            let turn_kind = kind.unwrap_or(crate::dispatch::TurnKind::Owner);
+            let pre = compact_offer::mode(
+                d.settings.bool(AUTO_ROLLOVER_KEY),
+                turn_kind,
+                reached.is_some(),
+                prefix,
+                limits.max_tokens,
+                window,
+                compact_offer::load(&dir).armed,
+            );
+            tracing::info!(
+                op = "harness.rollover",
+                channel = channel_id,
+                job = job_id,
+                prefix = prefix.unwrap_or(0),
+                threshold = limits.max_tokens,
+                reached = reached.is_some(),
+                kind = turn_kind.as_str(),
+                pre = pre.as_str(),
+                "harness: rollover decision"
+            );
+            if pre == Pre::Armed {
+                let line = self.anvil_compact_session(channel_id);
+                if line.starts_with('❌') {
+                    tracing::warn!(op = "harness.rollover", channel = channel_id, job = job_id, reply = %log_preview(&line), next = "prompt still runs, offer cleared", "harness: armed compact failed");
+                }
+                // One attempt per click.
+                compact_offer::clear(&dir);
+                notice = Some(line);
+            } else if pre == Pre::None && reached.is_some() {
+                tracing::info!(
+                    channel = channel_id,
+                    job = job_id,
+                    reason = "auto_off",
+                    "harness: rollover skipped"
+                );
+            }
+            let due = match pre {
+                Pre::Auto => reached,
+                Pre::HardCeiling => Some(reached.unwrap_or(RolloverReason::Tokens)),
+                _ => None,
+            };
+            if let Some(reason) = due {
                 tracing::info!(
                     channel = channel_id,
                     job = job_id,
@@ -910,6 +1016,7 @@ impl Backends {
                 prompt = seeded;
                 notice = Some(line);
                 force_new = true;
+                compact_offer::clear(&dir);
             }
         }
         // Feedback theme 8 (+L#54), design prompt-injections step 2: a resumed session that got a
