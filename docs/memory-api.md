@@ -75,11 +75,11 @@ the read-gate hook. Code: `crates/bot/src/{memory_api,mcp_memory,read_gate}.rs`;
   `<session_dir>/read_gate.json` (`write_context`: needs a granted repo dir and setting
   `MEMORY_READ_GATE`, default false since 2026-11-16 (owner gate B, file guards off; was true):
   a `config.toml` that still says `true` keeps the gate, repair never rewrites a value). Context keys: `repo_root`, `project`, `worker_url`,
-  optional `min_bytes` (1500), `max_outline_chars` (6000). No token in the file (`authorization`
+  optional `min_bytes` (`[memory] read_gate_min_bytes`, default 32768 via `min_bytes_setting`/`write_context_with`; 0 or absent = 1500), `max_outline_chars` (6000). No token in the file (`authorization`
   is `serde(skip)`): `respond(stdin, context, token, folds)` gets it from env
   `SAENGHARNESS_MEMORY_TOKEN` (`src/main.rs`); unset -> no header -> 401 -> read passes.
-- Deny only when all hold: tool is `Read`, no `offset`/`limit`, file inside the repo, size
-  1500..=2,000,000 bytes, by-file notes exist newer than the file's mtime, and `Folds::outline`
+- Deny only when all hold: tool is `Read`, no real range (`covers_whole_file`: `offset` absent/null/<= 1 and `limit` absent/null/>= the file's line count, counted by `count_lines` in 64 KB chunks; `offset: 0, limit: 99999` is a full read; a failed count = pass, WARN `read-gate: line count failed`), file inside the repo, extension not in `UNGATED_EXTENSIONS` (md, toml, yaml, yml, json: codegraph has no parser for them, so the outline is always blank), size
+  `min_bytes`..=2,000,000 bytes, by-file notes exist newer than the file's mtime, and `Folds::outline`
   returns non-blank text. Reason = size/lines, folded outline, up to 3 notes
   (`- YYYY-MM-DD [type] title`), "Search them with mem_search before reading the body."
 - Inside the repo = `inside`/`relative` on `real` paths: `normalize`, then the deepest existing

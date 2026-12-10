@@ -191,7 +191,7 @@ fn reads_the_gate_cannot_improve_pass() {
         None,
         "small"
     );
-    for extra in [json!({"offset": 1}), json!({"limit": 2000})] {
+    for extra in [json!({"offset": 2}), json!({"limit": 100})] {
         let mut payload = read(&big);
         payload["tool_input"]
             .as_object_mut()
@@ -450,6 +450,104 @@ fn the_context_file_carries_the_repo_and_url_but_never_the_token() {
         written,
         json!({"repo_root": r.root.to_string_lossy(), "project": "git:h/o/r"})
     );
+}
+
+fn ranged(path: &Path, extra: Value) -> Value {
+    let mut payload = read(path);
+    payload["tool_input"]
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    payload
+}
+
+#[test]
+fn a_ranged_read_covering_the_whole_file_is_gated_a_real_range_passes() {
+    let r = repo();
+    let w = worker(vec![note(FRESH_MS)]);
+    let c = ctx(&r.root, &w.url);
+    let big = r.root.join("big.py"); // 60 * 3 lines
+    for extra in [
+        json!({"offset": 0, "limit": 99999}),
+        json!({"offset": 1}),
+        json!({"limit": 180}),
+        json!({"offset": null, "limit": null}),
+    ] {
+        deny(decide(&ranged(&big, extra), &c, &FakeFolds));
+    }
+    for extra in [
+        json!({"offset": 50, "limit": 10}),
+        json!({"offset": 2}),
+        json!({"limit": 179}),
+        json!({"limit": "x"}),
+    ] {
+        let p = ranged(&big, extra.clone());
+        assert_eq!(decide(&p, &c, &FakeFolds), None, "{extra}");
+    }
+}
+
+#[test]
+fn a_last_line_without_newline_counts_for_the_line_total() {
+    let r = repo();
+    let w = worker(vec![note(FRESH_MS)]);
+    let c = ctx(&r.root, &w.url);
+    let f = r.root.join("nonl.py");
+    std::fs::write(&f, format!("{}x = 1", BIG.repeat(60))).unwrap(); // 181 lines
+    assert_eq!(
+        decide(&ranged(&f, json!({"limit": 180})), &c, &FakeFolds),
+        None
+    );
+    deny(decide(&ranged(&f, json!({"limit": 181})), &c, &FakeFolds));
+}
+
+#[test]
+fn data_and_doc_extensions_are_never_gated() {
+    let r = repo();
+    let w = worker(vec![note(FRESH_MS)]);
+    let c = ctx(&r.root, &w.url);
+    for name in ["a.md", "a.TOML", "a.yaml", "a.yml", "a.json"] {
+        let f = r.root.join(name);
+        std::fs::write(&f, BIG.repeat(60)).unwrap();
+        assert_eq!(decide(&read(&f), &c, &FakeFolds), None, "{name}");
+    }
+}
+
+#[test]
+fn the_config_key_feeds_min_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("config.toml");
+    let load = |body: &str| {
+        std::fs::write(&cfg, body).unwrap();
+        common::config::load(&cfg, |_| None).unwrap()
+    };
+    assert_eq!(read_gate::min_bytes_setting(&load("")), 32768);
+    let tuned = load("[memory]\nread_gate_min_bytes = 1500\n");
+    assert_eq!(read_gate::min_bytes_setting(&tuned), 1500);
+    assert_eq!(
+        read_gate::min_bytes_setting(&load("[memory]\nread_gate_min_bytes = 0\n")),
+        0
+    );
+    // a 20 KB file: not gated at the default, gated at 1500
+    let r = repo();
+    let f = r.root.join("mid.py");
+    std::fs::write(&f, BIG.repeat(450)).unwrap();
+    let w = worker(vec![note(FRESH_MS)]);
+    let endpoint = Endpoint {
+        url: w.url.clone(),
+        token: String::new(),
+    };
+    let session = tempfile::tempdir().unwrap();
+    for (settings, gated) in [(&load(""), false), (&tuned, true)] {
+        let path = read_gate::write_context_with(
+            session.path(),
+            Some(&r.root),
+            "p",
+            Some(&endpoint),
+            read_gate::min_bytes_setting(settings),
+        );
+        let c = Context::load(Path::new(&path));
+        assert_eq!(decide(&read(&f), &c, &FakeFolds).is_some(), gated);
+    }
 }
 
 #[test]

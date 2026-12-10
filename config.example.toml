@@ -396,6 +396,8 @@ base_url = ""
 # Chars of a turn's final answer kept in the raw record stored when the SAENGHARNESS_OBS marker is missing.
 turn_text_chars = 1500
 read_gate = false
+# Read gate: a file smaller than this many bytes is never gated (0 = built-in 1500). Upstream eval: gating a 19 KB file cost tokens, a 49 KB one saved them.
+read_gate_min_bytes = 32768
 skip_tools = ["ListMcpResourcesTool", "SlashCommand", "Skill", "TodoWrite", "AskUserQuestion"]
 # Regexes on a shell tool call's command; a command (every `&&`/`;`/`|` segment) matching one is not recorded in repo memory. Invalid regex = WARN, ignored.
 skip_bash_patterns = ["^\\s*(ls|cd|pwd|cat|git status|git diff --stat)\\b"]

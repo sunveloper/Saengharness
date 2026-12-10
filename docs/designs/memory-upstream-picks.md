@@ -339,6 +339,9 @@ only, no parity (AGENTS.md "Repo memory stays native").
   `.md`/`.toml`/`.yaml` give a blank outline (`read_gate.rs:292-310`), else skip them in
   `candidate()` (upstream `UNGATED_LANGUAGES`).
 - Token effect: saves (no forced extra turns on small files).
+- Status: done 2026-12-10 (W12): wired in `claude_env::read_gate_context` via
+  `read_gate::write_context_with`; `.md`/`.toml`/`.yaml`/`.yml`/`.json` have no outline parser
+  (`codegraph/parse.rs`), so `candidate()` skips them (`UNGATED_EXTENSIONS`).
 
 ### P29 Ranged read that is a full read
 - Upstream: `file-context.ts:239-287,314-370` (offset <= 1 and no limit, or limit >= file line
@@ -347,6 +350,8 @@ only, no parity (AGENTS.md "Repo memory stays native").
   (`offset: 0`, `limit: 99999`).
 - Change: apply the same test before the pass.
 - Token effect: saves.
+- Status: done 2026-12-10 (W12): `covers_whole_file`, `count_lines` (64 KB chunks); a
+  non-integer range or failed count lets the read pass (WARN).
 
 ### P30 Forget one observation
 - Upstream: `DataRoutes.ts:251-253,573-601` (`DELETE /api/observation/:id`, summary, prompt).

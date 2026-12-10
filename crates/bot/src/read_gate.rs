@@ -66,6 +66,17 @@ impl Context {
     }
 }
 
+/// `[memory] read_gate_min_bytes`: size floor of a gated file; 0 (or negative) = [`MIN_BYTES`].
+pub fn min_bytes_setting(settings: &common::config::Settings) -> u64 {
+    settings
+        .int(
+            common::config::keys::MEMORY_READ_GATE_MIN_BYTES,
+            0,
+            i64::MAX,
+        )
+        .max(0) as u64
+}
+
 /// `true` when `[memory] exclude_projects` matches this repo: no gate, so no memory notes.
 pub fn excluded(settings: &common::config::Settings, project: &str, repo: Option<&Path>) -> bool {
     let globs = settings.list(common::config::keys::MEMORY_EXCLUDE_PROJECTS);
@@ -85,6 +96,17 @@ pub fn write_context(
     project: &str,
     endpoint: Option<&Endpoint>,
 ) -> String {
+    write_context_with(session_dir, repo, project, endpoint, 0)
+}
+
+/// [`write_context`] with the `min_bytes` floor ([`min_bytes_setting`]; 0 = [`MIN_BYTES`]).
+pub fn write_context_with(
+    session_dir: &Path,
+    repo: Option<&Path>,
+    project: &str,
+    endpoint: Option<&Endpoint>,
+    min_bytes: u64,
+) -> String {
     let Some(repo) = repo.filter(|r| r.is_dir()) else {
         return String::new();
     };
@@ -92,6 +114,7 @@ pub fn write_context(
         repo_root: repo.to_string_lossy().into_owned(),
         project: project.to_string(),
         worker_url: endpoint.map(|e| e.url.clone()).unwrap_or_default(), // silent-ok: no endpoint means empty worker url, gate inert
+        min_bytes,
         ..Context::default()
     };
     let path = session_dir.join(CONTEXT_NAME);
@@ -207,13 +230,10 @@ pub fn decide(payload: &Value, ctx: &Context, folds: &dyn Folds) -> Option<Value
         .iter()
         .find_map(|k| input.get(*k).and_then(Value::as_str))
         .filter(|p| !p.is_empty())?;
-    let ranged = ["offset", "limit"]
-        .iter()
-        .any(|k| input.get(*k).is_some_and(|v| !v.is_null()));
-    if ranged {
+    let file = candidate(Path::new(path), ctx)?;
+    if !covers_whole_file(input, &file.abs) {
         return None;
     }
-    let file = candidate(Path::new(path), ctx)?;
     let notes = fetch_notes(std::slice::from_ref(&file), ctx).pop()?;
     let reason = outline_reason(&file, notes, ctx, folds)?;
     tracing::info!(path, "read-gate: denied");
@@ -268,8 +288,61 @@ struct File {
     mtime_ms: f64,
 }
 
+/// Extensions whose outline is always blank (no parser): never worth a notes lookup.
+const UNGATED_EXTENSIONS: [&str; 5] = ["md", "toml", "yaml", "yml", "json"];
+
+/// `true` when the Read has no real range: `offset` absent/null or <= 1 and `limit` absent/null or
+/// >= the file's line count (P29). A non-integer offset/limit counts as a real range.
+fn covers_whole_file(input: &Map<String, Value>, abs: &Path) -> bool {
+    let num = |k: &str| input.get(k).filter(|v| !v.is_null());
+    let (offset, limit) = (num("offset"), num("limit"));
+    if offset.is_none() && limit.is_none() {
+        return true;
+    }
+    if offset.is_some_and(|v| v.as_i64().is_none_or(|n| n > 1)) {
+        return false;
+    }
+    let Some(limit) = limit else {
+        return true;
+    };
+    let Some(limit) = limit.as_i64() else {
+        return false;
+    };
+    match count_lines(abs) {
+        Ok(lines) => limit >= lines as i64,
+        Err(e) => {
+            tracing::warn!(path = %abs.display(), error = %e, outcome = "allowed", "read-gate: line count failed");
+            false
+        }
+    }
+}
+
+/// Lines of a file, streamed in 64 KB chunks (a last line without `\n` counts).
+fn count_lines(path: &Path) -> std::io::Result<usize> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut buf = vec![0u8; 64 * 1024];
+    let (mut lines, mut last) = (0, b'\n');
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        lines += buf[..n].iter().filter(|b| **b == b'\n').count();
+        last = buf[n - 1];
+    }
+    Ok(lines + usize::from(last != b'\n'))
+}
+
 fn candidate(path: &Path, ctx: &Context) -> Option<File> {
     if ctx.repo_root.is_empty() || ctx.worker_url.is_empty() {
+        return None;
+    }
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or(""); // silent-ok: no extension means gated like any file
+    if UNGATED_EXTENSIONS
+        .iter()
+        .any(|u| ext.eq_ignore_ascii_case(u))
+    {
         return None;
     }
     let rel = relative(path, Path::new(&ctx.repo_root))?;

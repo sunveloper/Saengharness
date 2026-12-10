@@ -413,7 +413,13 @@ pub fn read_gate_context(
     if read_gate::excluded(settings, &project, repo) {
         return String::new();
     }
-    read_gate::write_context(session_dir, repo, &project, memory_api::endpoint())
+    read_gate::write_context_with(
+        session_dir,
+        repo,
+        &project,
+        memory_api::endpoint(),
+        read_gate::min_bytes_setting(settings),
+    )
 }
 
 /// The repo's memory project key (`git:host/owner/repo` or a path key); `""` = no repo.

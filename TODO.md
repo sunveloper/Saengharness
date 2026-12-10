@@ -18,7 +18,7 @@ result with measured numbers; a fully ticked section moves verbatim to `docs/don
 - [x] UP.9 W9 P19-P21, P25, P26 capture hygiene — verify: `cargo test -p memory --test all experience_trace`, `cargo test -p memory --test all obs`. Result 2026-12-10: experience_trace 24, obs 39, lookup 16, memory all 316, bot memory_ 83, read_gate 20 passed.
 - [x] UP.10 W10 P22-P24 redaction — verify: `cargo test -p common redact`. Result 2026-12-10: common redact 22, memory obs 41, memory all 318, bot redact 4, out:: 13, state_sync 20, memory_feed 7 passed; check-config 319 keys.
 - [x] UP.11 W11 P27 context header — done 2026-12-10 in 0fc072d; `inject` 26 passed.
-- [ ] UP.12 W12 P28, P29 read gate — verify: `cargo test -p bot --test all read_gate`.
+- [x] UP.12 W12 P28, P29 read gate — verify: `cargo test -p bot --test all read_gate`. Result 2026-12-10: bot read_gate 24, memory_ 83 passed; check-config 320 keys.
 - [ ] UP.13 W13 P30 forget one observation — verify: `cargo test -p bot --test all forget`.
 - [ ] UP.14 W14 P31 folder lookup — optional, only on owner order.
 
