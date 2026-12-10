@@ -293,6 +293,7 @@ only, no parity (AGENTS.md "Repo memory stays native").
   `unfold`). `:317-326` prints the Stats line.
 - Change: Fetch line names `mem_search`; drop the Stats line and the Access footer.
 - Token effect: saves ~50-70 tokens per session start (the only pick that fixes a wrong hint).
+- Status: done 2026-12-10, shipped ahead of the rest of the design (owner order).
 
 ### P28 Read-gate deny floor 32 KB
 - Upstream: `cli/handlers/file-context.ts:41-51` (`FILE_READ_GATE_DENY_MIN_BYTES`; upstream eval:

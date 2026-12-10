@@ -169,8 +169,6 @@ struct Row {
     id: i64,
     kind: String,
     title: String,
-    read_units: usize,
-    discovery_tokens: i64,
     epoch: i64,
 }
 
@@ -183,26 +181,16 @@ struct SummaryRow {
 fn context_rows(conn: &Connection, project: &str) -> rusqlite::Result<Vec<Row>> {
     let kinds = TYPES.map(|(k, _)| format!("'{k}'")).join(",");
     conn.prepare(&format!(
-        "SELECT id, type, title, subtitle, narrative, facts, discovery_tokens, created_at_epoch
+        "SELECT id, type, title, created_at_epoch
          FROM observations WHERE project = ?1 COLLATE NOCASE AND type IN ({kinds})
          ORDER BY created_at_epoch DESC, id DESC LIMIT ?2"
     ))?
     .query_map(params![project, CONTEXT_OBSERVATIONS as i64], |r| {
-        let utf16 = |s: Option<String>| s.map_or(0, |s| s.encode_utf16().count());
-        let title: String = r.get(2)?;
-        let facts: String = r.get(5)?;
-        // The worker's read estimate: string lengths plus the JSON-quoted facts text.
-        let read_units = utf16(Some(title.clone()))
-            + utf16(r.get(3)?)
-            + utf16(r.get(4)?)
-            + utf16(serde_json::to_string(&facts).ok());
         Ok(Row {
             id: r.get(0)?,
             kind: r.get(1)?,
-            title,
-            read_units,
-            discovery_tokens: r.get(6)?,
-            epoch: r.get(7)?,
+            title: r.get(2)?,
+            epoch: r.get(3)?,
         })
     })?
     .collect()
@@ -221,23 +209,6 @@ fn summary_rows(conn: &Connection, project: &str) -> rusqlite::Result<Vec<Summar
         })
     })?
     .collect()
-}
-
-fn thousands(n: i64) -> String {
-    let digits = n.unsigned_abs().to_string();
-    let mut out = String::new();
-    for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    if n < 0 { format!("-{out}") } else { out }
-}
-
-/// JS `Math.round`: halves go up.
-fn js_round(x: f64) -> i64 {
-    (x + 0.5).floor() as i64
 }
 
 fn clock<Tz: TimeZone>(t: &DateTime<Tz>) -> (u32, &'static str) {
@@ -303,26 +274,11 @@ where
     let render = |n_obs: usize, n_sessions: usize| {
         let obs = &rows[..n_obs.min(rows.len())];
         let all = &summaries[..(n_sessions + 1).min(summaries.len())];
-        let read: i64 = obs.iter().map(|o| o.read_units.div_ceil(4) as i64).sum();
-        let disc: i64 = obs.iter().map(|o| o.discovery_tokens).sum();
-        let savings = disc - read;
         let mut out = vec![header.clone(), MODE_LINE.into(), String::new()];
         let legend = TYPES.map(|(k, i)| format!("{i}{k}")).join(" ");
         out.push(format!("Legend: 🎯session {legend}"));
         out.push("Format: ID TIME TYPE TITLE".into());
-        out.push("Fetch details: get_observations([IDs]) | Search: mem-search skill".into());
-        out.push(String::new());
-        let mut stats = format!(
-            "Stats: {} obs ({}t read) | {}t work",
-            obs.len(),
-            thousands(read),
-            thousands(disc)
-        );
-        if disc > 0 {
-            let pct = js_round(savings as f64 / disc as f64 * 100.0);
-            stats.push_str(&format!(" | {pct}% savings"));
-        }
-        out.push(stats);
+        out.push("Fetch details: mem_search tool (search, timeline, details by ID)".into());
         out.push(String::new());
 
         // Summaries take the next-older summary's time
@@ -383,13 +339,6 @@ where
                     out.push(format!("{} {shown} {icon} {title}", o.id));
                 }
             }
-        }
-        if disc > 0 && savings > 0 {
-            out.push(String::new());
-            out.push(format!(
-                "Access {}k tokens of past work via get_observations([IDs]) or mem-search skill.",
-                js_round(disc as f64 / 1000.0)
-            ));
         }
         out.join("\n").trim_end().to_string()
     };

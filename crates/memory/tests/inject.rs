@@ -245,17 +245,13 @@ fn render_context_timeline_matches_the_worker_layout() {
          \n\
          Legend: 🎯session ●bugfix ◆feature ↻refactor ✓change ○discovery ⚖decision ⚠security_alert ⚷security_note ⊘sensitive\n\
          Format: ID TIME TYPE TITLE\n\
-         Fetch details: get_observations([IDs]) | Search: mem-search skill\n\
-         \n\
-         Stats: 2 obs (8t read) | 1,000t work | 99% savings\n\
+         Fetch details: mem_search tool (search, timeline, details by ID)\n\
          \n\
          ### Oct 21, 2026\n\
          {a} 10:00a ● Fix login\n\
          {b} \" ◆ Add cache\n\
          ### Oct 22, 2026\n\
-         S{sid} Ship login (Oct 22, 8:00 AM)\n\
-         \n\
-         Access 1k tokens of past work via get_observations([IDs]) or mem-search skill."
+         S{sid} Ship login (Oct 22, 8:00 AM)"
     );
     assert_eq!(render_context(&conn, PROJ, &now).unwrap(), expected);
 }

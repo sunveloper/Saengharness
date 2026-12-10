@@ -117,8 +117,8 @@ prime phase.
 - Recall header renamed (no worker product name).
 - Sizes are logged (`memory-inject: turn suffix`), not written to the experience log.
 - Context time zone label computed as `GMT±H[:MM]`; the worker's narrow-nbsp time quirk dropped.
-- Context legend/footer still name `get_observations` / `mem-search skill` (worker tools not
-  exposed under other names yet).
+- Context Fetch line names `mem_search`; the worker Stats line and Access footer are dropped
+  (2026-12-10, saves ~50-70 tokens per session start).
 - Work state, concepts and main-agent filters not implemented in the context render.
 - Language directive precedes the curated nudge (M4.11 order).
 
