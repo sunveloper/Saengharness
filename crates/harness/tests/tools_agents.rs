@@ -2452,6 +2452,42 @@ async fn in_place_bare_editing_child_is_allowed_and_cwd_new_is_refused() {
     assert_eq!(harness::tools::editor_lock::holder(&c.session_dir), None);
 }
 
+/// Design feedback-1210b D5: in place a revision (`send_message`) takes a fresh tree snapshot as
+/// the child's base, so paths another item changed since the first spawn are not its diff.
+#[tokio::test]
+async fn in_place_revision_refreshes_the_childs_base_tree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = repo_and_worktree(tmp.path());
+    let _ = repo;
+    let c = ctx(tmp.path());
+    let _ip = crate::in_place_seam();
+    meta(&c.session_dir, "ip-rev", "");
+    harness::tools::notebook::on_spawn(
+        &c.session_dir,
+        "orchestrator",
+        &harness::tools::notebook::Spawn {
+            name: "ip-rev".into(),
+            role: "coder".into(),
+            ..Default::default()
+        },
+    );
+    let old = common::process::snapshot_tree(&c.cwd).unwrap();
+    harness::tools::notebook::set_base_tree(&c.session_dir, "ip-rev", &old);
+    // Another item's change lands (staged) between the spawn and the revision.
+    std::fs::write(c.cwd.join("other.txt"), "o\n").unwrap();
+    git(&c.cwd, &["add", "other.txt"]);
+    let out = SendMessage
+        .call(
+            json!({"to": "ip-rev", "message": "again", "run_in_background": true}),
+            &c,
+        )
+        .await
+        .unwrap();
+    wait_task(&out).await;
+    let now = harness::tools::notebook::agent_base_tree(&c.session_dir, "ip-rev").unwrap();
+    assert_ne!(now, old, "base kept the first spawn's snapshot: {out}");
+}
+
 /// P4: while an editor holds the lock a second editing child is refused in the foreground and
 /// the background, naming the holder; a read-only child still starts.
 #[tokio::test]

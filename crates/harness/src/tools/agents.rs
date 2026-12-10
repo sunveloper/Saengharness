@@ -2131,6 +2131,12 @@ impl Tool for SendMessage {
                 Ok(g) => g,
                 Err(refused) => return Ok(error_message(refused)),
             };
+            // In place the base is a tree snapshot: a revision starts from a fresh one, so paths
+            // other items changed since the first spawn are not this child's diff (design
+            // feedback-1210b D5).
+            if let Some(base) = editor.as_ref().and_then(|g| g.base_tree()) {
+                super::notebook::set_base_tree(&ctx.session_dir, &to, base);
+            }
             super::notebook::on_message(&ctx.session_dir, &parent_agent, &to);
             let briefed = brief.map(|b| {
                 let tree = meta.cwd.as_deref().map_or(ctx.cwd.clone(), PathBuf::from);

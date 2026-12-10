@@ -1872,6 +1872,14 @@ branch flow of [Merge and handover](#merge-and-handover) unchanged.
   a reviewer `pass` that is not clean is stored `pass-unverified` (item not `reviewed`), accept
   refused until a clean reviewer pass or `override_reason`; any other reviewer verdict (or none)
   gets ` → check these`; a clean attestation adds nothing.
+  In place the base is a tree snapshot taken at the editor lock; a `send_message` revision of an
+  editing child takes the lock again and `agents.rs` re-sets the row's `base_tree` to the new
+  snapshot (test `tools_agents::in_place_revision_refreshes_the_childs_base_tree`), so paths other
+  items changed between the first spawn and the revision are not `not listed` / `out of scope`
+  (feedback 2026-12-10 #3). Cause: the revision kept the first spawn's `base_tree`. A path the child
+  itself changes after the new snapshot is still judged. Trade-off: the revision's attestation covers
+  only the revision delta; a revision report that lists the first round's paths again reads them as
+  `not changed` (the reviewer still diffs the whole item).
 - `brief::defect_fp`: `<file lowercased>|<what lowercased, punctuation folded to spaces>` (the
   `:line` dropped). `brief::globs_overlap`: two globs overlap unless their literal prefixes
   diverge; a literal path is matched against the other glob exactly (`ponytail:` conservative).
