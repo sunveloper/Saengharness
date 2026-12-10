@@ -1173,6 +1173,13 @@ this page is only for what bites every task. Append; correct a fact only with "(
 - Lesson: a `JoinError` that is not a panic only means shutdown (or our own abort); never `panic!` on it.
 
 ## Harness `shell_guard` tests from an orchestrator shell (2026-12-08)
+- Same cause, whole suite (2026-12-10): `cargo xtask test --all` from an in-place thread = 59 failed;
+  57 in `harness` (`merge`, `notebook`, `tools_agents`, `tools_worktree`, `shell_guard`, `brief`,
+  `tools_exec::bash`) read the inherited `SAENGHARNESS_WORKSPACE=in_place`. Rerun
+  `env -u SAENGHARNESS_WORKSPACE -u SAENGHARNESS_KEEP_EXE -u SAENGHARNESS_KEEP_URL -u SAENGHARNESS_KEEP_TOKEN -u SAENGHARNESS_SCRATCH cargo test -p harness --test all`:
+  957 passed, 0 failed. The other 2: `common` `error_webhook_panic::location_is_the_app_frame_not_the_stdlib_frame`
+  (red with a clean env too: the `📍` line names `core::result::Result::unwrap`, not
+  `error_webhook_panic::parse_bad_json`; not diagnosed) and the known console live test (Windows Terminal entry above).
 - `cargo test -p harness --test all shell_guard` with `SAENGHARNESS_WORKSPACE` / `SAENGHARNESS_ORCH_MAIN_ONLY`
   set (in-place or main-only thread) fails 2 unrelated tests: run it under
   `env -u SAENGHARNESS_WORKSPACE -u SAENGHARNESS_ORCH_MAIN_ONLY`.
@@ -1190,6 +1197,30 @@ this page is only for what bites every task. Append; correct a fact only with "(
   `git diff`, finished the brief. Lesson: never re-brief a new coder over half-done edits; resume.
 - A child's full `cargo test -p <pkg>` red can be pre-existing: run the failing filter on clean `HEAD` in a
   throwaway `git worktree add ../saengharness-wt/<name> HEAD` (then `git worktree remove`) before blaming the change.
+
+## `daily_work::a_failed_child_does_not_block_the_group_notice` red once in a full filtered run (2026-12-10, W21)
+- Symptom: failed 1 of ~14 `cargo test -p bot --test all daily_work` runs; panic text not kept. Not
+  reproduced since: 20/20 alone, 36/36 full filtered runs (15 serial, 6 at `--test-threads=48`,
+  9 as 3 concurrent binaries, 5 at the end).
+- Ruled out by reading: (a) background tasks: `approved_group` -> `approve` -> `join_background`
+  (`daily_work.rs` `async fn approve`), and `work_now` joins too, so `run_approval` is done before
+  the test edits the store; (b) double/zero notice: only `watch_reviews` (rows in `codes_review`)
+  and `watch_waits` call `group_done_notice`; 43 leaves `codes_review` on the first poll, 42 is an
+  approved-group row that `auto_groups` skips (`reason = "owner group"`); (c) `Work::say` ->
+  `Out::send` -> `Fake::send` pushes synchronously, no queue; (d) i18n: the `daily_work` filter
+  lists only `daily_work::` tests and none of them or `work.rs` calls `i18n::set/load/toggle`.
+- Root cause (suspected, not confirmed): the setup is a real run (git subprocesses, reqwest calls
+  to the per-test `FakeAzdo` TCP server, 3 immediate retries with `retry_unit = 0`). One full run
+  leaves ~1700 sockets in `TIME_WAIT` on Windows; a transport or git error under load fails a step
+  (`set_review` -> `fail`, row 43 `failed` instead of `codes_review`), and then the asserted
+  `done` / one-notice never happens. The test's second `poll_at` only covers a failed re-read in
+  the first poll, not a failed setup run.
+- Fix: `approved_group` asserts rows 42 and 43 are `codes_review` after the run and prints the
+  row plus every thread message (`r.texts()`); the test's own asserts print the row and texts too.
+  Next time it fails, the message names the failing step. No product change (no race found).
+- Lesson: a flaky test whose panic text was lost gets diagnostic asserts at its setup boundary
+  first (state after each real step, with the posted warnings), not a guessed fix; keep the
+  failing run's output.
 
 ## Push to `main` prints `Changes must be made through a pull request.` (2026-12-08)
 - `git push origin main` from an in-place thread prints that remote line, yet the push lands

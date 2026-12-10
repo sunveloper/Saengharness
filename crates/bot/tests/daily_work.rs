@@ -5572,6 +5572,17 @@ async fn approved_group(clone: &Path) -> (FakeAzdo, Arc<Mutex<Board>>, Arc<Host>
     work_now(&r).await;
     approve(&r, 1).await;
     assert_eq!(host.calls().len(), 1);
+    // The run is real (git + AzDO HTTP): a step that failed under load leaves a row short of
+    // Code Review; say which, with the thread's warnings, instead of a bare status mismatch later.
+    for id in [42, 43] {
+        let row = r.store.get(id).unwrap();
+        assert_eq!(
+            row.status,
+            work::CODES_REVIEW,
+            "WI #{id} after the approved run: {row:?}\n{}",
+            r.texts()
+        );
+    }
     (fake, board, host, r)
 }
 
@@ -6077,14 +6088,15 @@ async fn a_failed_child_does_not_block_the_group_notice() {
     set_state(&board, 43, "Done", 9);
     r.work.poll_at(true, work::mono_now(), thu()).await;
     r.work.poll_at(true, work::mono_now(), thu()).await;
-    assert_eq!(r.store.get(43).unwrap().status, work::DONE);
+    let row = r.store.get(43).unwrap();
+    assert_eq!(row.status, work::DONE, "{row:?}\n{}", r.texts());
     let notices: Vec<String> = r
         .sent()
         .into_iter()
         .map(|(_, t)| t)
         .filter(|t| t.contains("WI #7:"))
         .collect();
-    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices.len(), 1, "{notices:?}\n{}", r.texts());
     assert!(
         notices[0].contains("WI #42") && notices[0].contains("ไม่สำเร็จ"),
         "{}",
