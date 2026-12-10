@@ -76,14 +76,14 @@ line endings, hook output, coverage seams); add a lesson there when one bites yo
   (`SAENGHARNESS_VENDOR_CHANNEL=pinned` forces it). Never add a new pinned-only vendored upstream
   tool. Exception: craft-anything stays our patched fork in `vendors/craft-anything-patched/`
   (upstream 0.6.1 + AES-key / decrypt patches), updated by hand only; never replace it with upstream.
-- Repo memory = upstream claude-mem over MCP (owner, 2026-12-09;
-  [claude-mem-mcp](docs/designs/claude-mem-mcp.md)): every memory capture, search and context
-  index goes through the claude-mem worker and its MCP server with no extra LLM call (no observer,
-  no summary session; the working model's same-turn `SAENGHARNESS_OBS` marker, else a raw record,
-  sent via `POST /api/memory/save` only). The native claude-mem-equivalent memory (observer, `memory_queue`,
-  native store/search, `mem_search`) is outdated: never extend or fix it, never add a fallback to
-  it; it is removed by that design. Old memory data need not survive a rebuild + install.
-  Curated memory, preferences, goals, continuity and `outline`/`unfold` stay native.
+- Repo memory stays native (owner, 2026-12-10; replaces the 2026-12-09 MCP rule, design
+  [claude-mem-mcp](docs/designs/claude-mem-mcp.md) rejected): observer, store, search and
+  `mem_search` in `crates/memory` are ours to extend and fix. Upstream
+  [thedotmack/claude-mem](https://github.com/thedotmack/claude-mem) is a reference only: pick
+  single features or logic worth having, never aim for parity, never vendor or run it. Every
+  review of upstream records the upstream commit it diffed up to in
+  [third-party notices](docs/third-party-notices.md#thedotmackclaude-mem) (`Reviewed up to`),
+  and the next review diffs from that commit.
 - `spikes/` is throwaway (gitignored). Results go to [docs/spikes.md](docs/spikes.md); recorded
   CLI output goes to `tests/fixtures/` after redaction (emails, account ids, tokens).
 - Blocked or unsure: ask the owner (a gate question), do not guess.

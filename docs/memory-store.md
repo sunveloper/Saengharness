@@ -1,8 +1,5 @@
 # Memory store and search (M4.2)
 
-> **Outdated (owner, 2026-12-09):** replaced by upstream claude-mem over MCP, token-free
-> ([claude-mem-mcp](designs/claude-mem-mcp.md)). Do not extend or fix this; it is removed by that design.
-
 Observation memory: what the observer (M4.3) records per session, and the search the MCP server /
 context injection read. SQLite store and search modelled on the memory worker.
 

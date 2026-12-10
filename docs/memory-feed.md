@@ -1,9 +1,5 @@
 # Memory feed (M4.9)
 
-> **Outdated (owner, 2026-12-09):** the observe/summarize queue path is replaced by one token-free
-> `POST /api/memory/save` per turn to upstream claude-mem ([claude-mem-mcp](designs/claude-mem-mcp.md)).
-> Experience and continuity rows stay.
-
 Every finished bot turn records an experience row and queues the memory worker's observer
 calls in SQLite; workers turn them into observations / summaries.
 

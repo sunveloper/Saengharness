@@ -1,6 +1,6 @@
 # claude-mem via MCP (replace native repo memory)
 
-Status: proposed, revision 3 (2026-12-09).  Revision 3 (owner): same-turn `SAENGHARNESS_OBS`
+Status: **rejected** (owner, 2026-12-10). Native memory stays; upstream is a reference to pick features from, pinned in [third-party notices](../third-party-notices.md#thedotmackclaude-mem). Why: step 0 (below, [spikes](../spikes.md)) showed a ~800 MB Bun worker, default settings that spend Claude calls, `/api/context/inject` blind to saved records, and no column mapping on save.  Earlier: proposed, revision 3 (2026-12-09).
 marker written by the working model, raw record as fallback; docs only for now, no code yet. Owner request: swap the native claude-mem-style memory
 for upstream [thedotmack/claude-mem](https://github.com/thedotmack/claude-mem) reached over MCP,
 every backend where possible, Anvil first. Owner revision (2026-12-09): no LLM, zero token spend;

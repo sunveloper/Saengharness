@@ -1,9 +1,5 @@
 # Memory injection (run prompts)
 
-> **Outdated in part (owner, 2026-12-09):** the worker context index moves to upstream claude-mem
-> `GET /api/context/inject` ([claude-mem-mcp](designs/claude-mem-mcp.md)). Curated memory,
-> carry-over and preferences stay as described here.
-
 What memory each backend run prompt carries: the turn memory, the session memory and the worker's
 context render.
 

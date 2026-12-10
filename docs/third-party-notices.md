@@ -281,6 +281,7 @@ SOFTWARE.
 - Source: https://github.com/thedotmack/claude-mem (`src/sdk/{prompts,parser,output-classifier}.ts`, `src/shared/progressive-search.ts` and the worker's queue, store and search); adapted commit not recorded, licence texts from `1b4532d1`.
 - License: Apache License 2.0, full text `licenses/claude-mem.txt`; upstream `NOTICE` (Copyright 2026 Alex Newman) `licenses/claude-mem-NOTICE.txt`.
 - Rule: adapt only from upstream `36b0929f` (2026-05-08) or later, the Apache-2.0 versions.
+- Reviewed up to: `19472b6abfe79a308849ae102cc9cfa4d8c25eb5` (`main`, 2026-12-10; release tag `v17.3.2` = `295342a8`). Baseline pin only: nothing was diffed or ported at this commit (the original port recorded no commit). Next review: `git diff 19472b6a..<new>` on upstream, port what is worth it, then bump this line with the date and what was taken.
 - Used in: translated from TypeScript to Rust and modified: `crates/memory/src/{inject,lookup,mem_search,queue,search,store}.rs`, `crates/memory/src/store/privacy.rs`, `crates/memory/src/observer/{classify,mode,parse,prompts}.rs`, `crates/bot/src/memory_feed.rs`, `crates/memory/tests/{mem_search,observer_classify,observer_parse,observer_prompts}.rs`.
 
 ## CodebuffAI/freebuff (Codebuff)
