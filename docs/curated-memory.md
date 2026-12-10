@@ -94,7 +94,13 @@ by the `memory` tool or a `SAENGHARNESS_MEMORY` reply line, optional owner appro
   one `✅`/`❌` line per record, none = `NONE_PENDING`. `approval on|off`: runtime switch
   (`MemoryTurns::set_approval`, lost on restart); `approval()` is the one resolver. `doctor`: health
   report (`MemoryUi::doctor_text` = `memory::doctor::report` + `render_doctor`; counts for the
-  thread's project, checks, outcome rate; [memory-store](memory-store.md#doctor-and-fts-repair)). Else `USAGE`.
+  thread's project, checks, outcome rate; [memory-store](memory-store.md#doctor-and-fts-repair)).
+  `forget <obs id>`: deletes one observation (`MemoryUi::forget_text` -> `forget::forget_observation`, one
+  `common::store::write` transaction) only when its `project` is the thread's repo key; no repo bound,
+  another repo's id or a missing id = refusal reply that never shows content; non-integer id = usage.
+  `obs_files` cascade, `tool_uses.observation_id` SET NULL, FTS via `observations_ad`; no other table
+  holds observation ids. INFO/ERROR `op=memory.forget.one id project deleted`. Owner only: the dispatcher
+  hears only the configured owner (`Dispatcher::hears`). Else `USAGE`.
 - Card: embed `💾 Memory รออนุมัติ (<n>)`, first `PENDING_CARD_MAX` (12) records + overflow line,
   footer `✅ เขียนจริง · ❌ ทิ้ง`, gold / dark grey when empty. Buttons ✅ Success / ❌ Danger
   per record, label = pending id, 5 per row. Custom ids `saengharness:memory:{ok|no}:<pending id>`.

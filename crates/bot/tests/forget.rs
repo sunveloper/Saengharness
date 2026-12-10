@@ -477,3 +477,67 @@ fn refusals_name_the_busy_threads_or_the_error() {
         "{store}"
     );
 }
+
+fn one_db() -> (tempfile::TempDir, Connection) {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = common::store::open(&dir.path().join("t.db"), &[memory::MIGRATIONS]).unwrap();
+    (dir, conn)
+}
+
+fn obs(conn: &Connection, project: &str, title: &str, hash: &str) -> i64 {
+    conn.execute(
+        "INSERT INTO observations (memory_session_id, project, type, title, narrative, content_hash, created_at, created_at_epoch) VALUES ('s', ?1, 'note', ?2, 'zebrafish narrative', ?3, 't', 1)",
+        rusqlite::params![project, title, hash],
+    )
+    .unwrap();
+    conn.last_insert_rowid()
+}
+
+#[test]
+fn forget_one_deletes_row_files_fts_and_nulls_tool_uses() {
+    let (_d, mut conn) = one_db();
+    let id = obs(&conn, "p1", "quokka title", "h1");
+    conn.execute(
+        "INSERT INTO obs_files (observation_id, kind, path) VALUES (?1, 'read', 'a.rs')",
+        [id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO tool_uses (tool_use_id, content_session_id, memory_session_id, project, tool_name, tool_input, tool_response, observation_id, created_at, created_at_epoch) VALUES ('tu1', 's', 's', 'p1', 'x', '{}', '{}', ?1, 't', 1)",
+        [id],
+    )
+    .unwrap();
+    let fts = "SELECT COUNT(*) FROM observations_fts WHERE observations_fts MATCH 'zebrafish'";
+    assert_eq!(count(&conn, fts), 1);
+    let out = forget::forget_observation(&mut conn, Some("p1"), id).unwrap();
+    assert_eq!(out, forget::ForgetOne::Deleted("quokka title".into()));
+    assert_eq!(count(&conn, "SELECT COUNT(*) FROM observations"), 0);
+    assert_eq!(count(&conn, "SELECT COUNT(*) FROM obs_files"), 0);
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT COUNT(*) FROM tool_uses WHERE observation_id IS NULL"
+        ),
+        1
+    );
+    assert_eq!(count(&conn, fts), 0);
+}
+
+#[test]
+fn forget_one_refuses_other_project_unbound_and_missing() {
+    let (_d, mut conn) = one_db();
+    let id = obs(&conn, "p2", "kept", "h2");
+    assert_eq!(
+        forget::forget_observation(&mut conn, Some("p1"), id).unwrap(),
+        forget::ForgetOne::NotFound
+    );
+    assert_eq!(
+        forget::forget_observation(&mut conn, None, id).unwrap(),
+        forget::ForgetOne::NoRepo
+    );
+    assert_eq!(
+        forget::forget_observation(&mut conn, Some("p2"), id + 99).unwrap(),
+        forget::ForgetOne::NotFound
+    );
+    assert_eq!(count(&conn, "SELECT COUNT(*) FROM observations"), 1);
+}

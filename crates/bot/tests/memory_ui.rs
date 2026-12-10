@@ -355,3 +355,25 @@ fn card_clicks_approve_or_reject_and_repaint() {
     );
     assert!(ui.click("saengharness:memory:maybe:x").is_none());
 }
+
+#[test]
+fn memory_forget_deletes_in_this_repo_only_and_bad_id_gives_usage() {
+    let _en = bot::i18n::scoped(bot::i18n::Lang::En);
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("saengharness.db");
+    let ui = MemoryUi::open(&db, CuratedSettings::default()).unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute(
+        "INSERT INTO observations (id, memory_session_id, project, type, title, narrative, content_hash, created_at, created_at_epoch) VALUES (5, 's', ?1, 'note', 'old fact', 'n', 'h', 't', 1)",
+        [REPO.unwrap()],
+    )
+    .unwrap();
+    assert!(usage().contains("!memory forget"));
+    assert_eq!(text(ui.command(REPO, "forget abc")), usage());
+    let other = text(ui.command(Some("git:example.com/other/repo"), "forget 5"));
+    assert!(other.contains("not found in this repo"), "{other}");
+    assert!(text(ui.command(None, "forget 5")).contains("no repo"));
+    let ok = text(ui.command(REPO, "forget 5"));
+    assert!(ok.contains("#5") && ok.contains("old fact"), "{ok}");
+    assert!(text(ui.command(REPO, "forget 5")).contains("not found"));
+}

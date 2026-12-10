@@ -624,6 +624,72 @@ fn run(
     Ok(report)
 }
 
+/// What `!memory forget <id>` did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ForgetOne {
+    /// Deleted; the observation's title.
+    Deleted(String),
+    /// No such id in this repo's project (an id of another project too: never revealed).
+    NotFound,
+    /// The thread has no repo bound: nothing is deleted.
+    NoRepo,
+}
+
+/// Deletes observation `id` when its `project` is `project` (the thread's repo key).
+/// `obs_files` cascade, `tool_uses.observation_id` is set NULL, FTS rows follow `observations_ad`;
+/// no other table stores observation ids. One transaction.
+pub fn forget_observation(
+    conn: &mut Connection,
+    project: Option<&str>,
+    id: i64,
+) -> rusqlite::Result<ForgetOne> {
+    let Some(project) = project.filter(|p| !p.is_empty()) else {
+        tracing::info!(
+            op = "memory.forget.one",
+            id,
+            project = "-",
+            deleted = false,
+            "forget: no repo bound"
+        );
+        return Ok(ForgetOne::NoRepo);
+    };
+    let out = common::store::write(conn, |tx| {
+        let title: Option<String> = tx
+            .query_row(
+                "SELECT title FROM observations WHERE id = ?1 AND project = ?2",
+                rusqlite::params![id, project],
+                |r| r.get(0),
+            )
+            .map(Some)
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                e => Err(e),
+            })?;
+        let Some(title) = title else {
+            return Ok(ForgetOne::NotFound);
+        };
+        tx.execute(
+            "DELETE FROM observations WHERE id = ?1 AND project = ?2",
+            rusqlite::params![id, project],
+        )?;
+        Ok(ForgetOne::Deleted(title))
+    });
+    match &out {
+        Ok(one) => tracing::info!(
+            op = "memory.forget.one",
+            id,
+            project,
+            deleted = matches!(one, ForgetOne::Deleted(_)),
+            "forget: one observation"
+        ),
+        Err(error) => tracing::error!(
+            op = "memory.forget.one", id, project, err = %error,
+            "forget: one observation failed, nothing deleted"
+        ),
+    }
+    out
+}
+
 /// The refusal reply.
 pub fn refused_text(refused: &Refused) -> String {
     match refused {

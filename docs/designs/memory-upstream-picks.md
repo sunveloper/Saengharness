@@ -361,6 +361,8 @@ only, no parity (AGENTS.md "Repo memory stays native").
   cascades (`store.rs:102`), `tool_uses.observation_id` is `SET NULL`; FTS rows follow the
   delete trigger.
 - Token effect: none.
+- Status: done 2026-12-10 (W13): owner-only through `Dispatcher::hears` like every `!memory`
+  subcommand; another repo's id answers not-found.
 
 ### P31 File lookup by folder (optional, last)
 - Upstream: `SessionSearch.ts:1076-1296` (`findByFile`, `hasDirectChildFile`).

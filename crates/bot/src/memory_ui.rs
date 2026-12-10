@@ -31,8 +31,8 @@ pub const KIND: &str = "memory";
 pub const COMMAND: &str = "!memory";
 pub fn usage() -> &'static str {
     t!(
-        th: "ใช้: `!memory` · `!memory pending` · `!memory approve <id|all>` · `!memory reject <id|all>` · `!memory approval on|off` · `!memory doctor`",
-        en: "Usage: `!memory` · `!memory pending` · `!memory approve <id|all>` · `!memory reject <id|all>` · `!memory approval on|off` · `!memory doctor`"
+        th: "ใช้: `!memory` · `!memory pending` · `!memory approve <id|all>` · `!memory reject <id|all>` · `!memory approval on|off` · `!memory doctor` · `!memory forget <obs id>`",
+        en: "Usage: `!memory` · `!memory pending` · `!memory approve <id|all>` · `!memory reject <id|all>` · `!memory approval on|off` · `!memory doctor` · `!memory forget <obs id>`"
     )
 }
 pub fn none_pending() -> &'static str {
@@ -209,6 +209,10 @@ impl MemoryUi {
             ("list", 0 | 1) => Reply::Text(self.list_text(project)),
             ("pending", 1) => Reply::Card(self.card()),
             ("doctor", 1) => Reply::Text(self.doctor_text(project)),
+            ("forget", 2) => match parts[1].parse::<i64>().ok() {
+                Some(id) => Reply::Text(self.forget_text(project, id)),
+                None => Reply::Text(usage().to_owned()),
+            },
             (verb @ ("approve" | "reject"), 2) => {
                 Reply::Text(self.resolve(parts[1], verb == "approve").join("\n"))
             }
@@ -230,6 +234,29 @@ impl MemoryUi {
                 )
             }
             _ => Reply::Text(usage().to_owned()),
+        }
+    }
+
+    /// `!memory forget <id>`: [`crate::forget::forget_observation`] rendered.
+    pub fn forget_text(&self, project: Option<&str>, id: i64) -> String {
+        use crate::forget::{ForgetOne, forget_observation};
+        match forget_observation(&mut self.conn.conn(), project, id) {
+            Ok(ForgetOne::Deleted(title)) => t!(
+                th: format!("🗑️ ลบ memory #{id} แล้ว: {title}"),
+                en: format!("🗑️ Deleted memory #{id}: {title}"),
+            ),
+            Ok(ForgetOne::NotFound) => t!(
+                th: format!("❌ ไม่พบ memory #{id} ใน repo นี้"),
+                en: format!("❌ Memory #{id} not found in this repo"),
+            ),
+            Ok(ForgetOne::NoRepo) => t!(
+                th: "❌ thread นี้ยังไม่ผูก repo — ลบ memory ไม่ได้".to_owned(),
+                en: "❌ This thread has no repo bound: cannot forget a memory".to_owned(),
+            ),
+            Err(error) => t!(
+                th: format!("❌ ลบ memory #{id} ไม่สำเร็จ: {error}"),
+                en: format!("❌ Forgetting memory #{id} failed: {error}"),
+            ),
         }
     }
 
