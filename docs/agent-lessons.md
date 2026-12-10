@@ -1247,10 +1247,14 @@ this page is only for what bites every task. Append; correct a fact only with "(
   (result ignored). A registered global dispatcher makes registrations ask more than the thread default, and
   its registration rebuilds callsites already cached as never. No production change.
 - Symptom 2 (1 of 4 runs, not reproduced in 25 later runs): `two_connections_writing_at_once_both_succeed`
-  unwrap on `store::open` of a fresh DB from two threads. Root cause SUSPECTED: the WAL switch busy upgrade
-  (already handled by `retry_busy` in `store::open`, `WRITE_ATTEMPTS` = 3) lost all attempts under load. No
-  error text captured; the unwrap is now `.expect("concurrent first open")` so the next failure prints the error.
-  No store.rs change without evidence.
+  unwrap on `store::open` of a fresh DB from two threads. Root cause CONFIRMED (corrected
+  2026-12-10): the failing statement is `PRAGMA journal_mode=WAL` in `store::open` (temporary stderr probe per
+  step, caught at run 20: `DIAG step=wal` then `database is locked`; pragmas and migrate were not the source).
+  SQLite skips the busy handler on the read-to-write upgrade of the WAL switch, and the old `retry_busy`
+  (3 runs, no sleep) burned all attempts within microseconds while the other connection still held the lock.
+  Fix: the WAL switch loops with a growing sleep (5 ms steps, cap 100 ms) until `BUSY_TIMEOUT` has elapsed; WARN
+  `op=store.open step=wal attempt error`, ERROR on final failure. Test
+  `many_connections_first_open_at_once_all_succeed` (8 threads x 20 fresh DBs, ~1.4 s) guards it.
 - Lesson: a test that asserts on captured `tracing` events in a binary with parallel tests must make sure a global
   dispatcher exists. Running `cargo test` from an agent shell with `SAENGHARNESS_*` env set fails 10 `rule_hook_r7`
   tests: scrub it (`env -u ...`) for the whole target.

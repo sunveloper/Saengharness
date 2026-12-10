@@ -7,14 +7,15 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use rusqlite::ffi::ErrorCode;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 
 /// Set on every connection; nominal (5 s gave up after 5.5 s on Windows).
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-/// Runs of one busy-retried operation: [`write`]'s whole transaction, [`open`]'s WAL switch.
+/// Runs of one busy-retried operation: [`write`]'s whole transaction.
 pub const WRITE_ATTEMPTS: usize = 3;
 
 const SCHEMA_TABLE: &str =
@@ -75,11 +76,31 @@ pub fn open(path: &Path, migrations: &[Migrations]) -> Result<Connection, StoreE
     conn.busy_timeout(BUSY_TIMEOUT).map_err(sqlite)?;
     // The WAL switch reads the header, then upgrades to a write lock (sqlite3BtreeSetVersion);
     // SQLite skips the busy handler on that upgrade, so a second connection switching a fresh
-    // file at the same time gets SQLITE_BUSY at once. The rerun waits in the busy handler for
-    // the first one's commit, then finds WAL already set.
-    let mode: String =
-        retry_busy(|| conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0)))
-            .map_err(sqlite)?;
+    // file at the same time gets SQLITE_BUSY at once. Reruns back-to-back all lose while the
+    // first one still holds the lock (confirmed: 3 instant attempts failed ~1 in 20 runs), so
+    // sleep between reruns until BUSY_TIMEOUT has passed; then WAL is already set.
+    let started = Instant::now();
+    let mut attempt = 0u32;
+    let mode: String = loop {
+        match conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0)) {
+            Err(err) if is_busy(&err) && started.elapsed() < BUSY_TIMEOUT => {
+                attempt += 1;
+                tracing::warn!(
+                    op = "store.open",
+                    step = "wal",
+                    attempt,
+                    error = %err,
+                    "store: database busy, retrying"
+                );
+                thread::sleep(Duration::from_millis(u64::from(attempt.min(20)) * 5));
+            }
+            Ok(mode) => break mode,
+            Err(err) => {
+                tracing::error!(op = "store.open", step = "wal", path = %path.display(), attempt, error = %err, "store: open failed");
+                return Err(sqlite(err));
+            }
+        }
+    };
     if !mode.eq_ignore_ascii_case("wal") {
         return Err(StoreError::NotWal {
             path: path.to_path_buf(),

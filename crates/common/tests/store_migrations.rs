@@ -189,6 +189,26 @@ fn newer_db_is_refused() {
 }
 
 #[test]
+fn many_connections_first_open_at_once_all_succeed() {
+    for _ in 0..20 {
+        let (_dir, path) = db();
+        let start = Arc::new(Barrier::new(8));
+        let openers: Vec<_> = (0..8)
+            .map(|_| {
+                let (path, start) = (path.clone(), Arc::clone(&start));
+                thread::spawn(move || {
+                    start.wait();
+                    store::open(&path, &[ALPHA]).expect("concurrent first open");
+                })
+            })
+            .collect();
+        for opener in openers {
+            opener.join().unwrap();
+        }
+    }
+}
+
+#[test]
 fn two_connections_writing_at_once_both_succeed() {
     let (_dir, path) = db();
     let start = Arc::new(Barrier::new(2));

@@ -24,7 +24,7 @@
 ## Writes
 - `store::write(&mut conn, |tx| …)`: `BEGIN IMMEDIATE`, runs the closure, commits. Busy (`sqlite_error_code() == Some(ErrorCode::DatabaseBusy)`: code 5 and its extended codes, e.g. 517 `SQLITE_BUSY_SNAPSHOT`): the transaction rolls back and the whole closure reruns, at most `WRITE_ATTEMPTS` = 3 runs in total. Any other error rolls back and returns at once. The `rusqlite::Error` comes back unchanged (no path).
 - No sleep between runs: each `BEGIN IMMEDIATE` already waits up to the busy timeout.
-- Each rerun warns `store: database busy, retrying` attempt, max (`WRITE_ATTEMPTS`), error: attempt 1, then 2; the third failure is returned. Open's WAL switch logs the same line.
+- Each rerun warns `store: database busy, retrying` attempt, max (`WRITE_ATTEMPTS`), error: attempt 1, then 2; the third failure is returned. Open's WAL switch does not use `WRITE_ATTEMPTS`: SQLite skips the busy handler on its read-to-write upgrade, so a second connection switching a fresh file gets `SQLITE_BUSY` at once; `open` reruns `PRAGMA journal_mode=WAL` with a sleep of 5 ms x attempt (cap 100 ms) until `BUSY_TIMEOUT` has elapsed, WARN `op=store.open step=wal attempt error`, ERROR on the final failure. Guard test: `many_connections_first_open_at_once_all_succeed`.
 - Plain `conn.transaction()` is IMMEDIATE too, but not retried. Autocommit single-statement writes are fine; WAL readers never block (S3 rule 4).
 - Never write inside a DEFERRED `BEGIN` or an outermost `savepoint()`: a read-then-write fails at once with `database is locked`, because the busy timeout never runs while the connection holds a read snapshot (module doc, S3 rule 2).
 - Never write while a `SELECT` on the same connection is still stepping: collect the rows first (S3 rule 3).
