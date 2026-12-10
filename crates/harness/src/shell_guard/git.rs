@@ -470,6 +470,15 @@ pub(super) fn presence_mismatch(
     Ok(left)
 }
 
+/// `path` did not exist before the call and is not in HEAD: an untracked new file (in a shared
+/// tree another agent may own it). Same "absent before" test as [`presence_mismatch`].
+pub(super) fn new_untracked(root: &Path, pre: &Snap, path: &str) -> Result<bool, String> {
+    if pre.entries.get(path).is_some_and(|e| e.wt.is_some()) {
+        return Ok(false);
+    }
+    Ok(pre.head.is_empty() || blob_at(root, &pre.head, path)?.is_none())
+}
+
 /// The blob id of `path` in `rev`; `None` = absent there (or not a blob).
 fn blob_at(root: &Path, rev: &str, path: &str) -> Result<Option<String>, String> {
     let out = git(root, &["ls-tree", rev, "--", path])?;

@@ -160,6 +160,47 @@ async fn an_untracked_new_file_is_deleted_and_a_deleted_one_comes_back() {
     assert_eq!(r.read("src/lib.rs").unwrap(), LIB);
 }
 
+/// Feedback 1210b D1: in place a denied untracked new file is struck but kept; a tracked one is
+/// restored; worktree mode deletes the new file.
+#[tokio::test]
+async fn in_place_a_denied_new_file_is_kept_but_struck() {
+    let r = repo();
+    {
+        let _ip = crate::in_place_seam();
+        let mut turn = shell_guard::turn_start(Some(Role::Reviewer), &r.ctx());
+        let refusal = run(
+            &mut turn,
+            Role::Reviewer,
+            &r,
+            "f=src/new.rs; printf x > $f; g=src/lib.rs; printf y > $g",
+        )
+        .await
+        .unwrap()
+        .expect("struck");
+        assert_eq!(refusal.layer, 4, "{refusal:?}");
+        assert!(refusal.restored && !refusal.quarantined, "{refusal:?}");
+        assert!(
+            refusal
+                .reason
+                .contains("kept: src/new.rs (new file in a shared tree; not deleted)"),
+            "{refusal:?}"
+        );
+        assert_eq!(r.read("src/new.rs").as_deref(), Some("x"));
+        assert_eq!(r.read("src/lib.rs").unwrap(), LIB);
+    }
+    let mut turn = shell_guard::turn_start(Some(Role::Reviewer), &r.ctx());
+    run(
+        &mut turn,
+        Role::Reviewer,
+        &r,
+        "f=src/other.rs; printf x > $f",
+    )
+    .await
+    .unwrap()
+    .expect("struck");
+    assert!(r.read("src/other.rs").is_none());
+}
+
 #[tokio::test]
 async fn a_pre_dirty_file_keeps_its_pre_state_and_allowed_paths_stay_changed() {
     let r = repo();

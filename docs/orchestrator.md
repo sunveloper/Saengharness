@@ -788,7 +788,12 @@ role can still write any file through `run_terminal_command` (documented ceiling
   (`cat-file blob`), else `cat-file --filters <pre HEAD>:<path>`, else delete; real index:
   recorded entry, else HEAD's (`ls-tree`), else `update-index --force-remove`
   (`update-index --add --cacheinfo`), so a `git add` is undone. Allowed paths keep the command's
-  change. Writes retried 4 x 300 ms. Verify = a third snapshot: every restored path equals pre.
+  change. In place (`in_place()`, layers 4 and turn end; not layer 5) a denied path absent before
+  the call and not in HEAD (`git::new_untracked`, an untracked new file another agent may own) is
+  never deleted: struck, kept, refusal reason gains `kept: <path> (new file in a shared tree; not
+  deleted)`, WARN `op=shell_guard.restore_skip reason=in_place_new_file`; it counts as restored.
+  Applies to every role (the editor-lock holder is not checked: deviation from design D1).
+  Writes retried 4 x 300 ms. Verify = a third snapshot: every restored path equals pre.
   Failure = `restored: false, quarantined: true`, State `restore failed, the thread is
   quarantined`, ERROR `policy: restore failed {op, role, layer, paths, error, next: quarantine}`.
   Unmerged (conflict) index entries are not restored (ponytail).

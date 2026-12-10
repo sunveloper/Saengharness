@@ -849,6 +849,30 @@ fn undo(
             Ok(()) // the path restore below still runs and is verified
         }
     });
+    // In a shared in-place tree a denied path that was absent before the call (an untracked new
+    // file another agent may own) is struck but never deleted. ponytail: applies to every role
+    // (the editor-lock holder is not known here); layer 5 (commit) restores as before so the
+    // index stays consistent.
+    let mut kept: Vec<String> = Vec::new();
+    let split = split.and_then(|(keep, s)| {
+        if !in_place() || layer == 5 {
+            return Ok((keep, s));
+        }
+        let mut rest = Vec::new();
+        for path in keep {
+            if git::new_untracked(root, pre, &path)? {
+                log(
+                    Level::Warn,
+                    "policy: restore skipped",
+                    json!({"op": "shell_guard.restore_skip", "reason": "in_place_new_file", "path": path, "role": role.id(), "layer": layer}),
+                );
+                kept.push(path);
+            } else {
+                rest.push(path);
+            }
+        }
+        Ok((rest, s))
+    });
     let outcome = split.and_then(|(keep, _)| {
         head.and_then(|()| git::restore(root, pre, &keep))
             .and_then(|()| git::presence_mismatch(root, pre, &keep))
@@ -898,6 +922,9 @@ fn undo(
             ids.join(", ")
         ),
     };
+    for path in &kept {
+        reason = format!("{reason}; kept: {path} (new file in a shared tree; not deleted)");
+    }
     if !skipped.is_empty() {
         reason = format!(
             "{reason}; {CHANGED_SINCE}: {}",
@@ -1509,9 +1536,22 @@ fn turn_end_all(
 /// Puts back a denied path a per-call refusal already counted this turn: no refusal, no strike.
 fn restore_counted(role: Role, start: &TurnStart, paths: &[String], tree: &str) {
     let judged = git::Judged::Tree(tree);
-    match split_changed_since(role, &start.root, &judged, paths, 4)
-        .and_then(|(keep, _)| git::restore(&start.root, &start.snap, &keep).map(|()| keep))
-    {
+    match split_changed_since(role, &start.root, &judged, paths, 4).and_then(|(keep, _)| {
+        // In place a counted new file stays on disk, as in `undo`.
+        let mut rest = Vec::new();
+        for p in keep {
+                if in_place() && git::new_untracked(&start.root, &start.snap, &p)? {
+                    log(
+                        Level::Warn,
+                        "policy: restore skipped",
+                        json!({"op": "shell_guard.restore_skip", "reason": "in_place_new_file", "path": p, "role": role.id(), "where": "turn_end"}),
+                    );
+                } else {
+                    rest.push(p);
+                }
+        }
+        git::restore(&start.root, &start.snap, &rest).map(|()| rest)
+    }) {
         Ok(keep) => log(
             Level::Info,
             "policy: turn-end restore without strike",
