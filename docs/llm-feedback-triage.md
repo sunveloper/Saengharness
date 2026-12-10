@@ -781,6 +781,42 @@ Design [feedback-1210-fixes](designs/feedback-1210-fixes.md). Confirmed = read i
   #5 #12 (`recover_string_replacements` already parses JSON strings and leaked `"oldString">`
   markup, `old_string`/`new_string` already aliases; more guessing risks wrong edits).
 
+### 34. saengharness 2026-12-10 rows #1-#7 (build .184928) — triaged 2026-12-10, fixes open
+Export `feedback-saengharness-20261210-1920.md` (7 rows, ids of that export; orchestrator Opus 5.5,
+coder/reviewer Sonnet 5.5, in-place thread). Code refs checked on `main` `3e7ae93`+ (2026-12-10).
+Design [feedback-1210b-fixes](designs/feedback-1210b-fixes.md).
+- Fix: #1 #6 (one cause, P1). `shell_guard.rs::judge_call` diffs the whole tree before/after one
+  command and blames every changed path on the caller; in place another agent's concurrent write
+  (orchestrator `write_file` beside a read-only child, #1; a coder's edit beside a reviewer, #6) is
+  struck and restored. `git.rs::restore` deletes a path absent in `pre` (untracked new file): #1 lost
+  a design doc. `orchestrator.md` (shell guard, orchestrator side) names only the orchestrator's own
+  git commands as a known gap, not its file tools. Design D1 (no restore-delete of an untracked
+  file in place) + D2 (session write ledger excused from other agents' diffs).
+  Rejected part of #6: skip the guard for "read-only utilities"; a whitelist is bypassable
+  (`sed -i`, `awk` with `>`, `xargs`) and does not fix #1 (the child's command wrote nothing).
+- Fix: #4 #7 (S). `edit.rs:301` says only "is a string that is not a valid JSON array". The
+  recovery part of the row is already done: `recover_string_replacements` (`edit.rs:181`) parses a
+  valid JSON string (item 33 #5 #12), so these strings were broken JSON. Design D3: name the
+  `serde_json` error (line, column, char) and say that `Edit` and `str_replace` are the same tool.
+  No auto-repair of broken JSON (a guess could edit the wrong place).
+- Fix: #2 (S-M). `tools/agents.rs:586-658` returns on the first failed check (`unwritable_scope`,
+  `notebook::brief_check` scope overlap, `bad_cargo_verify`); each refusal costs one re-send of the
+  whole brief. Design D4: run the independent checks and refuse once with every reason. Deferred:
+  plan-time warnings in `notebook plan` (needs the tree and test targets at plan time).
+- Partial: #3. Fix the attestation part: in place, `brief.rs::attest` reports `not listed` /
+  `out of scope` for paths staged by earlier accepted items. Cause suspected, not confirmed: in
+  place the base is the spawn snapshot (`agents.rs` `agent_base_tree`, editor lock `base_tree`),
+  which already holds earlier items' changes; a revision round whose base predates another item's
+  accept (or a snapshot taken before that item's staging) would list them. Design D5 confirms
+  with a test first. Rejected: running the repo's pre-commit gate at the
+  coder's turn end (repo-specific command in a repo-agnostic harness, slow `check-tests`); the brief
+  text route is already in [agent-lessons](agent-lessons.md) (session 2026-12-10, commit-gate checks
+  for coder briefs).
+- Rejected: #5. The elision notice already names the stash file and says "read it with read_files
+  offset/limit" (`common/src/efficiency/elide.rs:75`); `harness/src/efficiency.rs::stash_dir` uses the
+  parent thread's dir so a child may read it. A bigger inline limit only costs context. Optional
+  wording nit: say the stash path is readable by every role.
+
 ## Owner call
 - Item 29 #2/#4: an owner-approved one-off source write by the orchestrator (an approval-card key
   for `write_file`/`str_replace` on one path). Today code goes to a coder only; open-shell D3 kept it.
