@@ -1936,6 +1936,7 @@ branch flow of [Merge and handover](#merge-and-handover) unchanged.
   tree = refused first: `acceptance <id> verify runs cargo test -p <pkg>, but the tree has no
   package <pkg>; packages: <sorted names>` (same kind `brief:missing_test_target`, INFO
   `agent: brief refused {op: brief, reason: missing_package, acceptance, package, packages}`).
+  Independent orchestrator brief checks (scope class, notebook `brief:check`, test target) all run and are reported in one refusal, numbered `1. ..`, `2. ..` when several fail; the guard route is the first failing check's (scope class first). One failure keeps its plain text.
   No root manifest, or a program that is not cargo (`timeout 300 cargo ...`) = not judged;
   an unreadable manifest = WARN `agent: brief test-target check skipped {op, tree, error, next:
   not judged}`. Refusal `acceptance <id> verify runs cargo test --test <t>, but <pkgs|the

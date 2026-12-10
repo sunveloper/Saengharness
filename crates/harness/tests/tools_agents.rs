@@ -2016,6 +2016,60 @@ async fn a_revision_to_the_holder_keeps_the_stored_write_scope() {
     assert_eq!(check(&revision).files.write, ["tests/x.rs"]);
 }
 
+/// Independent brief defects (scope overlap + missing cargo test target) are refused once,
+/// numbered; the single-defect text stays as is.
+#[tokio::test]
+async fn independent_brief_defects_are_refused_together() {
+    use harness::brief;
+    let tmp = tempfile::tempdir().unwrap();
+    let c = ctx(tmp.path());
+    let s = &c.session_dir;
+    let tree = tmp.path().join("wt");
+    std::fs::create_dir_all(tree.join("src")).unwrap();
+    std::fs::write(
+        tree.join("Cargo.toml"),
+        "[package]\nname = \"pk\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(tree.join("src/lib.rs"), "").unwrap();
+    let mk = |item: &str, verify: &str| {
+        json!({"work_item": item, "kind": "new", "goal": "Add x.",
+            "files": {"read": [], "write": ["src/x/**"]},
+            "acceptance": [{"id": "A1", "criterion": "x", "verify": verify}]})
+    };
+    let first = brief::parse(&mk("W1", "cargo test x::"), "coder").unwrap();
+    harness::tools::notebook::on_spawn(
+        s,
+        "orchestrator",
+        &harness::tools::notebook::Spawn {
+            name: "coder-1".into(),
+            role: "coder".into(),
+            ..Default::default()
+        },
+    );
+    harness::tools::notebook::on_brief(s, "orchestrator", "coder-1", "coder", &first);
+    let call = |v: &Value| {
+        agents::check_brief(s, &tree, "orchestrator", None, "coder", Some(v)).map(|_| ())
+    };
+    let text = |e: String| -> String {
+        serde_json::from_str::<Value>(&e).unwrap()["errorMessage"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let both = text(call(&mk("W2", "cargo test --test nope")).unwrap_err());
+    assert!(
+        both.contains("1. ") && both.contains("2. ") && both.contains("overlaps W1"),
+        "{both}"
+    );
+    assert!(both.contains("has no test target nope"), "{both}");
+    let mut other = mk("W2", "cargo test --test nope");
+    other["files"]["write"] = json!(["docs/w2/**"]);
+    let single = text(call(&other).unwrap_err());
+    assert!(single.contains("has no test target nope"), "{single}");
+    assert!(!single.contains("1. "), "{single}");
+}
+
 /// The Nth child of a role gets ordinal N whatever its folder name; a non-role agent gets none.
 #[tokio::test]
 async fn spawn_records_a_per_role_ordinal_in_agent_json() {

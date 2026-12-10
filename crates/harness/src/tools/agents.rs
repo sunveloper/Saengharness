@@ -632,6 +632,11 @@ pub fn check_brief(
                 ));
             }
             if orchestrator {
+                // Independent checks all run; one refusal lists every defect (numbered when
+                // several), routed by the first (scope_class first keeps its authorized role).
+                let mut defects: Vec<String> = Vec::new();
+                let mut first_route: Option<crate::policy_guard::Route> = None;
+                let mut kinds: Vec<&str> = Vec::new();
                 if let Some((path, class)) = unwritable_scope(session_dir, tree, role, &brief) {
                     let action = common::policy::guidebook::Action::Write(class);
                     let route = crate::policy_guard::route(
@@ -650,12 +655,49 @@ pub fn check_brief(
                         "agent: brief refused",
                         json!({"op": "brief", "reason": "scope_class", "path": path, "class": class.id(), "to": to, "role": role.id(), "authorized": route.ids(), "next": "not started"}),
                     );
-                    return Err(routed_brief_refusal(&why, &route));
+                    defects.push(why);
+                    kinds.push("scope_class");
+                    first_route = Some(route);
                 }
-                super::notebook::brief_check(session_dir, to, role.id(), &brief)
-                    .map_err(|e| brief_refusal(&e, "brief:check", caller))?;
+                if let Err(e) = super::notebook::brief_check(session_dir, to, role.id(), &brief) {
+                    defects.push(e);
+                    kinds.push("brief:check");
+                    first_route.get_or_insert_with(|| {
+                        crate::policy_guard::guard_route(
+                            common::policy::GUARD_BRIEF,
+                            "brief:check",
+                            caller,
+                        )
+                    });
+                }
                 if let Some(why) = bad_cargo_verify(tree, &brief.acceptance) {
-                    return Err(refuse_as(why, "brief:missing_test_target"));
+                    defects.push(why);
+                    kinds.push("brief:missing_test_target");
+                    first_route.get_or_insert_with(|| {
+                        crate::policy_guard::guard_route(
+                            common::policy::GUARD_BRIEF,
+                            "brief:missing_test_target",
+                            caller,
+                        )
+                    });
+                }
+                if let Some(route) = first_route {
+                    log(
+                        Level::Warn,
+                        "agent: brief refused",
+                        json!({"op": "brief", "reasons": defects, "kinds": kinds, "to": to, "role": child_agent, "next": "not started"}),
+                    );
+                    let why = if defects.len() == 1 {
+                        defects.remove(0)
+                    } else {
+                        let lines: Vec<String> = defects
+                            .iter()
+                            .enumerate()
+                            .map(|(i, d)| format!("{}. {d}", i + 1))
+                            .collect();
+                        format!("{} defects:\n{}\n", defects.len(), lines.join("\n"))
+                    };
+                    return Err(routed_brief_refusal(&why, &route));
                 }
                 // O.M7d: a drift review gets its EGM persona and the design + base to read.
                 super::notebook::drift_brief(session_dir, &mut brief);
