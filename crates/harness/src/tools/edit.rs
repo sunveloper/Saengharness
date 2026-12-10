@@ -284,6 +284,16 @@ fn check_path(value: Option<&Value>, at: String, issues: &mut Vec<Issue>) -> Str
     }
 }
 
+/// About 20 chars of `s` around the serde error position (1-based line and column).
+fn error_snippet(s: &str, line: usize, column: usize) -> String {
+    let text = s.lines().nth(line.saturating_sub(1)).unwrap_or("");
+    let chars: Vec<char> = text.chars().collect();
+    let at = column.saturating_sub(1).min(chars.len());
+    chars[at.saturating_sub(10)..(at + 10).min(chars.len())]
+        .iter()
+        .collect()
+}
+
 /// The `replacements` schema at `at` (`replacements` or `files.N.replacements`).
 fn check_replacements(
     value: Option<&Value>,
@@ -294,11 +304,16 @@ fn check_replacements(
     // A string `coerce_to_array` cannot parse as an array would be wrapped and fail as
     // `.0 expected object, received string`; name the real cause instead.
     if let Some(Value::String(s)) = value
-        && !matches!(serde_json::from_str::<Value>(s), Ok(Value::Array(_)))
+        && let parsed = serde_json::from_str::<Value>(s)
+        && !matches!(parsed, Ok(Value::Array(_)))
     {
+        let detail = match parsed {
+            Err(e) => format!(" ({e}, near `{}`)", error_snippet(s, e.line(), e.column())),
+            Ok(_) => String::new(),
+        };
         issues.push(Issue::new(
             at.into(),
-            format!("{at} is a string that is not a valid JSON array; send an array of {{oldString, newString}} objects"),
+            format!("{at} is a string that is not a valid JSON array{detail}; send a raw array of {{oldString, newString}} objects, not a string. Edit and str_replace are one tool with the same arguments."),
         ));
         return Vec::new();
     }

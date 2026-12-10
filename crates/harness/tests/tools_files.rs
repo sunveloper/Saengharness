@@ -1175,6 +1175,23 @@ async fn str_replace_recovers_a_new_string_inside_the_broken_string() {
     );
 }
 
+/// Broken JSON in a string `replacements`: the error carries serde's position and a snippet.
+#[tokio::test]
+async fn str_replace_broken_json_string_names_column_and_snippet() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "f.txt", "keep\n");
+    let broken = r#"[{"oldString": "keep", "newString" "x"}]"#;
+    let msg = invalid(
+        &StrReplace,
+        json!({"path": "f.txt", "replacements": broken}),
+        &ctx(dir.path()),
+    )
+    .await;
+    assert!(msg.contains("expected `:` at line 1 column "), "{msg}");
+    assert!(msg.contains(r#"near `ewString" "x"}]`"#), "{msg}");
+    assert!(msg.contains("one tool with the same arguments"), "{msg}");
+}
+
 /// Without the marker or without any newString the string is reported as not a JSON array
 /// (design cpp-feedback-guards D5, #62); a recovered oldString that is not in the file edits
 /// nothing.
@@ -1189,11 +1206,23 @@ async fn str_replace_keeps_the_error_when_it_cannot_recover() {
     ] {
         let msg = invalid(&StrReplace, input, &c).await;
         assert!(
-            msg.contains("- replacements: replacements is a string that is not a valid JSON array; send an array of {oldString, newString} objects"),
+            msg.contains("- replacements: replacements is a string that is not a valid JSON array")
+                && msg.contains("send a raw array of {oldString, newString} objects, not a string. Edit and str_replace are one tool with the same arguments."),
             "{msg}"
         );
         assert!(!msg.contains("replacements.0"), "{msg}");
     }
+    // Valid JSON that is not an array: no serde part.
+    let msg = invalid(
+        &StrReplace,
+        json!({"path": "f.txt", "replacements": "42"}),
+        &c,
+    )
+    .await;
+    assert!(
+        !msg.contains("near `") && msg.contains("one tool with the same arguments"),
+        "{msg}"
+    );
     let got = call(
         &StrReplace,
         json!({"path": "f.txt",

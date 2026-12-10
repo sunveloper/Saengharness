@@ -406,6 +406,7 @@ Spec (gitignored): `spikes/ts-tools-files.md`,
     newString = today's error. The edit still needs `oldString` to match the file. INFO
     `str_replace: recovered a string replacements {shape}`. Tests: `tools_files.rs`
     `str_replace_recovers_*`, `str_replace_keeps_the_error_when_it_cannot_recover`.
+  - `str_replace`, `replacements` a string that is not valid JSON: the error names serde's message (line, column), a ~20-char snippet near the column (`check_replacements`, `error_snippet`), says to send a raw array not a string, and that Edit and str_replace are one tool with the same arguments. No auto-repair. Test `str_replace_broken_json_string_names_column_and_snippet`.
   - `str_replace`, `replacements` a STRING that parses as a JSON array (or one object, wrapped into a
     one-element array): `recover_string_replacements` swaps in the parsed value before
     validation. Test `str_replace_accepts_replacements_as_a_json_string`. The tool description
