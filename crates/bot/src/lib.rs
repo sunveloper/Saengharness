@@ -42,6 +42,7 @@ pub mod feedback;
 pub mod forget;
 pub mod gate;
 pub mod gate_card;
+pub mod ge_web;
 /// Headless Git for Windows install at boot (`docs/harness.md#shell`).
 pub mod git_bash_install;
 pub mod git_guard;

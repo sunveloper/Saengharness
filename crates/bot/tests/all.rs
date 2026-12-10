@@ -73,6 +73,7 @@ mod forget;
 mod gate;
 mod gate_card;
 mod gate_remind;
+mod ge_web_codec;
 mod git_bash_install;
 mod git_guard;
 mod goal;

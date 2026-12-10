@@ -67,6 +67,11 @@ line endings, hook output, coverage seams); add a lesson there when one bites yo
   outside the CLI, no scraping or calling undocumented endpoints, no bypassing rate limits or
   quotas, no sharing or pooling subscriptions across users). Unsure whether a change is allowed:
   cite the term and ask the owner (gate) before building it.
+  Exception (owner gate, 2026-12-10): the Gemini Enterprise web UI on the owner's aipass seat may be
+  driven through the bot's own Chrome (DOM over CDP only) per
+  [ge-browser-transport](docs/designs/ge-browser-transport.md); the owner read the aipass terms and
+  accepts the seat risk. Still no internal-endpoint calls, request interception, cookie/token
+  extraction, parallel chats or seat sharing.
 - Never read, open, grep or quote the content of `assets/system-prompts/*.md` (owner, 2026-12-07):
   the owner's per-model system prompts. File names may be listed. Code and tests use a temp dir
   with made-up files; only the running bot reads the real ones.
