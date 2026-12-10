@@ -2768,17 +2768,22 @@ fn profile_command(
     ))
 }
 
-/// `!compact` (owner 2026-11-23): Anvil only, no turn running; then
+/// `!compact` (owner 2026-11-23; Gemini 2026-12-10): Anvil or Gemini only, no turn running; then
 /// [`JobControl::compact_session`]'s reply (`""` = the job side is gone: a failure line).
 async fn compact(jobs: &dyn JobControl, channel: u64) -> String {
     use crate::backends::ANVIL;
+    use crate::model_resolve::AGY;
     let backend = jobs.backend(channel);
-    if backend != ANVIL {
-        tracing::info!(op = "compact", channel, %backend, outcome = "skipped", reason = "not the anvil backend", "cmd: compact result");
-        let (anvil, now) = (jobs.display_name(ANVIL), jobs.display_name(&backend));
+    if backend != ANVIL && backend != AGY {
+        tracing::info!(op = "compact", channel, %backend, outcome = "skipped", reason = "not the anvil or agy backend", "cmd: compact result");
+        let (anvil, gemini, now) = (
+            jobs.display_name(ANVIL),
+            jobs.display_name(AGY),
+            jobs.display_name(&backend),
+        );
         return t!(
-            th: format!("ℹ️ `!compact` ใช้ได้เฉพาะเธรดที่ใช้ `{anvil}` (เธรดนี้ใช้ `{now}`)"),
-            en: format!("ℹ️ `!compact` only works on `{anvil}` (this thread runs `{now}`)")
+            th: format!("ℹ️ `!compact` ใช้ได้เฉพาะเธรดที่ใช้ `{anvil}` หรือ `{gemini}` (เธรดนี้ใช้ `{now}`)"),
+            en: format!("ℹ️ `!compact` only works on `{anvil}` or `{gemini}` (this thread runs `{now}`)")
         );
     }
     let running = jobs.running(channel);

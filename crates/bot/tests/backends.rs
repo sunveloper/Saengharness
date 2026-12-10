@@ -3347,7 +3347,17 @@ fn prompts_of(log: &AcpLog, i: usize) -> Vec<String> {
 }
 
 fn rollover_rig(script: Script, state: &str) -> (Rig, AcpLog, PathBuf) {
-    let (r, log) = agy_with(&[("AGY_ROLLOVER_TURNS", "5")], script);
+    rollover_rig_with(&[("AGY_AUTO_COMPACT", "true")], script, state)
+}
+
+fn rollover_rig_with(
+    pairs: &[(&str, &str)],
+    script: Script,
+    state: &str,
+) -> (Rig, AcpLog, PathBuf) {
+    let mut all = vec![("AGY_ROLLOVER_TURNS", "5")];
+    all.extend_from_slice(pairs);
+    let (r, log) = agy_with(&all, script);
     r.sessions.prepare(CID).unwrap();
     fs::write(agy_conversation_file(&r), "old-acp").unwrap();
     let state_file = r.sessions.dir(CID).join(bot::agy::acp::AGY_STATE_FILE);
@@ -3404,6 +3414,175 @@ fn agy_rollover_second_compact_failure_clears_the_session() {
     assert!(state.exists() && agy_conversation_file(&r).exists());
     assert_eq!(r.backends.run_agy_turn("two", CID, JOB), "ok");
     assert!(!state.exists() && !agy_conversation_file(&r).exists());
+}
+
+fn mark_kind(r: &Rig, kind: bot::dispatch::TurnKind) {
+    r.pending
+        .write(&Marker {
+            job_id: JOB.into(),
+            channel_id: CID,
+            backend: "agy".into(),
+            prompt: "hi".into(),
+            message_id: None,
+            connecting_message_id: None,
+            output_file: String::new(),
+            error_file: String::new(),
+            pid: None,
+            cli_image: None,
+            started_at: 1.0,
+            kind,
+        })
+        .unwrap();
+}
+
+fn compact_script() -> Script {
+    Script {
+        commands: Some(vec!["compact"]),
+        used: Some(20_000),
+        ..agy_ok("ok")
+    }
+}
+
+#[test]
+fn agy_auto_compact_off_owner_turn_sends_no_compact() {
+    let (r, log, state) = rollover_rig_with(
+        &[],
+        compact_script(),
+        &rollover_state(5, 1000, Some(&["compact"])),
+    );
+    mark_kind(&r, bot::dispatch::TurnKind::Owner);
+    assert_eq!(r.backends.run_agy_turn("go on", CID, JOB), "ok");
+    let prompts = prompts_of(&log, 0);
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert!(prompts[0].contains("go on"));
+    assert!(agy_conversation_file(&r).exists() && state.exists());
+}
+
+#[test]
+fn agy_auto_compact_off_unattended_turn_still_compacts() {
+    let (r, log, _) = rollover_rig_with(
+        &[],
+        compact_script(),
+        &rollover_state(5, 1000, Some(&["compact"])),
+    );
+    mark_kind(&r, bot::dispatch::TurnKind::GoalLoop);
+    assert_eq!(r.backends.run_agy_turn("go on", CID, JOB), "ok");
+    assert_eq!(prompts_of(&log, 0)[0], "/compact");
+}
+
+#[test]
+fn agy_auto_compact_off_hard_ceiling_compacts_an_owner_turn() {
+    let (r, log, _) = rollover_rig_with(
+        &[("AGY_ROLLOVER_TOKENS", "1000")],
+        compact_script(),
+        &rollover_state(1, 2000, Some(&["compact"])),
+    );
+    mark_kind(&r, bot::dispatch::TurnKind::Owner);
+    assert_eq!(r.backends.run_agy_turn("go on", CID, JOB), "ok");
+    assert_eq!(prompts_of(&log, 0)[0], "/compact");
+}
+
+#[test]
+fn agy_auto_compact_off_below_ceiling_owner_turn_does_not_compact() {
+    let (r, log, _) = rollover_rig_with(
+        &[("AGY_ROLLOVER_TOKENS", "1000")],
+        compact_script(),
+        &rollover_state(1, 1999, Some(&["compact"])),
+    );
+    assert_eq!(r.backends.run_agy_turn("go on", CID, JOB), "ok");
+    assert_eq!(prompts_of(&log, 0).len(), 1);
+}
+
+#[test]
+fn agy_armed_offer_compacts_once_below_the_threshold() {
+    let (r, log, _) = rollover_rig_with(
+        &[],
+        compact_script(),
+        &rollover_state(1, 10, Some(&["compact"])),
+    );
+    let dir = r.sessions.dir(CID);
+    bot::compact_offer::save(
+        &dir,
+        &bot::compact_offer::OfferState {
+            armed: true,
+            last_offered: Some(5),
+        },
+    );
+    assert_eq!(r.backends.run_agy_turn("go on", CID, JOB), "ok");
+    assert_eq!(prompts_of(&log, 0)[0], "/compact");
+    assert_eq!(
+        bot::compact_offer::load(&dir),
+        bot::compact_offer::OfferState::default()
+    );
+}
+
+#[test]
+fn agy_bang_compact_replies_sizes_and_clears_the_offer() {
+    let _en = bot::i18n::scoped(bot::i18n::Lang::En);
+    let (r, log, state) = rollover_rig_with(
+        &[],
+        compact_script(),
+        &rollover_state(3, 1000, Some(&["compact"])),
+    );
+    let dir = r.sessions.dir(CID);
+    bot::compact_offer::save(
+        &dir,
+        &bot::compact_offer::OfferState {
+            armed: false,
+            last_offered: Some(900),
+        },
+    );
+    r.sessions.set_backend(CID, "agy");
+    let reply = r.backends.compact_session(CID);
+    assert!(reply.contains("~1000 → ~20000"), "{reply}");
+    assert_eq!(prompts_of(&log, 0), ["/compact"]);
+    let s = bot::claude::rollover::load_state(&state);
+    assert_eq!((s.turn_base, s.prefix_tokens), (0, Some(20_000)));
+    assert_eq!(
+        bot::compact_offer::load(&dir),
+        bot::compact_offer::OfferState::default()
+    );
+}
+
+#[test]
+fn agy_bang_compact_without_a_session_spawns_nothing() {
+    let _en = bot::i18n::scoped(bot::i18n::Lang::En);
+    let (r, log) = agy(agy_ok("ok"));
+    r.sessions.prepare(CID).unwrap();
+    assert_eq!(
+        r.backends.agy_compact_session(CID),
+        "ℹ️ This thread has no Gemini session to compact yet"
+    );
+    assert!(log.lock().unwrap().is_empty());
+}
+
+#[test]
+fn agy_bang_compact_not_advertised_names_clear_and_keeps_the_session() {
+    let _en = bot::i18n::scoped(bot::i18n::Lang::En);
+    let (r, log, _) =
+        rollover_rig_with(&[], agy_ok("ok"), &rollover_state(3, 1000, Some(&["goal"])));
+    let reply = r.backends.agy_compact_session(CID);
+    assert!(reply.contains("!clear"), "{reply}");
+    assert!(log.lock().unwrap().is_empty());
+    assert!(agy_conversation_file(&r).exists());
+}
+
+#[test]
+fn agy_bang_compact_failure_answers_the_error_and_never_clears() {
+    let _en = bot::i18n::scoped(bot::i18n::Lang::En);
+    let (r, _log, state) = rollover_rig_with(
+        &[],
+        Script {
+            compact_fails: true,
+            ..agy_ok("ok")
+        },
+        &rollover_state(3, 1000, None),
+    );
+    for _ in 0..2 {
+        let reply = r.backends.agy_compact_session(CID);
+        assert!(reply.starts_with("❌ Compaction failed"), "{reply}");
+    }
+    assert!(state.exists() && agy_conversation_file(&r).exists());
 }
 
 /// A repo goal done clears the session files of that repo's agy threads only.

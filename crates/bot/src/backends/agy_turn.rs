@@ -12,6 +12,8 @@ use crate::agy::run::{DISPLAY_NAME, install_hint, tool_dirs_from_env};
 use crate::agy::{AgySettings, extra_env, full_prompt};
 use crate::claude::rollover::{Limits, RolloverState, load_state, should_rollover};
 use crate::claude::run::log_preview;
+use crate::compact_offer::{self, Pre};
+use crate::dispatch::TurnKind;
 use crate::kill_job::is_error_result;
 use crate::model_resolve::{AGY, Pick};
 use crate::runner::{RunError, cli_env};
@@ -57,8 +59,14 @@ impl Backends {
         };
         let agy = AgySettings::from_settings(&d.settings);
         let mut saved = if ping { None } else { acp::read_session(&dir) };
+        // The job's pending marker carries the turn kind (the same seam as `watch_limits`); a
+        // side turn has none and counts as the owner's.
+        let kind = (!job_id.is_empty())
+            .then(|| d.pending.kind(job_id))
+            .flatten()
+            .unwrap_or(TurnKind::Owner);
         let compact = if saved.is_some() {
-            rollover_decision(&agy, &dir, channel_id, job_id, &mut saved)
+            rollover_decision(&agy, kind, &dir, channel_id, job_id, &mut saved)
         } else {
             None
         };
@@ -155,6 +163,134 @@ impl Backends {
         self.strip_followups_in(channel_id, text, Some(brain))
     }
 
+    /// `!compact` on a Gemini thread: `/compact` on the saved ACP session, the same step as the
+    /// pre-prompt path ([`compact_step`]). Blocking; the caller holds the channel's turn lock.
+    /// A failure keeps the session (no clear) and answers the error.
+    pub fn agy_compact_session(&self, channel: u64) -> String {
+        let d = &self.d;
+        let dir = d.sessions.dir(channel);
+        let Some(saved) = acp::read_session(&dir) else {
+            tracing::info!(
+                op = "compact",
+                backend = "agy",
+                channel,
+                outcome = "skipped",
+                reason = "no saved session",
+                "agy: compact"
+            );
+            return t!(
+                th: "ℹ️ เธรดนี้ยังไม่มี session ของ Gemini ให้ compact",
+                en: "ℹ️ This thread has no Gemini session to compact yet"
+            )
+            .to_string();
+        };
+        let state_path = dir.join(acp::AGY_STATE_FILE);
+        let (mut state, mut extra) = load_agy_state(&state_path);
+        if extra
+            .commands
+            .as_ref()
+            .is_some_and(|c| !c.iter().any(|n| n == "compact"))
+        {
+            tracing::info!(
+                op = "compact",
+                backend = "agy",
+                channel,
+                outcome = "skipped",
+                reason = "compact not advertised",
+                next = "!clear",
+                "agy: compact"
+            );
+            return t!(
+                th: "ℹ️ session ของ Gemini นี้ไม่มีคำสั่ง `/compact` — ใช้ `!clear` เพื่อเริ่มใหม่",
+                en: "ℹ️ This Gemini session has no `/compact` command — use `!clear` to start over"
+            )
+            .to_string();
+        }
+        let agy = AgySettings::from_settings(&d.settings);
+        let launch = Launch {
+            inputs: self.inputs(),
+            args: acp::ARGS.iter().map(|a| (*a).to_owned()).collect(),
+            cwd: dir.clone(),
+            env: cli_env(
+                std::env::vars(),
+                &extra_env(&d.lounge_url),
+                &tool_dirs_from_env(),
+                self.show_tool_consoles(),
+            ),
+            show_tool_consoles: self.show_tool_consoles(),
+            job_id: None,
+        };
+        let fail = |error: String| {
+            tracing::error!(op = "compact", backend = "agy", channel, session = %saved, error = %error, next = "session kept, owner told", "agy: compact failed");
+            t!(
+                th: format!("❌ compact ไม่สำเร็จ: {error}"),
+                en: format!("❌ Compaction failed: {error}")
+            )
+        };
+        let mut conn = match (self.acp_spawn)(&launch, &d.procs) {
+            Ok(conn) => conn,
+            Err(e) => return fail(e.to_string()),
+        };
+        let reader = std::mem::replace(&mut conn.reader, Box::new(std::io::empty()));
+        let writer = std::mem::replace(&mut conn.writer, Box::new(std::io::sink()));
+        let mut client = AcpClient::new(reader, writer);
+        let cwd = dir.to_string_lossy().into_owned();
+        let limit = Duration::from_millis(u64::try_from(agy.compact_timeout_ms).unwrap_or(300_000));
+        let before = state.prefix_tokens;
+        let result: Result<Result<Option<u64>, String>, AcpError> = (|| {
+            let guard = Watchdog::arm(conn.pid, HANDSHAKE_LIMIT);
+            client.initialize()?;
+            let session = client.open_session(&cwd, Some(&saved))?;
+            drop(guard);
+            if !session.reopened {
+                return Ok(Err("the saved session could not be reopened".to_string()));
+            }
+            let mut feed = CardFeed::open(&launch);
+            let step = compact_step(
+                &mut client,
+                &mut feed,
+                &session.id,
+                limit,
+                "-",
+                &mut state,
+                &mut extra,
+            )?;
+            Ok(step.map(|_| {
+                if client.commands.is_some() {
+                    extra.commands = client.commands.clone();
+                }
+                feed.last_used
+            }))
+        })();
+        drop(client);
+        let code = (conn.wait)(EXIT_GRACE);
+        (conn.kill)();
+        if let Some(pid) = conn.pid {
+            d.procs.children.discard(pid);
+        }
+        let stderr = conn.stderr_text();
+        tracing::info!(op = "compact", backend = "agy", channel, code = ?code, stderr_len = stderr.len(), "agy: acp process done");
+        match result {
+            Err(e) => {
+                let text = failure_text(&e, &stderr, "-");
+                tracing::error!(op = "compact", backend = "agy", channel, error = %e, next = "session kept, owner told", "agy: compact failed");
+                text
+            }
+            Ok(Err(error)) => fail(error),
+            Ok(Ok(after)) => {
+                save_agy_state(&state_path, &state, &extra, "-");
+                compact_offer::clear(&dir);
+                tracing::info!(op = "compact", backend = "agy", channel, outcome = "compacted", before = ?before, after = ?after, "agy: compact");
+                let n = |v: Option<i64>| v.map_or("?".to_string(), |v| v.to_string());
+                let (b, a) = (n(before), n(after.map(|u| u as i64)));
+                t!(
+                    th: format!("🗜️ compact แล้ว: ~{b} → ~{a} tokens"),
+                    en: format!("🗜️ Compacted: ~{b} → ~{a} tokens")
+                )
+            }
+        }
+    }
+
     /// A repo goal reached `done` (`AGY_CLEAR_ON_GOAL_DONE`): clear the agy session of every
     /// agy thread bound to `repo_key`, so the next task starts with a fresh context. Returns the
     /// channels cleared.
@@ -194,6 +330,7 @@ impl Backends {
                 continue;
             }
             if acp::clear_session(&d.sessions.dir(channel)) {
+                compact_offer::clear(&d.sessions.dir(channel));
                 tracing::info!(
                     op = "agy.rollover",
                     event = "cleared",
@@ -274,7 +411,7 @@ impl Backends {
         timeout: Duration,
         keep: bool,
         cli_path: &str,
-        compact: Option<Duration>,
+        compact: Option<(Duration, Pre)>,
         channel: u64,
     ) -> Result<TurnOutcome, String> {
         let job = launch.job_id.as_deref().unwrap_or("-");
@@ -350,46 +487,39 @@ impl Backends {
             };
             let mut compact_usage = None;
             let mut cleared = false;
-            if let (true, Some(limit)) = (keep && session.reopened, compact) {
-                feed.push(&acp::Progress::Message(t!(
-                    th: "กำลังบีบอัด session (compact)\n".to_string(),
-                    en: "Compacting session\n".to_string()
-                )));
-                feed.last_used = None;
-                let began = std::time::Instant::now();
-                let used_before = state.prefix_tokens;
-                let res = client.prompt(&session.id, "/compact", limit, &mut |p| feed.push(p));
-                let error = match res {
-                    Err(e @ AcpError::AuthRequired { .. }) => return Err(e),
-                    Err(e) => Some(e.to_string()),
-                    Ok(o) if o.failure.is_some() => Some(format!("failure {:?}", o.failure)),
-                    Ok(o) => {
-                        tracing::info!(op = "agy.rollover", event = "compacted", job, session = %session.id, ms = began.elapsed().as_millis() as u64, used_before = ?used_before, used_after = ?feed.last_used, output_tokens = o.usage.tokens.output, "agy: session compacted");
-                        state = RolloverState {
-                            turn_base: 0,
-                            prefix_tokens: feed.last_used.map(|u| u as i64),
-                            ..Default::default()
-                        };
-                        extra.compact_failures = 0;
-                        compact_usage = Some(o.usage);
-                        None
+            if let (true, Some((limit, pre))) = (keep && session.reopened, compact) {
+                let step = compact_step(
+                    &mut client,
+                    &mut feed,
+                    &session.id,
+                    limit,
+                    job,
+                    &mut state,
+                    &mut extra,
+                )?;
+                match step {
+                    Ok(usage) => compact_usage = Some(usage),
+                    Err(error) => {
+                        extra.compact_failures += 1;
+                        // Only the automatic path clears; an owner click or the ceiling keeps the session.
+                        cleared = pre == Pre::Auto && extra.compact_failures >= 2;
+                        tracing::warn!(op = "agy.rollover", event = "compact_failed", job, session = %session.id, error = %error, attempt = extra.compact_failures, pre = pre.as_str(), next = if cleared { "clear" } else { "continue" }, "agy: compact failed");
+                        if cleared {
+                            acp::clear_session(&launch.cwd);
+                            tracing::info!(
+                                op = "agy.rollover",
+                                event = "cleared",
+                                channel,
+                                job,
+                                trigger = "fallback",
+                                "agy: session cleared"
+                            );
+                        }
                     }
-                };
-                if let Some(error) = error {
-                    extra.compact_failures += 1;
-                    cleared = extra.compact_failures >= 2;
-                    tracing::warn!(op = "agy.rollover", event = "compact_failed", job, session = %session.id, error = %error, attempt = extra.compact_failures, next = if cleared { "clear" } else { "continue" }, "agy: compact failed");
-                    if cleared {
-                        acp::clear_session(&launch.cwd);
-                        tracing::info!(
-                            op = "agy.rollover",
-                            event = "cleared",
-                            channel,
-                            job,
-                            trigger = "fallback",
-                            "agy: session cleared"
-                        );
-                    }
+                }
+                // One attempt per click; a compact or clear starts the offer over.
+                if cleared || pre == Pre::Armed || compact_usage.is_some() {
+                    compact_offer::clear(&launch.cwd);
                 }
                 feed.last_used = None;
             }
@@ -577,16 +707,56 @@ fn add_usage(a: &mut TurnUsage, b: &TurnUsage) {
     };
 }
 
+/// The `/compact` prompt on an open ACP session, shared by the pre-prompt path and `!compact`:
+/// progress note, the prompt, then on success the counters restart at the new size
+/// (`state`, `extra.compact_failures`). `Err(AcpError)` = sign-in needed (the caller aborts);
+/// `Ok(Err(text))` = the compact failed (the caller counts it); `Ok(Ok(usage))` = compacted.
+fn compact_step<W: std::io::Write>(
+    client: &mut AcpClient<W>,
+    feed: &mut CardFeed,
+    session: &str,
+    limit: Duration,
+    job: &str,
+    state: &mut RolloverState,
+    extra: &mut AgyExtra,
+) -> Result<Result<TurnUsage, String>, AcpError> {
+    feed.push(&acp::Progress::Message(t!(
+        th: "กำลังบีบอัด session (compact)\n".to_string(),
+        en: "Compacting session\n".to_string()
+    )));
+    feed.last_used = None;
+    let began = std::time::Instant::now();
+    let used_before = state.prefix_tokens;
+    let res = client.prompt(session, "/compact", limit, &mut |p| feed.push(p));
+    match res {
+        Err(e @ AcpError::AuthRequired { .. }) => Err(e),
+        Err(e) => Ok(Err(e.to_string())),
+        Ok(o) if o.failure.is_some() => Ok(Err(format!("failure {:?}", o.failure))),
+        Ok(o) => {
+            tracing::info!(op = "agy.rollover", event = "compacted", job, session, ms = began.elapsed().as_millis() as u64, used_before = ?used_before, used_after = ?feed.last_used, output_tokens = o.usage.tokens.output, "agy: session compacted");
+            *state = RolloverState {
+                turn_base: 0,
+                prefix_tokens: feed.last_used.map(|u| u as i64),
+                ..Default::default()
+            };
+            extra.compact_failures = 0;
+            Ok(Ok(o.usage))
+        }
+    }
+}
+
 /// Before the owner's prompt of a reopened session: decide compact / clear / nothing from the
-/// state file. Clear (compact not advertised) drops `saved`, so the turn opens `session/new`.
-/// `Some(timeout)` = the turn sends `/compact` first.
+/// state file and [`compact_offer::mode`]. Clear (auto path, compact not advertised) drops
+/// `saved`, so the turn opens `session/new`. `Some((timeout, pre))` = the turn sends `/compact`
+/// first.
 fn rollover_decision(
     agy: &AgySettings,
+    kind: TurnKind,
     dir: &std::path::Path,
     channel: u64,
     job: &str,
     saved: &mut Option<String>,
-) -> Option<Duration> {
+) -> Option<(Duration, Pre)> {
     let (state, extra) = load_agy_state(&dir.join(acp::AGY_STATE_FILE));
     let limits = Limits {
         max_turns: agy.rollover_turns,
@@ -594,19 +764,37 @@ fn rollover_decision(
         push_min_tokens: 0,
     };
     let reason = should_rollover(state.turn_base, state.prefix_tokens, false, &limits);
+    let offer = compact_offer::load(dir);
+    let pre = compact_offer::mode(
+        agy.auto_compact,
+        kind,
+        reason.is_some(),
+        state.prefix_tokens,
+        agy.rollover_tokens,
+        None,
+        offer.armed,
+    );
     let advertised = extra
         .commands
         .as_ref()
         .is_none_or(|c| c.iter().any(|n| n == "compact"));
-    let action = match (reason, advertised) {
-        (None, _) => "none",
-        (Some(_), true) => "compact",
-        (Some(_), false) => "clear",
+    let action = match (pre, advertised) {
+        (Pre::None, _) => "none",
+        (Pre::Auto, false) => "clear",
+        (_, true) => "compact",
+        // Armed / ceiling without the command: nothing to send, the session stays.
+        (_, false) => "none",
     };
-    tracing::info!(op = "agy.rollover", event = "decision", channel, job, session = saved.as_deref().unwrap_or(""), turns = state.turn_base, prefix_tokens = ?state.prefix_tokens, reason = reason.map_or("none", |r| r.as_str()), action, "agy: rollover decision");
+    let why = if pre == Pre::None && reason.is_some() {
+        "auto_off"
+    } else {
+        pre.as_str()
+    };
+    tracing::info!(op = "agy.rollover", event = "decision", channel, job, session = saved.as_deref().unwrap_or(""), turns = state.turn_base, prefix_tokens = ?state.prefix_tokens, reason = reason.map_or("none", |r| r.as_str()), kind = kind.as_str(), auto = agy.auto_compact, pre = why, advertised, action, "agy: rollover decision");
     match action {
-        "compact" => Some(Duration::from_millis(
-            u64::try_from(agy.compact_timeout_ms).unwrap_or(300_000),
+        "compact" => Some((
+            Duration::from_millis(u64::try_from(agy.compact_timeout_ms).unwrap_or(300_000)),
+            pre,
         )),
         "clear" => {
             acp::clear_session(dir);
@@ -619,6 +807,7 @@ fn rollover_decision(
                 trigger = "fallback",
                 "agy: session cleared"
             );
+            compact_offer::clear(dir);
             None
         }
         _ => None,

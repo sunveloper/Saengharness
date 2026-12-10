@@ -59,6 +59,8 @@ pub struct AgySettings {
     pub rollover_tokens: i64,
     /// `AGY_COMPACT_TIMEOUT_MS`, floor 1000.
     pub compact_timeout_ms: i64,
+    /// `AGY_AUTO_COMPACT`: compact before an owner turn at the threshold (unattended turns always).
+    pub auto_compact: bool,
 }
 
 impl AgySettings {
@@ -71,6 +73,7 @@ impl AgySettings {
             rollover_turns: s.int(keys::AGY_ROLLOVER_TURNS, i64::MIN, i64::MAX),
             rollover_tokens: s.int(keys::AGY_ROLLOVER_TOKENS, i64::MIN, i64::MAX),
             compact_timeout_ms: s.int(keys::AGY_COMPACT_TIMEOUT_MS, 1_000, i64::MAX),
+            auto_compact: s.bool(keys::AGY_AUTO_COMPACT),
         }
     }
 }

@@ -1113,8 +1113,14 @@ async fn compact_runs_only_on_an_idle_anvil_thread() {
     *rig.jobs.backend.lock().unwrap() = "claude".into();
     assert_eq!(
         say(&rig, THREAD, "!compact").await,
-        ["ℹ️ `!compact` only works on `anvil-name` (this thread runs `claude-name`)"]
+        ["ℹ️ `!compact` only works on `anvil-name` or `agy-name` (this thread runs `claude-name`)"]
     );
+    *rig.jobs.backend.lock().unwrap() = "agy".into();
+    assert_eq!(
+        say(&rig, THREAD, "!compact").await,
+        [format!("compacted {THREAD}")]
+    );
+    rig.jobs.compacted.lock().unwrap().clear();
     *rig.jobs.backend.lock().unwrap() = "anvil".into();
     rig.jobs.running.lock().unwrap().push("`j1`".into());
     assert_eq!(
@@ -1133,7 +1139,7 @@ async fn compact_runs_only_on_an_idle_anvil_thread() {
 #[tokio::test]
 async fn compact_refusals_are_thai_by_default() {
     let rig = rig();
-    *rig.jobs.backend.lock().unwrap() = "agy".into();
+    *rig.jobs.backend.lock().unwrap() = "grok".into();
     let reply = say(&rig, THREAD, "!compact").await.join("\n");
     assert!(reply.contains("ใช้ได้เฉพาะ"), "{reply}");
     *rig.jobs.backend.lock().unwrap() = "anvil".into();

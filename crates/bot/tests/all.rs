@@ -49,6 +49,7 @@ mod codex_app_server;
 mod codex_login;
 mod codex_profile;
 mod commands;
+mod compact_offer;
 mod components;
 mod ctx_cli;
 mod ctx_exec;

@@ -1,3 +1,6 @@
+# false = no automatic /compact before an owner-typed turn (`!compact` instead); unattended turns and
+# a size past 2x the threshold still compact (docs/agy.md#session-rollover). true = compact at the threshold.
+AGY_AUTO_COMPACT = false
 AGY_CLEAR_ON_GOAL_DONE = true
 AGY_COMMAND = ""
 # Timeout of the /compact call (ms).

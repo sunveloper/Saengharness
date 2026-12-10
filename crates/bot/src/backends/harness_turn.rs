@@ -104,6 +104,9 @@ impl Backends {
     /// (`harness_rollover.json` `prefix_tokens`): it measured the old history, so the next turn
     /// would roll over on it. Blocking; the caller holds the channel's turn lock.
     pub fn compact_session(&self, channel_id: u64) -> String {
+        if self.d.sessions.get_backend(channel_id) == crate::model_resolve::AGY {
+            return self.agy_compact_session(channel_id);
+        }
         let d = &self.d;
         let dir = d.sessions.dir(channel_id);
         let file = dir.join(format!("{}.json", harness::SESSION_ID));
