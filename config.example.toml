@@ -393,8 +393,6 @@ from_links = false
 base_url = ""
 
 [memory]
-llm_timeout_ms = 180000
-observer_max_output_tokens = 4096
 # Chars of a turn's final answer kept in the raw record stored when the SAENGHARNESS_OBS marker is missing.
 turn_text_chars = 1500
 read_gate = false

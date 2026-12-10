@@ -150,7 +150,6 @@ mod smoke_markers;
 mod smoke_mcp_client;
 mod smoke_mcp_subagent;
 mod smoke_memory;
-mod smoke_memory_chain;
 mod smoke_memory_feed;
 mod smoke_memory_lookup;
 mod smoke_memory_nudge;

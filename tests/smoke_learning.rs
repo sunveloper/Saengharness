@@ -556,6 +556,7 @@ fn a_pinned_failing_skill_gets_a_real_v2_draft() {
                 ..Default::default()
             },
             tokens: serde_json::Value::Null,
+            obs: memory::obs::Obs::Missing,
         });
     }
     let stored: i64 = rig

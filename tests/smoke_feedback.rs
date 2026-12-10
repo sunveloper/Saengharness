@@ -57,7 +57,7 @@ fn test_channel(dev: &config::Settings) -> (String, Id<ChannelMarker>) {
 
 /// The job's experience row: (verified, confidence).
 fn row(feed: &Feed) -> (Option<bool>, f64) {
-    feed.queue().with(|c| {
+    feed.with(|c| {
         c.query_row(
             "SELECT verified, confidence FROM experience WHERE job_id = ?1",
             [JOB],
@@ -165,9 +165,8 @@ fn an_owner_thumbs_up_marks_the_job_verified() {
         let ids: Vec<u64> = delivery.ids.iter().map(|id| id.get()).collect();
         assert_eq!(ids.len(), 1, "one answer message");
         let message = ids[0];
-        let recorded = feed
-            .queue()
-            .with(|c| feedback::record_reply_messages(c, JOB, channel.get(), &ids, 1.0));
+        let recorded =
+            feed.with(|c| feedback::record_reply_messages(c, JOB, channel.get(), &ids, 1.0));
         assert_eq!(recorded, 1);
         feed.after_turn(&FinishedTurn {
             job_id: JOB,
@@ -182,6 +181,7 @@ fn an_owner_thumbs_up_marks_the_job_verified() {
             verified: None,
             state: Default::default(),
             tokens: serde_json::Value::Null,
+            obs: memory::obs::Obs::Missing,
         });
         assert_eq!(row(&feed), (None, 0.6), "gate verdict before feedback");
 

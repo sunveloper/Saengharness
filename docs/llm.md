@@ -1,10 +1,10 @@
 # LLM client
 
 - Where: `crates/common/src/llm.rs` + `crates/common/src/llm/{client,wire,response,error,guards,recovery,think}.rs`; integration tests `crates/common/tests/llm_stream.rs`.
-- Callers: none yet; to come: M4 memory observer, M5 harness.
+- Callers: none yet; to come: M5 harness (the M4 memory observer was removed 2026-12-10).
 - `common::llm` re-exports (submodules are private: this is the whole public API): `LlmClient`, `ClientConfig`, `CallOptions`, `GuardLimits`, `EventStream`; `ChatRequest`, `Message`, `ToolCall`, `ToolDef`, `ToolChoice`; `StreamEvent`, `Finish`, `FinishReason`, `Usage`, `CallUsage`, `LiveUsage`, `Generation`; `LlmError`, `ApiCallError`, `RetryReason`, `GuardTrip`, `TimeoutKind`; `RepetitionGuard`, `RepetitionConfig`, `RepetitionTrip`, `TripReason`, `ReasoningGuard`, `ReasoningTrip`; `Recovery`, `RecoverySource`, `StreamEnd`, `StreamFinishInfo`, `classify_stream_end`, `classify_thrown`, `classify_provider_error`; `ThinkTagStream`, `Segment`, `strip_think_scaffolding`, `history_leaks_think_tags`.
 - `LlmError` Display: `Api(Box<ApiCallError>)` = `{message}`; `Transport{message, transient}` = `{message}`; `Retry{reason, errors}` = `Failed after {n} attempts. Last error: {last}` (`MaxRetriesExceeded`) or `Failed after {n} attempts with non-retryable error: '{last}'` (`ErrorNotRetryable`); `Guard(GuardTrip)` = `GuardTrip::message()`; `InvalidResponse(String)` = the text; `Body(serde_json::Error)` = `request body: {0}`; `Config(String)` = `invalid llm config: {0}`.
-- Rule: the harness and the memory observer reach a provider only through `LlmClient`; the key goes only in `ClientConfig::api_key` (Debug prints `<redacted>`), never in the URL (transport errors quote the URL).
+- Rule: the harness reaches a provider only through `LlmClient`; the key goes only in `ClientConfig::api_key` (Debug prints `<redacted>`), never in the URL (transport errors quote the URL).
 - Design: [Harness](architecture.md#harness), [Testing](architecture.md#testing), [Open](architecture.md#open) 25, 32, [Plan](architecture.md#plan) M4, M5.
 
 ## Client (`client.rs`)
@@ -133,7 +133,7 @@ Only `client.rs` logs; the other `llm/*` files are pure.
 - No config mapping: callers build `ClientConfig` / `GuardLimits`; nothing in `config.example.toml` yet.
 
 ## Open
-- M4 memory observer: build a `ClientConfig` from its settings; `generate` or `stream` undecided.
+- M4 memory observer: removed 2026-12-10.
 - M5 harness: the recovery loop (<= 3 consecutive) and its give-up messages; stop sequences; tool-call argument repair (the end flush can yield invalid JSON); USAGE / `_LIVE` markers from `LiveUsage` and `Finish.call_usage`; cost and cache-debug logging; `[harness]` settings to `GuardLimits`.
 - [Open](architecture.md#open) 32: llama context 120k vs 160k, measure in M5.
 - [Open](architecture.md#open) 25: `llm` speaks OpenAI-compatible only, no Anthropic SSE.

@@ -149,12 +149,6 @@ pub const CAPABILITIES: &[Capability] = &[
         "crates/memory/src/curated.rs",
         "docs/curated-memory.md",
     ),
-    cap(
-        "observer",
-        "shipped",
-        "crates/memory/src/observer.rs",
-        "docs/observer.md",
-    ),
     cap("ctx", "shipped", "crates/bot/src/ctx.rs", "docs/ctx.md"),
     cap(
         "skills",

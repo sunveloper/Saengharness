@@ -1816,7 +1816,6 @@ Owner Q&A 2026-11-03 (job fd8180e6); answer from here when asked again.
   `display_name`, `wiring::harness_backends` and the `harness_models` store are gone (migration
   `DROP TABLE IF EXISTS harness_models`); every harness key resolves its model through
   `Models::backend_profile` (badge, `!model`, peak gate, `new_thread_model`), never `model.txt`.
-  The memory observer chain reads `[provider_*]` first ([observer](observer.md#api)).
 - Default pairs (2026-10-25; z.ai 2026-10-26): `deepseek`, `llamacpp`, `zai` + `glm53*`, `cc` live in `config.example.toml`
   (keyless); startup repair re-adds a missing one every boot ([config](config.md#providers-and-profiles-profilesrs)).
   No hardcoded profile constant left in `profiles.rs` (only names `DEEPSEEK`, `LLAMACPP`, `ZAI`, `GLM53FLASH`).

@@ -22,6 +22,14 @@ fn all_memory_migrations_apply_on_one_database() {
             .unwrap();
         assert_eq!(n, 1, "missing table {table}");
     }
+    let queue: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'memory_queue'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(queue, 0, "memory_queue must be dropped by the last step");
     drop(conn);
     // Reopen: no step runs twice.
     common::store::open(&path, &[memory::MIGRATIONS]).unwrap();

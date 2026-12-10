@@ -115,7 +115,7 @@ pub struct Catalog {
     pub default_profile: Option<String>,
 }
 
-/// The DeepSeek API host: a provider on it is the DeepSeek key for `!balance` and the observer.
+/// The DeepSeek API host: a provider on it is the DeepSeek key for `!balance`.
 pub const DEEPSEEK_HOST: &str = "api.deepseek.com";
 
 impl Catalog {

@@ -377,7 +377,7 @@ pub async fn handle_reaction(
         return None;
     };
     let ran = tokio::task::spawn_blocking(move || {
-        feed.queue().with(|c| {
+        feed.with(|c| {
             apply_reaction(
                 c,
                 reaction.user,

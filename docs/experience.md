@@ -35,7 +35,7 @@ Tests: `crates/memory/tests/experience*.rs`.
   `{"type":"meta","line":0,"data":{"json_lines":N,"source":"logs/job_<id>.stdout"}}`. No JSON
   line or missing log: no file, `Ok(0)`. Returns events written, meta excluded.
 - `last_tool_calls(traces_dir, job_id, n) -> Vec<ToolCall>`: newest `n` calls, oldest first;
-  observer gets `OBSERVATIONS_PER_TURN` (40). Reads flat `tool_call`/`tool_use` +
+  `obs::record_turn` gets `OBSERVATIONS_PER_TURN` (40). Reads flat `tool_call`/`tool_use` +
   `tool_result` events and `message.content` blocks. Result content lists flattened to text
   joined by `\n`. Input/response over `FIELD_MAX_CHARS` (8000 chars of compact JSON) become
   `{"raw": <first 8000>}`.

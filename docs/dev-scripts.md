@@ -823,7 +823,7 @@ cargo xtask check-tests-pass [--update-baseline] [--since <ref>]
 - Remeasured 2026-10-31 on main `1a8d201`, same nightly, all tests passing, after the repo-goal coverage push (S11.32–S11.81):
   common 81.0% (1463/1806), memory 89.5% (931/1040), harness 82.3% (1334/1620), bot 81.1% (7052/8699), saengharness 80.2% (69/86), xtask 81.4% (891/1095).
   Files with branches below 80%: common 17/43, memory 4/21, harness 8/27, bot 53/171, saengharness 1/2, xtask 6/21.
-  Lowest of the newly covered files: `bot/src/agy_api/mod.rs` 50% (15/30), `common/src/process/metrics.rs` 50% (2/4), `common/src/process/pty.rs` 57% (16/28), `bot/src/backends/claude_env.rs` 66% (21/32), `common/src/process/job.rs` 71% (24/34), `common/src/codegraph.rs` 71% (101/142), `memory/src/observer/claude.rs` 73% (22/30).
+  Lowest of the newly covered files: `bot/src/agy_api/mod.rs` 50% (15/30), `common/src/process/metrics.rs` 50% (2/4), `common/src/process/pty.rs` 57% (16/28), `bot/src/backends/claude_env.rs` 66% (21/32), `common/src/process/job.rs` 71% (24/34), `common/src/codegraph.rs` 71% (101/142).
   Test exes listed with `cargo +nightly test -p <pkg> --no-run --message-format=json` (field `executable`) instead of globbing `build/`. Per package: bot 223 s, saengharness 154 s, memory 107 s, harness 68 s, common 39 s, xtask 26 s; target dir 6.3 GB.
   Gotcha: the saengharness export also holds every workspace crate's files (0% from the root exe); keep only paths starting `src/`.
 - Lesson: `--branch` is unstable (`warning: --branch option is unstable`); gating on it would tie every commit to a pinned nightly and block 45 files - the repo goal queue can use the list instead.
@@ -1512,16 +1512,14 @@ saengharness [--config <file>] diag procs [--full]
 
 ## smoke-memory-feed
 - `cargo test --test all smoke_memory_feed:: -- --ignored --nocapture` (`tests/smoke_memory_feed.rs`).
-  Row S4.4. Costs one claude haiku turn plus observer calls (~17 s).
+  Row S4.4. Costs one claude haiku turn (no observer since 2026-12-10).
 - Needs: `claude` on PATH or env `CLAUDE_COMMAND`, logged in. Data dir = temp dir: never an installed bot's or `.dev\`.
 - Does: temp repo with a buggy `calc.py`; `claude -p --output-format stream-json --verbose
   --model haiku --allowedTools=Read <prompt>`; stdout to `job_s1.stdout`;
-  `TraceCapture::before_cleanup`; `Feed::after_turn`; observer from `build_links` drains the queue
-  with `run_one` until `None`.
-- Asserts: `traces/job_s1.jsonl` exists; >= 1 `observe` row queued; 1 `experience` row `done`;
-  queue counts 0/0/0; observations + summaries >= 1.
-- Output: `stream <bytes> bytes, <n> tool_use, queued observe <n>, steps [...], left p/r/f,
-  experience <n>, observations <n>, summaries <n>`.
+  `TraceCapture::before_cleanup`; `Feed::after_turn` (no marker: one raw observation).
+- Asserts: `traces/job_s1.jsonl` exists; >= 1 `tool_uses` row; 1 `experience` row `done`;
+  observations >= 1.
+- Output: `stream <bytes> bytes, <n> tool_use, tool_uses rows <n>, experience <n>, observations <n>, summaries <n>`.
 - Gotcha: `--allowedTools` is variadic; `--allowedTools Read <prompt>` swallows the prompt
   (claude answers with no tool call: `0 tool_use, queued observe 0`). Use `--allowedTools=Read`.
 - Real run 2026-10-22: pass, 1 tool_use, 1 observation.

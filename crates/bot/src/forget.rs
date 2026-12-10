@@ -1,6 +1,6 @@
 //! `!clear` forgets the thread's repo (owner, 2026-10-29): every row, file and backend
 //! conversation the bot keeps about that repo/folder goes, as if it was never read: LLM memory
-//! (observations, summaries, prompts, tool uses, the observer queue, curated repo memory and its
+//! (observations, summaries, prompts, tool uses, curated repo memory and its
 //! pending writes), experience + archive, the continuity registry, goal + history, gates,
 //! leases, preferences of scope repo/path, verify-green, carryover mute, kanban boards, traces,
 //! the codegraph db, and per thread that ever worked there: the session dir, transcript, tree
@@ -317,11 +317,6 @@ pub fn wipe_db(
             vec![&all, &sessions],
         )?;
         run(
-            "memory_queue",
-            "DELETE FROM memory_queue WHERE project IN ({}) OR session IN ({})",
-            vec![&all, &sessions],
-        )?;
-        run(
             "memory_pending",
             "DELETE FROM memory_pending WHERE repo_key IN ({})",
             vec![&all],
@@ -545,8 +540,6 @@ pub enum Refused {
 }
 
 /// The whole wipe for `repo` asked from `asking`; `busy(cid)` = a job runs there. Blocking.
-/// ponytail: an observer job already running for the repo may write its row after the wipe;
-/// the queue rows are gone, so it is at most one late observation. Upgrade: pause the queue.
 pub fn forget(
     places: &Places,
     repo: &str,

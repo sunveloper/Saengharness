@@ -184,7 +184,7 @@ pub trait RunBackend: Send + Sync {
         String::new()
     }
 
-    /// The memory feed (experience + observer queue); `None` = no feed.
+    /// The memory feed (experience + memory rows); `None` = no feed.
     fn feed(&self) -> Option<Arc<Feed>> {
         None
     }
@@ -4898,8 +4898,7 @@ impl Jobs {
             return;
         };
         let ids: Vec<u64> = ids.iter().map(|m| m.get()).collect();
-        feed.queue()
-            .with(|c| crate::feedback::record_reply_messages(c, id, cid, &ids, now()));
+        feed.with(|c| crate::feedback::record_reply_messages(c, id, cid, &ids, now()));
     }
 
     /// The owner gate store, for the gate card's router and reply wiring; `None` = no gates.

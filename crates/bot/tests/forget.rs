@@ -43,10 +43,6 @@ fn seed(conn: &Connection, repo: &str, cid: u64, job: &str) {
         &[&sid, &ident],
     );
     x(
-        "INSERT INTO memory_queue (kind, session, project, payload, created_at_epoch, updated_at_epoch) VALUES ('observe', ?1, ?2, '{}', 1, 1)",
-        &[&sid, &ident],
-    );
-    x(
         "INSERT INTO memory_pending (id, ts, target, repo_key, origin, summary, payload) VALUES (?1, 1, 'memory', ?2, 'o', 's', '{}')",
         &[&job, &ident],
     );
@@ -227,7 +223,6 @@ fn forget_wipes_every_trace_of_the_repo_and_keeps_the_rest() {
         ("summaries", "project"),
         ("user_prompts", "project"),
         ("sessions", "project"),
-        ("memory_queue", "project"),
         ("memory_pending", "repo_key"),
         ("registry_repos", "repo_key"),
         ("registry_turns", "repo_key"),

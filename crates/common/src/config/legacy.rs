@@ -54,14 +54,21 @@ pub const RETIRED_LEAD: [&str; 4] = [
     "SAENGHARNESS_SUB_FAILURE_CAP",
 ];
 
-/// True for a [`RETIRED`], [`RETIRED_SUB_AGENT`], [`RETIRED_LEAD`] or [`RETIRED_DEEPSEEK`] name,
-/// any case, old spellings included.
+/// Obsolete observer-LLM settings (docs/designs/obs-marker.md: the observer chain is deleted,
+/// turns record through the `SAENGHARNESS_OBS` marker): `[memory] llm_timeout_ms|observer_max_output_tokens`.
+/// Repair never adds them back; a leftover in `config.toml` is ignored (nothing reads it).
+pub const RETIRED_MEMORY: [&str; 2] =
+    ["MEMORY_LLM_TIMEOUT_MS", "MEMORY_OBSERVER_MAX_OUTPUT_TOKENS"];
+
+/// True for a [`RETIRED`], [`RETIRED_SUB_AGENT`], [`RETIRED_LEAD`], [`RETIRED_MEMORY`] or
+/// [`RETIRED_DEEPSEEK`] name, any case, old spellings included.
 pub fn retired(flat: &str) -> bool {
     let (flat, _) = resolve(&flat.to_ascii_uppercase());
     RETIRED
         .iter()
         .chain(&RETIRED_SUB_AGENT)
         .chain(&RETIRED_LEAD)
+        .chain(&RETIRED_MEMORY)
         .chain([&RETIRED_DEEPSEEK])
         .any(|r| r.eq_ignore_ascii_case(&flat))
 }

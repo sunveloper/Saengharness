@@ -353,7 +353,7 @@ async fn handle_reaction_drives_the_feed_store() {
         )
         .unwrap(),
     );
-    feed.queue().with(|c| {
+    feed.with(|c| {
         turn(c, "job-1", None);
         record_reply_messages(c, "job-1", 10, &[111], 1.0);
     });
@@ -367,7 +367,7 @@ async fn handle_reaction_drives_the_feed_store() {
         feedback::handle_reaction(Some(feed.clone()), Some(OWNER), reaction.clone()).await,
         Some(Outcome::Set(Feedback::Up))
     );
-    assert_eq!(feed.queue().with(|c| row(c, "job-1").0), Some(true));
+    assert_eq!(feed.with(|c| row(c, "job-1").0), Some(true));
     // No feed (memory off): nothing to mark.
     assert_eq!(
         feedback::handle_reaction(None, Some(OWNER), reaction).await,

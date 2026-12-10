@@ -19,8 +19,6 @@ use crate::search;
 pub const FIELD_MAX_CHARS: usize = 8000;
 /// Cap for a user prompt, in chars.
 pub const PROMPT_MAX_CHARS: usize = 4000;
-/// Cap for the last assistant message sent to the summarizer; applied by the observer, nothing stored here uses it.
-pub const MESSAGE_MAX_CHARS: usize = 12000;
 
 /// The memory crate's SQLite schema (in `saengharness.db`), for [`common::store::open`]. Each module
 /// owns a `SCHEMA` const; the lead appends it here when the module merges (forward-only).
@@ -31,12 +29,33 @@ pub const MIGRATIONS: common::store::Migrations = common::store::Migrations {
         crate::continuity::SCHEMA,
         crate::curated::SCHEMA,
         crate::store::SCHEMA,
-        crate::queue::SCHEMA,
+        QUEUE_SCHEMA_RETIRED,
         // Owner 2026-11-02: `!clear` held bot.db 75 s: every observation delete ran the
         // `ON DELETE SET NULL` check as a full `tool_uses` scan (45 s for 1,075 rows).
         crate::store::TOOL_USES_OBSERVATION_INDEX,
+        // The observer queue is gone (turns record straight through `obs::record_turn`).
+        DROP_MEMORY_QUEUE,
     ],
 };
+
+/// Step 5, frozen: the observer queue table as released; step 7 drops it. Never edit.
+const QUEUE_SCHEMA_RETIRED: &str = "
+CREATE TABLE memory_queue (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('observe', 'summarize', 'end')),
+    session TEXT NOT NULL,
+    project TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'running', 'failed')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    created_at_epoch INTEGER NOT NULL,
+    updated_at_epoch INTEGER NOT NULL
+);
+CREATE INDEX memory_queue_status ON memory_queue (status, session, id);
+";
+
+const DROP_MEMORY_QUEUE: &str = "DROP TABLE IF EXISTS memory_queue;";
 
 /// `tool_uses.observation_id` index: the observation delete's `ON DELETE SET NULL` check (with
 /// `foreign_keys=ON`) looks rows up by it; without it each deleted observation scans `tool_uses`.

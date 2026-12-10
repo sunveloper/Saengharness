@@ -2889,21 +2889,9 @@ async fn clear_sends_nothing_to_the_backend() {
     assert!(r.prompts().is_empty(), "{:?}", r.prompts());
 }
 
-/// `memory::MIGRATIONS` plus the observer queue table (the lead appends it to the real list),
-/// then `bot::MIGRATIONS` (feedback `reply_messages`), as `wiring::open_feed` opens it.
-const FEED_MIGRATIONS: &[common::store::Migrations] = &[
-    common::store::Migrations {
-        crate_name: "memory",
-        steps: &[
-            memory::experience::SCHEMA,
-            memory::continuity::SCHEMA,
-            memory::curated::SCHEMA,
-            memory::store::SCHEMA,
-            memory::queue::SCHEMA,
-        ],
-    },
-    bot::MIGRATIONS,
-];
+/// `memory::MIGRATIONS` then `bot::MIGRATIONS` (feedback `reply_messages`), as
+/// `wiring::open_feed` opens it.
+const FEED_MIGRATIONS: &[common::store::Migrations] = &[memory::MIGRATIONS, bot::MIGRATIONS];
 
 fn with_feed(r: &Rig) -> Arc<Feed> {
     let dir = r.tmp.path();
@@ -2921,8 +2909,7 @@ fn with_feed(r: &Rig) -> Arc<Feed> {
 }
 
 fn feed_count(feed: &Feed, sql: &str) -> i64 {
-    feed.queue()
-        .with(|c| c.query_row(sql, [], |row| row.get(0)).unwrap())
+    feed.with(|c| c.query_row(sql, [], |row| row.get(0)).unwrap())
 }
 
 /// ROADMAP §4 v2 auto-improve (owner gate A, 2026-11-23): the thread's pinned skills land on the
@@ -2934,7 +2921,7 @@ async fn a_finished_job_records_the_threads_pinned_skills() {
     *r.backend.skills.lock().unwrap() = Some(vec!["rust-review".to_owned()]);
     r.jobs.start(job("fix the parser", Some(900)), 0);
     settle(&r.jobs).await;
-    let skills: Option<String> = feed.queue().with(|c| {
+    let skills: Option<String> = feed.with(|c| {
         c.query_row("SELECT active_skills FROM experience", [], |row| row.get(0))
             .unwrap()
     });
@@ -2954,7 +2941,6 @@ async fn a_finished_job_records_experience_and_stores_its_turn_without_a_queue_r
         ),
         1
     );
-    assert_eq!(feed_count(&feed, "SELECT COUNT(*) FROM memory_queue"), 0);
     assert_eq!(feed_count(&feed, "SELECT COUNT(*) FROM user_prompts"), 1);
     // The continuity registry mirrors the same turn (`session_registry.record_turn`).
     assert_eq!(
@@ -4740,9 +4726,9 @@ async fn the_suite_gate_line_ignores_the_resume_condition_of_a_gate_resumed_prom
 }
 
 /// ROADMAP §4: a feedback ask is about the harness, not the work: it leaves no experience row and
-/// queues no observer, while an owner turn in the same rig still does.
+/// records no observation, while an owner turn in the same rig still does.
 #[tokio::test]
-async fn a_feedback_turn_records_no_experience_and_queues_no_observer() {
+async fn a_feedback_turn_records_no_experience_and_no_observation() {
     let r = rig(&[
         "ok
 <llm_feedback>{\"items\":[{\"kind\":\"tool\",\"text\":\"slow\"}]}</llm_feedback>",
@@ -4758,9 +4744,9 @@ async fn a_feedback_turn_records_no_experience_and_queues_no_observer() {
         "the ask is no experience"
     );
     assert_eq!(
-        rows("SELECT COUNT(*) FROM memory_queue"),
+        rows("SELECT COUNT(*) FROM observations"),
         0,
-        "nor an observer job"
+        "nor an observation"
     );
     r.jobs.start(job("fix the parser", Some(901)), 0);
     settle(&r.jobs).await;

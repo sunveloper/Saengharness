@@ -267,7 +267,6 @@ fn fields_and_prompts_are_capped_by_chars() {
         )
         .unwrap();
     assert_eq!(n as usize, store::PROMPT_MAX_CHARS);
-    assert_eq!(store::MESSAGE_MAX_CHARS, 12000);
 }
 
 #[test]

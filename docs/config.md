@@ -197,7 +197,7 @@
   retained `hooks::subagent_env` ([ctx](ctx.md#mcp-sub-agent-mcp_subagentrs)).
 - `ANVIL_PEAK_CONFIRM` (`[anvil] peak_confirm`), default on: the global switch of the per-provider peak gate (`peak::SETTING`, [dispatch](dispatch.md#peak-gate)). example `true`.
 - `ANVIL_AUTO_INSTALL_GIT_BASH` (`[anvil] auto_install_git_bash`), default on: bot boot installs Git for Windows headless with winget (`install -e --id Git.Git --silent --accept-package-agreements --accept-source-agreements --disable-interactivity`) when Windows has no Git Bash and `SAENGHARNESS_GIT_BASH_PATH` is unset (`bot::git_bash_install::ensure_git_bash`: one background attempt per bot process, never in a turn; INFO `op=git_bash.install`, [harness shell](harness.md#shell)). `false` = never install.
-- DeepSeek key (owner, 2026-10-26): only `[provider_deepseek] api_key` (any `[provider_*]` on `api.deepseek.com`; `bot::profiles::deepseek_key`) — harness turns, `!balance` ([dispatch](dispatch.md#balance)), observer tier. No key = `!balance` answers `balance::NO_KEY_TEXT`, no API call. Top-level `DEEPSEEK_API_KEY` is retired (`legacy::RETIRED_DEEPSEEK`).
+- DeepSeek key (owner, 2026-10-26): only `[provider_deepseek] api_key` (any `[provider_*]` on `api.deepseek.com`; `bot::profiles::deepseek_key`) — harness turns, `!balance` ([dispatch](dispatch.md#balance)). No key = `!balance` answers `balance::NO_KEY_TEXT`, no API call. Top-level `DEEPSEEK_API_KEY` is retired (`legacy::RETIRED_DEEPSEEK`).
 - These readers exist; boot does not call them yet (M3.10 wiring).
 - Tests: `crates/bot/tests/lifecycle.rs` ([lifecycle](lifecycle.md#tests)); claude settings: `claude_main_account.rs`, `claude_warmup.rs`, `session_limit.rs`.
 

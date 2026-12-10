@@ -1163,6 +1163,7 @@ this page is only for what bites every task. Append; correct a fact only with "(
   `no Codex CLI login at ~\.codex\auth.json` (machine not signed in: `!codex login`).
 
 ## tokio `spawn_blocking` cancelled at shutdown panicked the memory queue (2026-12-08)
+- Note (2026-12-10): the queue and observer were removed ([obs-marker](designs/obs-marker.md)); the lesson stands for any `spawn_blocking` task.
 - Symptom: `panic: memory-feed: DB task cancelled: task N was cancelled` at `crates/memory/src/queue.rs:210`,
   then ERROR `memory-feed: row panicked`, right after `update: swapped` / `lifecycle: restart reason=update`.
 - Root cause (confirmed from the log order): an observer reply landed after `boot: shutdown`; `Queue::db`'s

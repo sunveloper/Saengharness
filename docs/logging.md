@@ -96,7 +96,7 @@ feature doc lists its own lines under `## Log lines`.
   `claude-account`, `claude-usage`, `session-limit`, `agy`, `ctx`, `mcp`, `hook`, `runner`,
   `watch`, `progress`, `clear`, `session`, `transcript`, `rules`, `thread-name`, `dashboard`,
   `out`, `outbox`, `edit-queue`, `router`, `card`, `attachments`, `config`, `store`, `process`,
-  `llm`, `experience`, `continuity`, `registry`, `repo-identity`, `memory`, `memory-store`, `codegraph`, `observer`, `memory-api`, `read-gate`, `memory-search`, `memory-inject`, `memory-feed`, `feature-usage`, `craft`, `post-turn`, `llm-feedback`, `explorer`, `capabilities`, `state_sync`,
+  `llm`, `experience`, `continuity`, `registry`, `repo-identity`, `memory`, `memory-store`, `codegraph`, `memory-api`, `read-gate`, `memory-search`, `memory-inject`, `memory-feed`, `feature-usage`, `craft`, `post-turn`, `llm-feedback`, `explorer`, `capabilities`, `state_sync`,
   `rule check`, `rule hook`, `eval`, `eval-ui`, `eval-host`, `goal`, `learning`, `skills`, `hook`,
   `repo-identity`. Harness (`crates/harness`, own `crate::log::Logger`, not `tracing`): `prompt`,
   `skill`, `terminal`, `ask_user`, `read_files`, `glob`, `code_search`.

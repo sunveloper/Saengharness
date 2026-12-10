@@ -24,7 +24,7 @@
   - `vendors/craft-anything-patched` -> storytold/craft-anything, MIT OR Apache-2.0, `licenses/craft-anything-MIT.txt` + `licenses/craft-anything-APACHE.txt`.
   - `token-efficiency` (prompt rules, no skill dir) -> undefdev/token-efficiency, MIT, `licenses/token-efficiency.txt`.
 - Code adapted into this repo's Rust crates (translated from TypeScript / Python and modified) -> upstream, SPDX, licence file; one section each at the end of this page. Every file from an Apache-2.0 upstream says so in its first line (licence section 4(b)); keep that line, and add it to a new file adapted from one:
-  - memory observer, store and search -> thedotmack/claude-mem, Apache-2.0, `licenses/claude-mem.txt` + `licenses/claude-mem-NOTICE.txt`.
+  - memory store and search -> thedotmack/claude-mem, Apache-2.0, `licenses/claude-mem.txt` + `licenses/claude-mem-NOTICE.txt`.
   - in-process harness and LLM client -> CodebuffAI/freebuff (formerly codebuff), Apache-2.0, `licenses/codebuff.txt` + `licenses/codebuff-NOTICE.txt`.
   - subscription API proxies -> cheaper-inference/OmniRoute (formerly diegosouzapw/OmniRoute), MIT, `licenses/omniroute.txt` (text of the adapted commit, not `main`).
   - computer use, curated memory -> NousResearch/hermes-agent, MIT, `licenses/hermes-agent.txt` (text of the adapted commit, not `main`).
@@ -282,7 +282,7 @@ SOFTWARE.
 - License: Apache License 2.0, full text `licenses/claude-mem.txt`; upstream `NOTICE` (Copyright 2026 Alex Newman) `licenses/claude-mem-NOTICE.txt`.
 - Rule: adapt only from upstream `36b0929f` (2026-05-08) or later, the Apache-2.0 versions.
 - Reviewed up to: `19472b6abfe79a308849ae102cc9cfa4d8c25eb5` (`main`, 2026-12-10; release tag `v17.3.2` = `295342a8`). Baseline pin only: nothing was diffed or ported at this commit (the original port recorded no commit). Next review: `git diff 19472b6a..<new>` on upstream, port what is worth it, then bump this line with the date and what was taken.
-- Used in: translated from TypeScript to Rust and modified: `crates/memory/src/{inject,lookup,mem_search,queue,search,store}.rs`, `crates/memory/src/store/privacy.rs`, `crates/memory/src/observer/{classify,mode,parse,prompts}.rs`, `crates/bot/src/memory_feed.rs`, `crates/memory/tests/{mem_search,observer_classify,observer_parse,observer_prompts}.rs`.
+- Used in: translated from TypeScript to Rust and modified: `crates/memory/src/{inject,lookup,mem_search,search,store}.rs`, `crates/memory/src/store/privacy.rs`, `crates/bot/src/memory_feed.rs`, `crates/memory/tests/mem_search.rs`.
 
 ## CodebuffAI/freebuff (Codebuff)
 - Source: https://github.com/CodebuffAI/freebuff (formerly `CodebuffAI/codebuff`; `agents/`, `common/src/`, `packages/agent-runtime/src/`, `packages/llm-providers/src/`, `sdk/src/`); adapted commit not recorded, licence texts from `08e6e90f`.

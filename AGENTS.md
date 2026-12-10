@@ -77,8 +77,9 @@ line endings, hook output, coverage seams); add a lesson there when one bites yo
   tool. Exception: craft-anything stays our patched fork in `vendors/craft-anything-patched/`
   (upstream 0.6.1 + AES-key / decrypt patches), updated by hand only; never replace it with upstream.
 - Repo memory stays native (owner, 2026-12-10; replaces the 2026-12-09 MCP rule, design
-  [claude-mem-mcp](docs/designs/claude-mem-mcp.md) rejected): observer, store, search and
-  `mem_search` in `crates/memory` are ours to extend and fix. Upstream
+  [claude-mem-mcp](docs/designs/claude-mem-mcp.md) rejected): capture (the same-turn
+  `SAENGHARNESS_OBS` marker, no observer LLM), store, search and `mem_search` in `crates/memory`
+  are ours to extend and fix. Upstream
   [thedotmack/claude-mem](https://github.com/thedotmack/claude-mem) is a reference only: pick
   single features or logic worth having, never aim for parity, never vendor or run it. Every
   review of upstream records the upstream commit it diffed up to in

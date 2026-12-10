@@ -6,19 +6,8 @@ use std::path::Path;
 use bot::memory_feed::{Feed, FinishedTurn, TraceCapture};
 use bot::runner::RunHooks;
 use common::store::Migrations;
-use memory::queue;
 
-/// `memory::MIGRATIONS` plus the queue table (the lead appends it to the real list).
-pub const MIGRATIONS: &[Migrations] = &[Migrations {
-    crate_name: "memory",
-    steps: &[
-        memory::experience::SCHEMA,
-        memory::continuity::SCHEMA,
-        memory::curated::SCHEMA,
-        memory::store::SCHEMA,
-        queue::SCHEMA,
-    ],
-}];
+pub const MIGRATIONS: &[Migrations] = &[memory::MIGRATIONS];
 
 const STDOUT: &str = r#"{"type":"system","subtype":"init"}
 {"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}
@@ -57,8 +46,7 @@ fn turn<'a>(job_id: &'a str, error: bool) -> FinishedTurn<'a> {
 }
 
 fn count(feed: &Feed, sql: &str) -> i64 {
-    feed.queue()
-        .with(|c| c.query_row(sql, [], |r| r.get(0)).unwrap())
+    feed.with(|c| c.query_row(sql, [], |r| r.get(0)).unwrap())
 }
 
 #[test]
@@ -88,7 +76,14 @@ fn trace_capture_then_turn_stores_one_raw_record() {
         "one raw record per turn"
     );
     assert_eq!(count(&feed, "SELECT COUNT(*) FROM tool_uses"), 2);
-    assert_eq!(count(&feed, "SELECT COUNT(*) FROM memory_queue"), 0);
+    assert_eq!(
+        count(
+            &feed,
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'memory_queue'"
+        ),
+        0,
+        "the queue table is gone after migration"
+    );
     assert_eq!(count(&feed, "SELECT COUNT(*) FROM user_prompts"), 1);
 }
 
@@ -110,7 +105,14 @@ fn a_valid_marker_stores_one_observation_and_a_summary() {
         1
     );
     assert_eq!(count(&feed, "SELECT COUNT(*) FROM summaries"), 1);
-    assert_eq!(count(&feed, "SELECT COUNT(*) FROM memory_queue"), 0);
+    assert_eq!(
+        count(
+            &feed,
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'memory_queue'"
+        ),
+        0,
+        "the queue table is gone after migration"
+    );
 }
 
 /// ROADMAP §4 v2 auto-improve (owner gate A, 2026-11-23): the thread's pinned skills reach the
@@ -122,7 +124,7 @@ fn the_threads_active_skills_reach_the_experience_row() {
     let mut t = turn("j3", true);
     t.state.active_skills = Some(vec!["rust-review".to_owned()]);
     feed.after_turn(&t);
-    let skills: Option<String> = feed.queue().with(|c| {
+    let skills: Option<String> = feed.with(|c| {
         c.query_row(
             "SELECT active_skills FROM experience WHERE job_id = 'j3'",
             [],
@@ -155,7 +157,14 @@ fn error_turn_still_feeds_and_no_job_captures_nothing() {
         ),
         1
     );
-    assert_eq!(count(&feed, "SELECT COUNT(*) FROM memory_queue"), 0);
+    assert_eq!(
+        count(
+            &feed,
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'memory_queue'"
+        ),
+        0,
+        "the queue table is gone after migration"
+    );
 }
 
 #[test]
@@ -185,5 +194,12 @@ fn end_channel_completes_open_sessions_without_a_queue_row() {
         ),
         1
     );
-    assert_eq!(count(&feed, "SELECT COUNT(*) FROM memory_queue"), 0);
+    assert_eq!(
+        count(
+            &feed,
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'memory_queue'"
+        ),
+        0,
+        "the queue table is gone after migration"
+    );
 }

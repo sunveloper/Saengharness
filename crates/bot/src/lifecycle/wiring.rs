@@ -281,12 +281,7 @@ pub fn build(env: Env) -> Result<Wiring, super::BootError> {
         "memory-inject: disabled"
     )
     .map(Arc::new);
-    // The observer's claude link bills the account new threads get, read per call.
-    let observer_account: memory::observer::AccountEnv = {
-        let accounts = accounts.clone();
-        Arc::new(move || accounts.env_for(&accounts.effective_dir()))
-    };
-    let (feed, feed_loops) = open_feed(&settings, &db, &data_dir, &exe, &home, observer_account);
+    let (feed, feed_loops) = open_feed(&settings, &db, &data_dir);
     let gates = Arc::new(crate::gate::GateStore::new(open()?));
     let skills = Arc::new(
         crate::skills::Skills::new(Some(data_dir.join("skills")), open()?)
@@ -874,15 +869,11 @@ pub fn build(env: Env) -> Result<Wiring, super::BootError> {
     })
 }
 
-/// The memory feed and its loops; a feed that cannot open (no queue table yet) or an observer
-/// chain that cannot build only logs: turns run without it.
+/// The memory feed and its loops; a feed that cannot open only logs: turns run without it.
 fn open_feed(
     settings: &Settings,
     db: &std::path::Path,
     data_dir: &std::path::Path,
-    exe: &std::path::Path,
-    home: &std::path::Path,
-    account: memory::observer::AccountEnv,
 ) -> (Option<Arc<Feed>>, Vec<super::BootLoop>) {
     let feed = match Feed::open(
         db,
@@ -896,23 +887,6 @@ fn open_feed(
             return (None, Vec::new());
         }
     };
-    let inputs = backends::program_inputs(settings, exe.parent(), Some(home));
-    let observer = match memory::observer::build_links(
-        settings,
-        &inputs,
-        &data_dir.join("observer"),
-        account,
-    ) {
-        Ok(links) => Some(memory::observer::Observer::new(
-            links,
-            Arc::new(memory::observer::SystemClock),
-            memory::observer::ObserverConfig::from_settings(settings),
-        )),
-        Err(error) => {
-            tracing::warn!(%error, reason = "observer chain not built", "memory-feed: workers off");
-            None
-        }
-    };
-    let loops = memory_feed::loops(&feed, observer, settings);
+    let loops = memory_feed::loops(&feed, settings);
     (Some(feed), loops)
 }

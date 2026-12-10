@@ -1,20 +1,18 @@
 //! Live smoke: the memory feed end to end. A real claude haiku turn's stdout becomes the job
-//! trace (`TraceCapture`), `Feed::after_turn` records experience and queues observer rows, and
-//! the real observer chain (`build_links`: claude CLI first) drains the queue into observations
-//! and summaries. Data dir is a temp dir: the feed never opens a DB outside it.
+//! trace (`TraceCapture`), `Feed::after_turn` records experience and, with no
+//! `SAENGHARNESS_OBS` marker, one raw observation (`memory::obs::record_turn`, no observer LLM).
+//! Data dir is a temp dir: the feed never opens a DB outside it.
 //! Needs `claude` on PATH (or env `CLAUDE_COMMAND`) and a logged-in account; costs one haiku
-//! turn plus the observer calls. Run: `cargo test --test all smoke_memory_feed:: -- --ignored
+//! turn. Run: `cargo test --test all smoke_memory_feed:: -- --ignored
 //! --nocapture` (docs/dev-scripts.md#smoke).
 
 use std::io::Read;
 use std::process::Stdio;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bot::memory_feed::{Feed, FinishedTurn, TraceCapture};
 use bot::runner::RunHooks;
 use common::process::{ConsoleMode, Program, ProgramInputs, SpawnSpec, std_command};
-use memory::observer::{Observer, ObserverConfig, SystemClock, build_links};
 
 const TIMEOUT: Duration = Duration::from_secs(300);
 const PROMPT: &str = "Read calc.py with the Read tool, then say in one sentence what bug \
@@ -65,13 +63,12 @@ fn claude_turn(inputs: &ProgramInputs, repo: &std::path::Path) -> String {
 }
 
 fn count(feed: &Feed, sql: &str) -> i64 {
-    feed.queue()
-        .with(|c| c.query_row(sql, [], |r| r.get(0)).unwrap())
+    feed.with(|c| c.query_row(sql, [], |r| r.get(0)).unwrap())
 }
 
 #[test]
 #[ignore = "live: real claude CLI + account; run with --ignored"]
-fn real_turn_feeds_experience_and_the_observer_drains_into_observations() {
+fn real_turn_feeds_experience_and_records_its_observation() {
     let tmp = tempfile::tempdir().unwrap();
     let (repo, data) = (tmp.path().join("repo"), tmp.path().join("data"));
     for dir in [&repo, &data] {
@@ -127,39 +124,10 @@ fn real_turn_feeds_experience_and_the_observer_drains_into_observations() {
         verified: None,
         state: Default::default(),
         tokens: tokens.clone(),
+        obs: memory::obs::Obs::Missing,
     });
-    let queued = count(
-        &feed,
-        "SELECT COUNT(*) FROM memory_queue WHERE kind = 'observe'",
-    );
+    let tool_uses = count(&feed, "SELECT COUNT(*) FROM tool_uses");
 
-    // `~/.claude` (account 1 has no env), as the bot's `env_for` gives it.
-    let links = build_links(
-        &settings,
-        &inputs,
-        &data.join("observer"),
-        Arc::new(Vec::new),
-    )
-    .unwrap();
-    let observer = Observer::new(
-        links,
-        Arc::new(SystemClock),
-        ObserverConfig::from_settings(&settings),
-    );
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let steps = rt.block_on(async {
-        let (start, mut steps) = (Instant::now(), Vec::new());
-        while let Some(step) = feed.queue().run_one(&observer).await.unwrap() {
-            steps.push(format!("{step:?}"));
-            assert!(
-                start.elapsed() < TIMEOUT * 2,
-                "queue not drained: {steps:?}"
-            );
-        }
-        steps
-    });
-
-    let (pending, running, failed) = feed.queue().counts().unwrap();
     let experience = count(
         &feed,
         "SELECT COUNT(*) FROM experience WHERE status = 'done' \
@@ -172,7 +140,7 @@ fn real_turn_feeds_experience_and_the_observer_drains_into_observations() {
     let observations = count(&feed, "SELECT COUNT(*) FROM observations");
     let summaries = count(&feed, "SELECT COUNT(*) FROM summaries");
     let report = format!(
-        "stream {} bytes, {} tool_use, queued observe {queued}, steps {steps:?}, left {pending}/{running}/{failed}, \
+        "stream {} bytes, {} tool_use, tool_uses rows {tool_uses}, \
          experience {experience}, registry {registry}, tokens {tokens}, observations {observations}, summaries {summaries}",
         stream.len(),
         stream.matches("\"tool_use\"").count()
@@ -182,50 +150,8 @@ fn real_turn_feeds_experience_and_the_observer_drains_into_observations() {
         feed.traces_dir().join("job_s1.jsonl").is_file(),
         "no trace: {report}"
     );
-    assert!(queued >= 1, "trace held no tool call: {report}");
+    assert!(tool_uses >= 1, "trace held no tool call: {report}");
     assert_eq!((experience, registry), (1, 1), "{report}");
-    assert_eq!((pending, running, failed), (0, 0, 0), "{report}");
-    assert!(
-        observations + summaries >= 1,
-        "observer stored nothing: {report}"
-    );
-}
-
-/// 2026-10-27: the observer's claude link runs on the account its env names (the bot hands
-/// `Accounts::env_for(effective_dir)`), not on `~/.claude`. One real haiku call on the first
-/// `~/.claude-N` with credentials; that dir's `.claude.json` (rewritten by every CLI run) must
-/// move. Run: `cargo test --test all smoke_memory_feed::the_observer -- --ignored --nocapture`.
-#[test]
-#[ignore = "live: real claude CLI + a ~/.claude-N account; run with --ignored"]
-fn the_observer_claude_link_runs_on_the_account_it_is_handed() {
-    use memory::observer::{ClaudeLink, Link};
-    let home = std::path::PathBuf::from(std::env::var("USERPROFILE").expect("USERPROFILE"));
-    let dir = (2..30)
-        .map(|n| home.join(format!(".claude-{n}")))
-        .find(|d| d.join(".credentials.json").is_file())
-        .expect("a ~/.claude-N account with credentials");
-    let state = dir.join(".claude.json");
-    let before = std::fs::metadata(&state).and_then(|m| m.modified()).ok();
-    let tmp = tempfile::tempdir().unwrap();
-    let inputs = ProgramInputs {
-        claude_command: std::env::var("CLAUDE_COMMAND").ok(),
-        ..ProgramInputs::default()
-    };
-    let env = vec![(
-        "CLAUDE_CONFIG_DIR".to_string(),
-        dir.to_string_lossy().into_owned(),
-    )];
-    let link = ClaudeLink::new(inputs, tmp.path(), TIMEOUT, Arc::new(move || env.clone())).unwrap();
-    let started = Instant::now();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let out = rt.block_on(link.call("Reply with the single word PONG.", "ping"));
-    let after = std::fs::metadata(&state).and_then(|m| m.modified()).ok();
-    println!(
-        "account {} ({:.1} s): {out:?}; .claude.json {before:?} -> {after:?}",
-        dir.display(),
-        started.elapsed().as_secs_f64()
-    );
-    let text = out.expect("observer claude call");
-    assert!(text.to_uppercase().contains("PONG"), "{text}");
-    assert!(after > before, "the CLI did not run on {}", dir.display());
+    // Missing marker + >= 1 tool call = one raw record, no summary.
+    assert!(observations >= 1, "no raw observation: {report}");
 }

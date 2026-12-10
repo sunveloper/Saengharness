@@ -45,7 +45,7 @@
 - Wall clock: `common::clock::{secs_i64, secs_f64, millis_i64}` (+ `since_epoch(SystemTime)`, the tested seam). A clock before 1970 reads 0, overflow saturates at `i64::MAX`. New code calls these; never a private `SystemTime::now().duration_since(UNIX_EPOCH)` copy. Not for: injectable clocks (trait `fn now(&self)`, `Peak.now`), monotonic `Instant`, local-time chrono reads (`report::now`), nanosecond temp names. Tests: `common::clock::*`; smoke S11.243.
 - Store connection: `common::store::Db` (`Db::new(conn)`, `Db::open(path, &[Migrations])`, `conn()` = poison-tolerant `MutexGuard<Connection>`, held until dropped). Every store struct holds a `Db`, never its own `Mutex<Connection>` + private `conn()`. Not for: a store that must fail on a poisoned lock (`claude::account::Accounts` panics, `report::Daily` reads poison as "not used" / logs `state lock poisoned`). Tests: `store_migrations::db_*`; smoke S11.245. Detail: [store](store.md#shared-connection-db).
 - Text clip: `common::text` (`crates/common/src/text.rs`), limits in chars, never splits one. `clip_chars(t, n)` first n (`&str`); `clip_tail(t, n)` last n (0 = empty); `clip_with(t, n, marker)` first n + marker only when cut (result can exceed n); `clip_fit(t, n)` <= n in all, first n-1 + `…`; `clip_utf16(t, units)` prefix within UTF-16 units (Discord counts). New code calls these; never a private `chars().take(n)` / `char_indices().nth(n)` copy. Not for: byte limits (`str::floor_char_boundary`), head+tail middle cuts, line-aware tails. Tests: `common/tests/text.rs`; smoke S11.244.
-- Not on the shared helpers (2026-11-23 audit; why): text clip, 14 of 57 private clips: byte cuts terminal `cut`, mem_search `short_text`, craft/out/ctx (byte limit); head+tail middle cuts compact `truncate_long_text`, rollover sections, live_progress `truncate_line`, error_webhook `cut_head`, observer `truncate_field`; line-aware live_progress `tail_text`; rule_check `last_chars` (offset scan); mcp_memory (in-place `String::truncate`); inline `chars().take(n)` in expressions. Store: `claude::account::Accounts`, `report::Daily` (poison rules above). Components: `out.rs` test-only `row()` (the ✖ fixture). Not worth merging: timers (`scheduler.rs`, `lifecycle.rs`, `exit_trace.rs`; other `tick`s are pure state machines), owner-facing strings (few repeats).
+- Not on the shared helpers (2026-11-23 audit; why): text clip, 14 of 57 private clips: byte cuts terminal `cut`, mem_search `short_text`, craft/out/ctx (byte limit); head+tail middle cuts compact `truncate_long_text`, rollover sections, live_progress `truncate_line`, error_webhook `cut_head`, ; line-aware live_progress `tail_text`; rule_check `last_chars` (offset scan); mcp_memory (in-place `String::truncate`); inline `chars().take(n)` in expressions. Store: `claude::account::Accounts`, `report::Daily` (poison rules above). Components: `out.rs` test-only `row()` (the ✖ fixture). Not worth merging: timers (`scheduler.rs`, `lifecycle.rs`, `exit_trace.rs`; other `tick`s are pure state machines), owner-facing strings (few repeats).
 - Discord components: `bot::components::{button, row, select, multi_select, option}` (`crates/bot/src/components.rs`). `button(custom_id, label, emoji: Option<&str>, style, disabled)`; `select` = text select, exactly one value, not wrapped in a row; `multi_select` = 0..=n values. Per-card `fn button`/`select` stay only as thin adapters over these where they add the card's `PREFIX{KIND}:` id or row wrap. Not for: link buttons (`url`), V2 `Container`/`Section`/`TextDisplay` (`cards::text_display`), selects with `default_values`. Guard: golden pins `crates/bot/tests/fixtures/components/*.json` (`components::pin_*`, `pin_the_*` in explorer/terminal/dashboard/prompt_eval_ui tests); a change to a card's wire shape fails them; rerecord on purpose with `COMPONENTS_BLESS=1`. Smoke S11.243 posts a card built from them and reads it back.
 
 ## Process model
@@ -243,7 +243,7 @@
 - CLI `saengharness harness run --headless --session-id --session-dir --agent --model --cwd --json [--force-new]`, prompt on stdin; exit codes OK 0, INTERNAL 1, USAGE 2, SESSION_CORRUPT 3, RUN_FAILED 4.
 - JSON-lines events: start, error, tool_call, tool_result, text, finish, subagent_*, reasoning_delta, ask_user, reasoning_chunk, usage, run_result; stderr lines `[ISO] [harness:<level>]`; `SAENGHARNESS_USAGE{…}` and `SAENGHARNESS_USAGE_LIVE{…}` every 5 s.
 - Variants (M10.3): all run agent `base3`; each sends a built-in profile env (`SAENGHARNESS_LLM_BASE_URL`, `SAENGHARNESS_LLM_API_KEY`, `SAENGHARNESS_CONTEXT_TOKENS`): `harness` = DeepSeek (`DEEPSEEK_API_KEY`); llama.cpp at `[llamacpp] base_url`, no key, context 120k vs 160k (Open 32); z.ai glm (since M10.4d: profiles `llamacpp` / `openai`, [harness](harness.md#profiles)); extra env for memory, log, rg ([runner](runner.md#backends)).
-- Shared `common::llm` client (DeepSeek, z.ai, llama.cpp), also used by the memory observer; wire rules: reasoning_content, `<think>` routing (`ThinkTagStream`, applied by the caller; [llm.md](llm.md)), merged assistant messages, cache-hit tokens; OpenRouter, Ollama and the hosted harness provider dropped.
+- Shared `common::llm` client (DeepSeek, z.ai, llama.cpp), (the memory observer that used it was removed 2026-12-10); wire rules: reasoning_content, `<think>` routing (`ThinkTagStream`, applied by the caller; [llm.md](llm.md)), merged assistant messages, cache-hit tokens; OpenRouter, Ollama and the hosted harness provider dropped.
 - Guards: LLM_MAX_TOKENS 131072, request 172800 s, idle 280 s, reasoning 262144, repeat 50, non-stream 131072; a guard trip is non-retryable; SDK retry ×2 (`maxRetries` default; the agent step passes 3); stream recovery ≤3 (loop lands with the harness step; `common::llm` has only the classifiers); 408/429/5xx delay min(10000, retryAfter ?? …).
 - Agent base3: 2000 steps + STEP_WARNING; auto-resume ≤50; token estimate o200k ×1.35, image 1600, +8 per message.
 - Compaction: CHARS_PER_TOKEN 3, budgets 20k/50k, tail 0.16, summary 0.25; triggers over max, or after a gap >30 min at ≥140k.
@@ -259,8 +259,7 @@
 - Feed: after record_experience, for every backend, the last 40 tool calls from `traces/job_<id>.jsonl`; init → observations → summarize; session end at rollover and thread close.
 - Memory session id `saengharness-{channel}-{sha1(normcase(project).lower())[:12]}`; project `git:<host>/<owner>/<repo>`, else `path:<normcase>`; caps: field 8000, prompt 4000, message 12000.
 - Privacy: private tags + `memory-context` stripped; redaction and the bearer always on; `MEMORY_SKIP_TOOLS`.
-- Observer chain: claude haiku locked down (S5.1 argv; no `--bare`), then DeepSeek `deepseek-flash`, then z.ai `glm-5.3-flash`; a failing link pauses 5 min (15 min on auth errors).
-- Observer prompts `code.json` + `prompts.ts` verbatim; XML observation/summary/skip_summary; malformed output → ask once, then drop; retry 2, concurrency 2, queue in SQLite.
+- Capture (2026-12-10): no observer LLM; the turn's `SAENGHARNESS_OBS` marker is stored directly (`memory::obs::record_turn`, [memory-feed](memory-feed.md)).
 - Schema: sessions, observations, summaries, user_prompts, tool_uses, obs_files.
 - Search: FTS5 unicode61 + trigram + word shadow, ICU4X dictionary segmentation for Thai at index and query time, RRF k=60, <3 chars via LIKE, no Chroma (spikes.md S3, S4).
 - Inject block `# [project] recent context, …` + `Format: ID TIME TYPE TITLE`, ≤10000 chars / 20 observations; welcome hint + work state on; last summary/message off.
@@ -311,7 +310,7 @@
 
 ### Design notes (sec4)
 1. Worker-down paths gone.
-2. Observer queue survives a crash.
+2. Observer queue survives a crash (queue removed 2026-12-10).
 3. New schema, no Chroma.
 4. ICU4X instead of Intl.Segmenter.
 5. `obs_files` table.
@@ -426,7 +425,7 @@ usage_dashboard_channel_id = ""
 
 ## Spikes
 - Results and binding rules: [spikes.md](spikes.md). S1, S2, S3, S4, S5.1, S5.2, S6, S7 PASS.
-- Binding per milestone: S3 store (M1), S4 Thai search (M4), S5.1 observer (M4), S6 tree-sitter-python codegraph (M4), S7 ConPTY (M8).
+- Binding per milestone: S3 store (M1), S4 Thai search (M4), S5.1 observer (M4, removed 2026-12-10), S6 tree-sitter-python codegraph (M4), S7 ConPTY (M8).
 - `spikes/` is throwaway and never committed; fixtures taken from it are redacted into `tests/fixtures/`.
 
 ## Trackers
@@ -441,7 +440,7 @@ usage_dashboard_channel_id = ""
 - M1 common + xtask (~6k lines, ~2 days, no live check): config precedence + embed; aliases + config migrate; tracing/redact/error_webhook v4; SQLite + schema_version; spawn + `Program`; lock, Job Object, Win32 tree kill; `common::llm`; xtask test/changes/check-runtime.
 - M2 Discord core (~10k, ~4 days, test channel): twilight; `out` (redact, chunk 1900, no ephemeral); router + cards + guard; dispatch + shorthand + fuzzy + retired.rs; `!help`, dashboard, thread naming, attachments, edit queue, outbox, delete button, ActionCard; hidden console, lock, breakaway restart; start purge; idle delete >3 days; own-channel test before the first live run; requireAdministrator in release only; data dir `.dev\`; diag log/job.
 - M3 claude + agy (~12k, ~4 days): session dirs; S1/S2 parsing; progress watchdog + per-job Job Object; `!kill`, `!progress`, `!model`, `!account`, `!usage`, `!clear`, `!clear carryover`; hooks via `--settings`; ctx + ctx.db; `--mcp-config` (subagent in M3, memory in M4); payload in every thread; old threads + `--resume`; ping in a temp session.
-- M4 memory (~22k, ~7 days): FTS5 + ICU4X + RRF 60; observer chain; SQLite queue; `/api/memory` + bearer; `mcp memory`; curated memory + 35 patterns; `!memory` + `saengharness:memory:{ok|no}:<id>`; codegraph; inject ≤16000; consolidate every 6 h.
+- M4 memory (~22k, ~7 days): FTS5 + ICU4X + RRF 60; observer chain + SQLite queue (both removed 2026-12-10); `/api/memory` + bearer; `mcp memory`; curated memory + 35 patterns; `!memory` + `saengharness:memory:{ok|no}:<id>`; codegraph; inject ≤16000; consolidate every 6 h.
 - M5 harness (~22k, ~7 days): `harness run` exits 0–4; DeepSeek/llama.cpp/z.ai; tools except REA; grep crates; WinRT OCR; memory + subagent built in; rollover/handoff; `!harnessnew` + auto-arm; `!balance`; USAGE/_LIVE every 5 s; idle 280 s; 2000 steps; token/PAT stripped; no `.agents/mcp.json`; mock tests; measure 120k vs 160k context.
 - M6 owner flow (~6k, ~2 days): markers (`SAENGHARNESS_*` only); gate remind every 30 min; held notice; verify gate + repair card.
 - M7 (~7k, ~3 days): `!eval`/arm; `!skills`/`!skill`/judge (harness); `!learn` + auto learning.

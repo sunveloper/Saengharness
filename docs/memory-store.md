@@ -1,6 +1,6 @@
 # Memory store and search (M4.2)
 
-Observation memory: what the observer (M4.3) records per session, and the search the MCP server /
+Observation memory: what `memory::obs::record_turn` records per session, and the search the MCP server /
 context injection read. SQLite store and search modelled on the memory worker.
 
 ## Files
@@ -41,7 +41,7 @@ context injection read. SQLite store and search modelled on the memory worker.
 - `insert_summary`, `insert_user_prompt`, `insert_tool_use` (idempotent on `tool_use_id`).
 - `*_in` twins (`create_session_in`, `insert_observation_in` -> `Option<(id, fresh)>`,
   `insert_summary_in`, `insert_user_prompt_in`, `insert_tool_use_in`): same SQL inside the
-  caller's transaction, no log; `log_observation` logs after commit. Used by `memory::queue` and `memory::obs::record_turn` (tool_uses rows via `insert_tool_use_in`).
+  caller's transaction, no log; `log_observation` logs after commit. Used by `memory::obs::record_turn` (tool_uses rows via `insert_tool_use_in`).
 - `get_observations` / `get_summaries(ids, Order)`: `Relevance` = input order.
 - Rows around an anchor: `SqliteBackend::timeline` (`crates/memory/src/lookup.rs`).
 
@@ -52,8 +52,7 @@ context injection read. SQLite store and search modelled on the memory worker.
   Unclosed opener stays; `>` / close tags inside a quoted attribute do not end the opener; nested
   blocks merge; `<private-note>` is not stripped.
 - Caps (chars): `FIELD_MAX_CHARS` 8000 (observation, summary, tool input/response),
-  `PROMPT_MAX_CHARS` 4000 (user prompt, session prompt), `MESSAGE_MAX_CHARS` 12000 (exported for
-  the observer; nothing here stores it).
+  `PROMPT_MAX_CHARS` 4000 (user prompt, session prompt), no cap for a last assistant message (the observer is gone).
 
 ## Search
 - `search_observations` / `search_summaries` / `search_user_prompts(conn, query, &SearchOptions)`.

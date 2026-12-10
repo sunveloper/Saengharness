@@ -91,7 +91,7 @@ Each page is written for the agent or developer who has to change that feature n
 - **Memory** — [memory-store](docs/memory-store.md), [memory-inject](docs/memory-inject.md),
   [memory-feed](docs/memory-feed.md), [curated-memory](docs/curated-memory.md),
   [preferences](docs/preferences.md), [continuity](docs/continuity.md),
-  [experience](docs/experience.md), [observer](docs/observer.md),
+  [experience](docs/experience.md),
   [memory-api](docs/memory-api.md), [feedback](docs/feedback.md), [learning](docs/learning.md).
 - **Discord and web UI** — [dashboard](docs/dashboard.md), [i18n](docs/i18n.md),
   [terminal](docs/terminal.md), [kanban](docs/kanban.md), [work-board](docs/work-board.md), [lounge](docs/lounge.md),
