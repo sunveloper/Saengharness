@@ -1335,3 +1335,20 @@ this page is only for what bites every task. Append; correct a fact only with "(
 - Python doc edits: a non-raw string with `\b` silently missed the match, and `"\n"` literals miss a CRLF
   file. Use raw strings, read with `newline=''`, and translate `\n` to the file's own ending before
   `replace`; `assert old in s` so a miss fails loudly.
+
+## In-place orchestrator loop: feedback-1210b-fixes (2026-12-10)
+- Notebook `plan` scopes outlive their items: a new brief for W1 was refused because placeholder item
+  W5 already held `crates/harness/src/tools/edit.rs` (`files.write ... overlaps W5 (active ...)`).
+  Fix: re-plan the later items with narrow scopes, widen each just before its brief.
+- A revision's attestation lists the child's earlier-round paths as `not listed` before D5 (base kept
+  from the first spawn); since `b4e20d1` the base is re-set per revision, so the revision report
+  covers only that round's delta. A reviewer still diffs the whole item.
+- `check-silent` rejected `write_ledger.rs:71: ok-question drops an error without a log line`
+  (`rel.ok()?` in a helper whose caller logs the `None`). Fix: `// silent-ok: <caller logs it>` on
+  that line. Brief coders to run `cargo xtask gate --only check-silent` before reporting: child
+  tests and fmt pass, the hook still rejects.
+- In place, `notebook handover` refused `W5 is reported` after a hook-fix revision: the revision
+  reset the item to `reported`. Fix: `notebook verdict accept` again (in place it reads `merged`
+  at once), then handover.
+- Push to `main` in place waits for the owner's `shell:push_in_place` card once per thread; the
+  remote still prints `Changes must be made through a pull request.` (bypass, see 2026-12-08 entry).
