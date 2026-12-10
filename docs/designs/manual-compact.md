@@ -1,74 +1,91 @@
-# Manual compact: auto off by default, `!compact` for Gemini, compact button for Anvil
+# Manual compact: auto off for owner turns, `!compact` + compact button for Gemini and Anvil
 
-Owner 2026-12-10. Status: proposed.
+Owner 2026-12-10. Status: proposed (revision 2: owner picked recommendations 1-6 and the
+deterministic Anvil compact for the button).
 
 ## Goals
-- G1 Gemini (`agy`): the automatic `/compact` before a turn is off by default; new bool
-  `AGY_AUTO_COMPACT` (default `false`). `true` = today's behavior unchanged.
-- G2 Gemini: `!compact` in a Gemini thread runs the old compaction now: open the saved ACP session,
-  send `/compact` (timeout `AGY_COMPACT_TIMEOUT_MS`), reset `agy_rollover.json` the way the auto
-  path does, reply with the result.
-- G3 Anvil: the automatic rollover between turns (handoff summary + seeded new session when the
-  stored size reaches `[anvil] rollover_tokens`) is off by default; new bool
-  `[anvil] auto_rollover` (`ANVIL_AUTO_ROLLOVER`, default `false`), separate from G1's key.
-  `true` = today's behavior unchanged.
-- G4 Anvil, auto off: at the end of a turn whose stored size passes the same
-  `should_rollover` check, the bot posts a compact button. A click does not compact; it arms the
-  thread. The next owner prompt runs the rollover first (the same code as the auto path), then the
-  prompt.
+- G1 Gemini (`agy`): the automatic `/compact` before an owner-typed turn is off by default; new
+  bool `AGY_AUTO_COMPACT` (default `false`). `true` = today's behavior unchanged.
+- G2 Anvil: the automatic between-turn rollover (handoff summary + seeded new session at
+  `[anvil] rollover_tokens`) is off by default for owner-typed turns; new bool
+  `[anvil] auto_rollover` (`ANVIL_AUTO_ROLLOVER`, default `false`), separate from G1.
+- G3 Unattended turns keep today's automatic path whatever G1/G2 say: a turn whose
+  `TurnKind != Owner` (goal loop, `!auto` chain, `!work`, scheduler, cards; see
+  `dispatch.rs::TurnKind`) nobody is there to press a button.
+- G4 Hard ceiling with auto off: when the stored size reaches `2 x` the threshold (or the
+  threshold is unknown and size >= 90% of the window), the turn compacts first as the auto path
+  would; log `reason=hard_ceiling`. Not configurable (YAGNI); constant `HARD_CEILING_FACTOR = 2`.
+- G5 Both backends: `!compact` compacts now; a compact button at turn end arms a compact that
+  runs before the next prompt.
+  - Gemini compact = send `/compact` on the saved ACP session (today's auto step).
+  - Anvil compact = the deterministic `saengharness harness compact` of today's `!compact` (no
+    model call), not the rollover.
+- G6 Button hygiene: posted once per threshold crossing, again only after the size grew another
+  20% of the threshold; a second click on an armed button disarms it.
 
 ## Non-Goals
 - The harness's own mid-run compaction (context limit, cache expiry inside `saengharness harness`)
-  stays: it keeps a running turn inside the window; this design only changes the between-turn step.
-- Anvil `!compact` (deterministic `harness compact`, owner 2026-11-23) is unchanged.
-- No compact button for Gemini; no `!compact` for other backends (refusal text names Anvil and
-  Gemini).
+  stays.
+- The Anvil rollover code stays (still used by auto on, unattended turns and the hard ceiling).
+- Other backends get neither `!compact` nor a button.
 - `AGY_CLEAR_ON_GOAL_DONE` unchanged.
 
 ## Design
-### Gemini (`crates/bot/src/backends/agy_turn.rs`, `crates/bot/src/agy.rs`)
-- `AgySettings.auto_compact` reads `keys::AGY_AUTO_COMPACT`. `rollover_decision`: when it is off,
-  return `None` and log `op=agy.rollover event=decision action=none reason=auto_off` (turns and
-  tokens still logged). No auto clear either (the "compact not advertised" and "2nd failure"
-  clears belong to the auto path).
-- New `Backends::agy_compact_session(channel) -> String` (blocking, caller holds the turn lock):
-  - no saved session (`acp::read_session` None): `ℹ️ เธรดนี้ยังไม่มี session ของ Gemini ให้ compact`
-    / `This thread has no Gemini session to compact yet`; nothing spawned.
-  - `compact` known not advertised (`AgyExtra.commands` without it): reply that the session has no
-    compact command, suggest `!clear`; nothing spawned.
-  - else spawn ACP like `acp_turn` (same launch, pick, handshake watchdog), `open_session(saved)`,
-    `client.prompt(id, "/compact", compact_timeout)`. Success: state reset exactly as the auto path
-    (`turn_base 0`, `prefix_tokens` = the compact turn's `used`, `compact_failures 0`), usage
-    recorded as a usage row the same way the auto path adds it, reply
-    `🗜️ compact แล้ว: ~{before} → ~{after} tokens` (unknown side shown as `?`).
-    Failure / timeout / `failure`: ERROR log with session, error, `next=session untouched`; reply
-    `❌ compact ไม่สำเร็จ: <error>`; no clear.
-  - Factor the shared part of the auto path (prompt `/compact`, reset state) into one function both
-    callers use.
-- `RunBackend::compact_session` / `Backends::compact_session` dispatch on the channel backend:
-  `anvil` = today's harness compact, `agy` = `agy_compact_session`.
-- `dispatch/commands.rs::compact`: allowed backends `anvil` and `agy`; others get
-  `ℹ️ `!compact` ใช้ได้เฉพาะเธรดที่ใช้ `{Anvil}` หรือ `{Gemini}` (เธรดนี้ใช้ `{now}`)`. The running-turn
-  refusal is unchanged.
+### Shared: the offer decision (`crates/bot/src/compact_offer.rs`, new)
+- Pure functions, unit-tested:
+  - `mode(auto: bool, kind: TurnKind, prefix: Option<i64>, threshold: i64, window: Option<i64>,
+    armed: bool) -> Pre` with `Pre::{None, Auto, Armed, HardCeiling}`: which pre-prompt step this
+    turn runs. Order: `armed` -> `Armed`; `auto || kind != Owner` and threshold hit -> `Auto`;
+    hard ceiling hit -> `HardCeiling`; else `None`.
+  - `offer(auto: bool, prefix, threshold, armed, last_offered: Option<i64>) -> bool`: post the
+    button when auto is off, not armed, the threshold is hit, and `last_offered` is `None` or
+    `prefix >= last_offered + threshold / 5`.
+- State per session dir: `compact_offer.json` `{armed: bool, last_offered: Option<i64>}`
+  (atomic write like `save_agy_state`). Cleared (`armed=false, last_offered=None`) after any
+  compact / rollover / `!clear` of that session.
+- Turn kind reaches the backend: `Backends::run` has no kind today. Add it through the existing
+  per-job record the jobs side already writes for the turn (pick the smallest seam; if none fits,
+  a `kind` arg on `RunBackend::run` with the default `Owner`). The coder states the seam chosen.
 
-### Anvil (`crates/bot/src/backends/harness_turn.rs`, jobs turn end, router)
-- `ANVIL_AUTO_ROLLOVER` read beside `ROLLOVER_TOKENS_KEY`. Turn start, `!ping && resumable`:
-  - auto on: today's code.
-  - auto off: run the rollover only when the thread is armed (file
-    `<session dir>/compact_armed` exists); the threshold check is skipped then (the owner asked).
-    Delete the file once the rollover ran or failed (one attempt per click; a cap deferral keeps
-    it). Not armed: no rollover; log `harness: rollover skipped reason=auto_off due=<bool>`.
-- Turn end (Anvil, auto off, not a ping): after the size is saved, if
-  `should_rollover(0, prefix, false, limits)` hits with the same limits as turn start, the turn
-  reply gets one button `🗜️ Compact` / `🗜️ Compact` (custom id `saengharness:compact:arm`) in the
-  turn-end component row the post-turn buttons use (`post_turn.rs`, router dispatch beside
-  `saengharness:feedback:ask`). Not posted when already armed. The decision is a pure
-  function `compact_offer(auto, prefix, limits, armed) -> bool` with a test.
-- Click (`router.rs`): writes `compact_armed` for that channel's session dir, edits the button
-  message to `🗜️ จะ compact ก่อน prompt ถัดไป` / `Will compact before the next prompt`, buttons
-  gone; INFO `op=compact.button outcome=armed channel`. Unknown channel / write error: ERROR, ack.
-- The rollover notice the auto path adds to the reply (`with_rollover_notice`) still shows on the
-  armed turn.
+### Gemini (`crates/bot/src/agy.rs`, `crates/bot/src/backends/agy_turn.rs`)
+- `AgySettings.auto_compact` reads `keys::AGY_AUTO_COMPACT`.
+- `rollover_decision` calls `compact_offer::mode`. `Auto`/`HardCeiling`/`Armed` = today's compact
+  step (and, for `Auto` only, today's "not advertised" clear and "2nd failure" clear). `None` =
+  nothing; log `op=agy.rollover event=decision action=none reason=auto_off` with turns/tokens.
+  `AGY_ROLLOVER_TURNS` counts toward the threshold as today.
+- Factor today's `/compact` step (prompt, usage add, state reset) into one function used by the
+  pre-prompt path and by `!compact`.
+- `Backends::agy_compact_session(channel) -> String` (blocking, caller holds the turn lock): no
+  saved session -> `ℹ️ เธรดนี้ยังไม่มี session ของ Gemini ให้ compact` / `This thread has no Gemini
+  session to compact yet`; `compact` known not advertised -> reply naming `!clear`; else spawn ACP
+  as `acp_turn` does, run the shared step, reply `🗜️ compact แล้ว: ~{before} → ~{after} tokens`
+  (unknown side `?`); failure -> ERROR log, `❌ compact ไม่สำเร็จ: <error>`, no clear.
+
+### Anvil (`crates/bot/src/backends/harness_turn.rs`)
+- `ANVIL_AUTO_ROLLOVER` read beside `ROLLOVER_TOKENS_KEY`. Turn start (`!ping && resumable`):
+  `compact_offer::mode(...)`:
+  - `Auto` -> today's rollover.
+  - `HardCeiling` -> today's rollover (the safe path when the history is far past the threshold).
+  - `Armed` -> today's `compact_session` body (deterministic compact) before the prompt; its reply
+    line goes in front of the turn's reply via `with_rollover_notice`. Failure: WARN, prompt still
+    runs, state cleared (one attempt per click).
+  - `None` -> nothing; log `harness: rollover skipped reason=auto_off`.
+
+### Turn end and button (`crates/bot/src/jobs.rs` turn end, `crates/bot/src/router.rs`)
+- After a done owner turn on `anvil` or `agy`: read the session's size and the offer state, call
+  `compact_offer::offer`; true -> post one button `🗜️ Compact` (custom id
+  `saengharness:compact:arm`) in the turn-end row the post-turn buttons use (beside
+  `saengharness:feedback:ask`), store `last_offered = prefix`.
+- Click toggles `armed` and edits the message: armed -> `🗜️ จะ compact ก่อน prompt ถัดไป` /
+  `Will compact before the next prompt`, button label `↩️ ยกเลิก` / `Cancel`; disarmed -> the
+  original button back. INFO `op=compact.button outcome=armed|disarmed channel`; unknown channel or
+  write error -> ERROR, ack.
+- Labels via `t!`.
+
+### `!compact` (`crates/bot/src/dispatch/commands.rs`)
+- Allowed backends `anvil` and `agy`; `RunBackend::compact_session` dispatches on the channel's
+  backend. Other backends: `ℹ️ `!compact` ใช้ได้เฉพาะเธรดที่ใช้ `{Anvil}` หรือ `{Gemini}` (เธรดนี้ใช้
+  `{now}`)`. The running-turn refusal stays. A successful `!compact` clears the offer state.
 
 ### Config (`config.example.toml`, keys via `keys::`)
 ```toml
@@ -78,22 +95,23 @@ auto_rollover = false
 ```
 
 ## Implementation plan
-- W1 Gemini: `agy.rs`, `backends/agy_turn.rs`, `backends/harness_turn.rs` (dispatch in
-  `compact_session` only if it lives there; else `backends.rs`), `dispatch/commands.rs`,
-  `config.example.toml`; tests `crates/bot/tests/backends.rs` (auto off = no `/compact` sent;
-  `AGY_AUTO_COMPACT=true` keeps the 3 existing `agy_rollover_*` tests green; `!compact` path
-  success, no session, not advertised, failure), `crates/bot/tests/commands.rs` (agy allowed,
-  others refused); docs `docs/agy.md#session-rollover`, `docs/dispatch.md` `!compact`,
-  `docs/config.md`.
-- W2 Anvil: `backends/harness_turn.rs`, the turn-end button site (`post_turn.rs` or `jobs.rs`),
-  `router.rs`, `config.example.toml`; tests `crates/bot/tests/harness_rollover.rs` (auto off and
-  not armed = no handoff spawned; armed = rollover runs below the threshold and the file is
-  removed; auto on = today), `compact_offer` unit test; docs `docs/runner.md`, `docs/harness.md`
-  (Rollover vs compaction line), `docs/config.md`.
-- Existing tests that rely on auto rollover set the new key to `true` (smoke files under `tests/`
-  too: `smoke_harness_rollover*.rs`).
+- W1 shared + Gemini: `crates/bot/src/compact_offer.rs` (new, `lib.rs` registration), turn-kind
+  seam, `agy.rs`, `backends/agy_turn.rs`, the `compact_session` dispatch, `dispatch/commands.rs`,
+  `config.example.toml`. Tests: `compact_offer` unit tests (every `mode` branch, `offer`
+  re-arm at +20%), `crates/bot/tests/backends.rs` (owner turn auto off = no `/compact`; loop turn
+  = `/compact`; hard ceiling; armed; existing `agy_rollover_*` with `AGY_AUTO_COMPACT=true`),
+  `crates/bot/tests/commands.rs` (agy allowed, others refused). Docs `docs/agy.md#session-rollover`,
+  `docs/dispatch.md` `!compact`, `docs/config.md`.
+- W2 Anvil + button: `backends/harness_turn.rs`, `jobs.rs` turn end, `router.rs`,
+  `config.example.toml`. Tests `crates/bot/tests/harness_rollover.rs` (owner turn auto off = no
+  handoff; loop turn = rollover; hard ceiling = rollover; armed = deterministic compact then the
+  prompt, state cleared), router click toggle test. Docs `docs/runner.md`, `docs/harness.md`
+  (Rollover vs compaction), `docs/config.md`, `docs/dispatch.md`.
+- Existing tests and smoke files relying on auto rollover set the new key to `true`
+  (`tests/smoke_harness_rollover*.rs`).
 
 ## Verification
+- `cargo test -p bot --test all compact_offer`
 - `cargo test -p bot --test all backends::agy`
 - `cargo test -p bot --test all commands::compact`
 - `cargo test -p bot --test all harness_rollover::`
