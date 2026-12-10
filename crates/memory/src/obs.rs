@@ -8,6 +8,7 @@ use crate::store::{
 };
 use rusqlite::Connection;
 use serde_json::{Map, Value};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// The marker word; only a whole line starting with it is taken.
 pub const MARKER: &str = "SAENGHARNESS_OBS";
@@ -62,14 +63,72 @@ pub fn take_obs(text: &str) -> (String, Obs) {
     (clean, obs)
 }
 
-fn text_field(map: &Map<String, Value>, key: &str, cap: usize) -> String {
+fn text_field(map: &Map<String, Value>, key: &str, cap: usize, single_line: bool) -> String {
     // silent-ok: Option, a missing or non-string field is empty and reported as Invalid by validate
     let raw = map.get(key).and_then(Value::as_str).unwrap_or_default();
-    cut(strip_tags(raw).trim(), cap)
+    let text = strip_tags(raw);
+    if single_line {
+        return cut(&one_line(&text), cap);
+    }
+    cut(text.trim(), cap)
 }
 
+/// Any whitespace run (`\r\n\t` included) becomes one space; trimmed. A title is one line:
+/// a newline would split a context row.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// First `cap` grapheme clusters (a base char never loses its combining marks).
 fn cut(text: &str, cap: usize) -> String {
-    text.chars().take(cap).collect()
+    text.graphemes(true).take(cap).collect()
+}
+
+/// `text` kept whole when within `max` chars, else 60% head + `[... N chars ...]` + 30% tail
+/// (N = dropped chars), cut on grapheme boundaries.
+fn head_tail(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let g: Vec<&str> = text.graphemes(true).collect();
+    let total: usize = g.iter().map(|s| s.chars().count()).sum();
+    if total <= max {
+        return text.to_owned();
+    }
+    let (mut head, mut tail) = (String::new(), String::new());
+    let (mut h, mut t) = (0, 0);
+    let (head_cap, tail_cap) = (max * 6 / 10, max * 3 / 10);
+    let mut i = 0;
+    while i < g.len() && h + g[i].chars().count() <= head_cap {
+        h += g[i].chars().count();
+        head.push_str(g[i]);
+        i += 1;
+    }
+    let mut j = g.len();
+    while j > i && t + g[j - 1].chars().count() <= tail_cap {
+        j -= 1;
+        t += g[j].chars().count();
+        tail.insert_str(0, g[j]);
+    }
+    format!("{head}[... {} chars ...]{tail}", total - h - t)
+}
+
+/// `data:<mime>;base64,<payload>` URLs and bare base64 runs over 1,024 chars become
+/// `<elided N bytes>` (N = payload chars). Linear regex; hex hashes and words are too short or
+/// hold other chars.
+fn elide_payloads(text: &str) -> String {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(
+            r"data:[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+;base64,([A-Za-z0-9+/=]+)|[A-Za-z0-9+/]{1025,}={0,2}",
+        )
+        .expect("static elision regex")
+    });
+    re.replace_all(text, |c: &regex::Captures<'_>| {
+        let payload = c.get(1).map_or(&c[0], |m| m.as_str());
+        format!("<elided {} bytes>", payload.chars().count())
+    })
+    .into_owned()
 }
 
 fn list_field(map: &Map<String, Value>, key: &str, max: usize, cap: usize) -> Vec<String> {
@@ -86,11 +145,11 @@ fn list_field(map: &Map<String, Value>, key: &str, max: usize, cap: usize) -> Ve
 }
 
 fn validate(map: &Map<String, Value>) -> Obs {
-    let title = text_field(map, "title", TITLE_CHARS);
+    let title = text_field(map, "title", TITLE_CHARS, true);
     if title.is_empty() {
         return Obs::Invalid("title missing or empty".into());
     }
-    let summary = text_field(map, "summary", SUMMARY_CHARS);
+    let summary = text_field(map, "summary", SUMMARY_CHARS, false);
     if summary.is_empty() {
         return Obs::Invalid("summary missing or empty".into());
     }
@@ -158,16 +217,17 @@ fn raw_narrative(t: &TurnRecord<'_>) -> String {
         "{}\nTools: {}\n{}\nOutcome: {outcome}",
         cut(t.prompt.trim(), RAW_PROMPT_CAP),
         tools.join(", "),
-        cut(t.result.trim(), t.turn_text_chars)
+        head_tail(t.result.trim(), t.turn_text_chars)
     )
 }
 
 fn tool_text(v: &Value) -> String {
-    match v {
+    let text = match v {
         Value::Null => String::new(),
         Value::String(s) => s.clone(),
         other => other.to_string(),
-    }
+    };
+    elide_payloads(&text)
 }
 
 fn dash(s: &str) -> &str {
@@ -356,7 +416,10 @@ pub fn record_turn(conn: &mut Connection, t: &TurnRecord<'_>) -> rusqlite::Resul
                 },
                 Some(NewObservation {
                     obs_type: "change".into(),
-                    title: cut(t.prompt.trim().lines().next().unwrap_or(""), TITLE_CHARS),
+                    title: one_line(&cut(
+                        t.prompt.trim().lines().next().unwrap_or(""),
+                        TITLE_CHARS,
+                    )),
                     narrative: Some(raw_narrative(t)),
                     files_modified: modified.clone(),
                     ..base
@@ -408,7 +471,11 @@ pub fn record_turn(conn: &mut Connection, t: &TurnRecord<'_>) -> rusqlite::Resul
                     project: t.project.to_owned(),
                     tool_name: c.tool_name.clone(),
                     tool_input: tool_text(&c.tool_input),
-                    tool_response: tool_text(&c.tool_response),
+                    tool_response: head_tail(
+                        &tool_text(&c.tool_response),
+                        // room for the marker: `clean` caps head-only at FIELD_MAX_CHARS
+                        store::FIELD_MAX_CHARS - 40,
+                    ),
                     cwd: t.cwd.map(str::to_owned),
                     prompt_number,
                     observation_id: None,

@@ -125,7 +125,61 @@ fn call(name: &str, input: serde_json::Value) -> ToolCall {
         tool_input: input,
         tool_use_id: String::new(),
         tool_response: serde_json::Value::Null,
+        is_error: false,
     }
+}
+
+#[test]
+fn title_cut_keeps_thai_marks_and_collapses_whitespace() {
+    let title = format!("{}ที่นี่", "a".repeat(79));
+    let marker = format!(
+        "SAENGHARNESS_OBS {}",
+        json!({"title": title, "summary": "s"})
+    );
+    // 79 ASCII + one grapheme (base + two marks): all three chars stay.
+    assert_eq!(valid(&marker).title, format!("{}ที่", "a".repeat(79)));
+    let marker = format!(
+        "SAENGHARNESS_OBS {}",
+        json!({"title": "a\nb\t c\r\n d", "summary": "s"})
+    );
+    assert_eq!(valid(&marker).title, "a b c d");
+}
+
+fn response_of(call_response: String) -> String {
+    let (_d, mut conn) = db();
+    let mut c = call("Bash", json!({"command": "x"}));
+    c.tool_response = json!(call_response);
+    let calls = [c];
+    record_turn(&mut conn, &rec(&calls, &Obs::Missing)).unwrap();
+    conn.query_row("SELECT tool_response FROM tool_uses", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn payloads_are_elided_but_hashes_and_words_stay() {
+    let url = format!("see data:image/png;base64,{} end", "A".repeat(2000));
+    assert_eq!(response_of(url), "see <elided 2000 bytes> end");
+    let bare = format!("x {}== y", "Qb+/".repeat(400));
+    assert_eq!(response_of(bare), "x <elided 1602 bytes> y");
+    let hash = format!("{} {}", "ab12".repeat(16), "word ".repeat(300).trim_end());
+    assert_eq!(response_of(hash.clone()), hash);
+}
+
+#[test]
+fn long_response_keeps_head_and_tail() {
+    let body: String = (0..5000).map(|i| format!("line{i}\n")).collect();
+    let out = response_of(body.clone());
+    assert!(out.starts_with("line0\nline1\n"), "{out:.40}");
+    assert!(out.ends_with("line4999"));
+    let n: usize = out
+        .split("[... ")
+        .nth(1)
+        .and_then(|s| s.split(" chars ...]").next())
+        .and_then(|s| s.parse().ok())
+        .expect("marker with dropped count");
+    let kept = out.chars().count() - format!("[... {n} chars ...]").chars().count();
+    assert_eq!(kept + n, body.trim().chars().count());
+    assert!(out.chars().count() <= 8000);
 }
 
 fn count(conn: &Connection, table: &str) -> i64 {
@@ -296,10 +350,7 @@ fn record_missing_marker_with_tools_stores_a_raw_record() {
         .unwrap();
     assert_eq!(title, "fix the parser");
     assert!(narrative.contains("Tools: Edit x2"), "{narrative}");
-    assert!(
-        narrative.contains("all f") && !narrative.contains("all fi"),
-        "{narrative}"
-    );
+    assert!(narrative.contains("all[... 5 chars ...]d"), "{narrative}");
     assert!(narrative.contains("done"), "{narrative}");
     assert!(modified.contains("src/x.rs") && modified.contains("src/y.rs"));
 }

@@ -83,10 +83,16 @@ pub fn observations_by_file(
         "SELECT o.id FROM observations o JOIN obs_files f ON f.observation_id = o.id
          WHERE f.path IN ({}) {project_cond}
          GROUP BY o.id ORDER BY o.created_at_epoch DESC, o.id DESC LIMIT ?",
-        marks(paths.len())
+        marks(paths.len() * 2)
     );
     let queried: HashSet<String> = paths.iter().cloned().collect();
-    let mut args: Vec<Sql> = paths.into_iter().map(Sql::Text).collect();
+    // Rows stored before `./` was stripped keep the `./` spelling (no row rewrite).
+    let mut args: Vec<Sql> = paths
+        .iter()
+        .cloned()
+        .chain(paths.iter().map(|p| format!("./{p}")))
+        .map(Sql::Text)
+        .collect();
     args.extend(projects.iter().cloned().map(Sql::Text));
     args.push(Sql::Integer(limit.max(CANDIDATE_POOL) as i64));
     let ids: Vec<i64> = conn

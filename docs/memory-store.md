@@ -37,7 +37,7 @@ context injection read. SQLite store and search modelled on the memory worker.
 ## Public API (store)
 - `memory_session_id(channel, project)`: `saengharness-{channel}-{sha1(normcase(project) ASCII-lowercased)[:12]}`;
   channel non-alphanumeric runs become `-`, trimmed, empty = `unknown`. normcase = Windows only.
-- `normalize_path`: `\` to `/`, collapse `//`, drop trailing `/`.
+- `normalize_path`: `\` to `/`, collapse `//`, drop trailing `/`, strip leading `./` (repeated too; `../` kept). `lookup::observations_by_file` also matches the `./`-prefixed form of each asked path (rows stored before the strip; no rewrite).
 - `create_session` (idempotent, first prompt wins), `get_session`.
 - `insert_observation -> Option<i64>`: None = empty title after cleaning (skipped). Duplicate
   (same session, `sha256(sid\0title\0narrative)[:16]`) returns the existing id.

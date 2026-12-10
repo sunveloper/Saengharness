@@ -247,6 +247,9 @@ only, no parity (AGENTS.md "Repo memory stays native").
   shape. Step 0: check which backends fill `tool_response` (`push_call` `trace.rs:225` sets
   `Null`; `attach_result` fills it later) and test each shape.
 - Token effect: none to saves (fewer wrong read-gate notes).
+- Status: done 2026-12-10 (W9). Skip signals: `is_error`/`isError` true, `status`
+  `failed`/`error` on the result carrier; non-zero exit and an unattached (Null) result keep
+  their paths. Codex/ACP shapes inferred from code, no recorded fixture.
 
 ### P20 `./` path spelling
 - Upstream: `services/sqlite/observations/get.ts:~25-46` (upstream #2691).
@@ -255,6 +258,7 @@ only, no parity (AGENTS.md "Repo memory stays native").
 - Change: strip a leading `./` (write and read side); old rows: `observations_by_file` also asks
   for the `./` form (no row rewrite).
 - Token effect: none.
+- Status: done 2026-12-10 (W9).
 
 ### P21 Title hygiene: grapheme-safe cut, whitespace collapse
 - Upstream: `sdk/parser.ts:46-48,477-496` (grapheme cut), `cli/handlers/file-context.ts:176-194`
@@ -265,6 +269,7 @@ only, no parity (AGENTS.md "Repo memory stays native").
 - Change: `cut` iterates `unicode_segmentation` graphemes (already a `crates/memory` dependency);
   titles collapse whitespace in `text_field`.
 - Token effect: none.
+- Status: done 2026-12-10 (W9); summary keeps its newlines.
 
 ### P22 Wider secret pattern set
 - Upstream: `utils/redaction.ts:116-279` (~50 vendor patterns, grown every release 17.1-17.3).
@@ -298,6 +303,7 @@ only, no parity (AGENTS.md "Repo memory stays native").
 - Change: replace a data URL or base64 run over 1,024 chars with `<elided N bytes>` in
   `obs::tool_text` before `clean`.
 - Token effect: saves.
+- Status: done 2026-12-10 (W9).
 
 ### P26 Head-and-tail truncation
 - Upstream: `shared/text-truncation.ts:2-13` (`retainTextHeadTail`), `sdk/prompts.ts:388-396`.
@@ -306,6 +312,8 @@ only, no parity (AGENTS.md "Repo memory stays native").
 - Change: 60% head + 30% tail with `[... N chars ...]` for `tool_uses.tool_response` and the raw
   record result (`common::text::clip_tail` exists).
 - Token effect: none (same cap).
+- Status: done 2026-12-10 (W9); `obs::head_tail`, grapheme-safe; `tool_response` cut to
+  `FIELD_MAX_CHARS - 40` so the marker survives `clean`.
 
 ### P27 Slim and correct the context header
 - Upstream: `services/context/ContextBuilder.ts:174-186`, `sections/HeaderRenderer.ts:8-13`.

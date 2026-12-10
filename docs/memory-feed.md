@@ -38,7 +38,7 @@ rows straight into SQLite (`memory::obs::record_turn`). No observer LLM, no queu
      observation + one `summaries` row; Missing/Invalid marker with >= 1 tool call = one raw
      record (type `change`, title = first prompt line, narrative = prompt + `Tools: name xN` +
      final answer cut to `[memory] turn_text_chars` + outcome); chat-only turn without marker =
-     nothing. Paths via `touched_paths`. One transaction: a failure leaves nothing and logs ERROR
+     nothing. Paths via `touched_paths` (skips a call whose result carrier has `is_error`/`isError` true or `status` failed/error; no result = kept; a non-zero command exit is not a tool failure). Titles: whitespace runs collapse to one space, cut on graphemes. `tool_text` elides `data:*;base64,` URLs and base64 runs > 1,024 chars to `<elided N bytes>`; `tool_uses.tool_response` and the raw record result keep 60% head + `[... N chars ...]` + 30% tail. One transaction: a failure leaves nothing and logs ERROR
      `op=memory.obs.record job= backend= model= session= err=` (no retry; INFO
      `op=memory.obs marker=valid|invalid|missing|skipped reason= job= backend= model= session= obs_id=`;
      empty backend/model log `-`).

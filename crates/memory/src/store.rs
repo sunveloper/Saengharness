@@ -400,7 +400,8 @@ pub fn memory_session_id(channel: &str, project: &str) -> String {
     format!("saengharness-{chan}-{}", &digest[..12])
 }
 
-/// `\` to `/`, repeated `/` collapsed, trailing `/` dropped.
+/// `\` to `/`, repeated `/` collapsed, trailing `/` dropped, leading `./` (repeated too) stripped;
+/// `../` is kept.
 pub fn normalize_path(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     for c in path.chars().map(|c| if c == '\\' { '/' } else { c }) {
@@ -408,7 +409,11 @@ pub fn normalize_path(path: &str) -> String {
             out.push(c);
         }
     }
-    out.trim_end_matches('/').to_string()
+    let mut rest = out.trim_end_matches('/');
+    while let Some(r) = rest.strip_prefix("./") {
+        rest = r;
+    }
+    rest.to_string()
 }
 
 /// First `max` chars of `text`.

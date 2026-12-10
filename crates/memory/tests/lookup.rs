@@ -170,6 +170,33 @@ fn observations_by_file_without_paths_or_limit_is_empty() {
     );
 }
 
+#[test]
+fn observations_by_file_matches_old_dot_slash_rows() {
+    let (_dir, mut conn) = db();
+    insert_observation(
+        &mut conn,
+        &NewObservation {
+            memory_session_id: "s".into(),
+            project: PROJECT.into(),
+            obs_type: "change".into(),
+            title: "touch".into(),
+            files_read: vec!["src/a.rs".into()],
+            created_at_epoch: Some(EPOCH),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // Simulate a row written before `./` was stripped.
+    conn.execute("UPDATE obs_files SET path = './' || path", [])
+        .unwrap();
+    for asked in ["src/a.rs", "./src/a.rs", "././src/a.rs"] {
+        let got = observations_by_file(&conn, &[asked.to_string()], &[], 5).unwrap();
+        assert_eq!(got.len(), 1, "{asked}");
+    }
+    assert_eq!(memory::store::normalize_path("./././a/b"), "a/b");
+    assert_eq!(memory::store::normalize_path("../a"), "../a");
+}
+
 fn file_obs(
     conn: &mut Connection,
     session: &str,

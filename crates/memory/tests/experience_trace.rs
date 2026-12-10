@@ -430,6 +430,41 @@ fn content_block_result_falls_back_to_output_and_flattens_parts() {
     assert_eq!(calls[1].tool_response, json!("plain\ntxt\ninner"));
 }
 
+/// One Edit call per result shape, then which ones still count as touched.
+#[test]
+fn failed_tool_calls_give_no_file_evidence_per_backend_shape() {
+    let edit = |id: &str, path: &str| json!({"type": "tool_call", "toolCallId": id, "toolName": "Edit", "input": {"path": path}});
+    let block_use = |id: &str, path: &str| json!({"message": {"content": [{"type": "tool_use", "id": id, "name": "Edit", "input": {"file_path": path}}]}});
+    let dir = TempDir::new().unwrap();
+    write_trace(
+        &dir,
+        "1",
+        &[
+            // claude: block is_error true / false
+            block_use("cl_bad", "cl_bad.rs"),
+            json!({"message": {"content": [{"type": "tool_result", "tool_use_id": "cl_bad", "is_error": true, "content": "denied"}]}}),
+            block_use("cl_ok", "cl_ok.rs"),
+            json!({"message": {"content": [{"type": "tool_result", "tool_use_id": "cl_ok", "is_error": false, "content": "ok"}]}}),
+            // harness / flat: isError camelCase
+            edit("h_bad", "h_bad.rs"),
+            json!({"type": "tool_result", "toolCallId": "h_bad", "isError": true, "output": "x"}),
+            // ACP: status failed
+            edit("acp_bad", "acp_bad.rs"),
+            json!({"type": "tool_result", "toolCallId": "acp_bad", "status": "failed", "output": "x"}),
+            edit("acp_ok", "acp_ok.rs"),
+            json!({"type": "tool_result", "toolCallId": "acp_ok", "status": "completed", "output": "x"}),
+            // never attached: unknown = keep
+            edit("none", "none.rs"),
+            // a command that exited non-zero still ran: keep
+            edit("exit", "exit.rs"),
+            json!({"type": "tool_result", "toolCallId": "exit", "exit_code": 1, "output": "x"}),
+        ],
+    );
+    let calls = last_tool_calls(dir.path(), "1", OBSERVATIONS_PER_TURN);
+    let (_, modified) = touched_paths(&calls);
+    assert_eq!(modified, ["cl_ok.rs", "acp_ok.rs", "none.rs", "exit.rs"]);
+}
+
 #[test]
 fn touched_paths_split_reads_and_writes_and_normalize() {
     let call = |name: &str, input: Value| memory::experience::trace::ToolCall {
@@ -437,6 +472,7 @@ fn touched_paths_split_reads_and_writes_and_normalize() {
         tool_input: input,
         tool_use_id: String::new(),
         tool_response: Value::Null,
+        is_error: false,
     };
     let calls = [
         call("read_files", json!({"paths": ["a\\b.py", "c.py"]})),

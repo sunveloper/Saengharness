@@ -138,6 +138,9 @@ pub struct ToolCall {
     pub tool_use_id: String,
     /// `Null` when no result was seen.
     pub tool_response: Value,
+    /// The tool itself failed or was denied (result carrier `is_error` / `isError` true or
+    /// `status: failed`); a command with a non-zero exit still ran and is not an error here.
+    pub is_error: bool,
 }
 
 /// The newest `n` tool calls of the job's trace, oldest first. Flat `tool_call` / `tool_result`
@@ -184,7 +187,7 @@ const WRITE_TOOLS: [&str; 6] = [
 /// normalized with [`crate::store::normalize_path`], first-seen order, no duplicates.
 pub fn touched_paths(calls: &[ToolCall]) -> (Vec<String>, Vec<String>) {
     let (mut read, mut modified) = (Vec::new(), Vec::new());
-    for call in calls {
+    for call in calls.iter().filter(|c| !c.is_error) {
         let target = if WRITE_TOOLS.contains(&call.tool_name.as_str()) {
             &mut modified
         } else {
@@ -222,15 +225,33 @@ fn push_call(calls: &mut Vec<ToolCall>, id: String, name: String, input: Option<
         tool_input: input.cloned().unwrap_or(Value::Null),
         tool_use_id: id,
         tool_response: Value::Null,
+        is_error: false,
     });
 }
 
-fn attach_result(calls: &mut [ToolCall], id: &str, value: Option<&Value>) {
+/// Failure flag of a result carrier: `is_error` / `isError` true, or `status` "failed"/"error".
+fn carrier_failed(carrier: &Map<String, Value>) -> bool {
+    ["is_error", "isError"]
+        .iter()
+        .any(|k| carrier.get(*k).and_then(Value::as_bool) == Some(true))
+        || carrier
+            .get("status")
+            .and_then(Value::as_str)
+            .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "failed" | "error"))
+}
+
+fn attach_result(
+    calls: &mut [ToolCall],
+    id: &str,
+    value: Option<&Value>,
+    carrier: &Map<String, Value>,
+) {
     if id.is_empty() {
         return;
     }
     if let Some(call) = calls.iter_mut().rev().find(|c| c.tool_use_id == id) {
         call.tool_response = flatten(value.cloned().unwrap_or(Value::Null));
+        call.is_error = carrier_failed(carrier);
     }
 }
 
@@ -246,6 +267,7 @@ fn scan_event(data: &Map<String, Value>, calls: &mut Vec<ToolCall>) {
             calls,
             &text_of(data, &["toolCallId", "tool_use_id"]),
             data.get("output").or_else(|| data.get("content")),
+            data,
         ),
         _ => {
             let blocks = data
@@ -264,6 +286,7 @@ fn scan_event(data: &Map<String, Value>, calls: &mut Vec<ToolCall>) {
                         calls,
                         &text_of(block, &["tool_use_id"]),
                         block.get("content").or_else(|| block.get("output")),
+                        block,
                     ),
                     _ => {}
                 }
