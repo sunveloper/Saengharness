@@ -26,7 +26,7 @@ User message, first turn of a new thread (outermost part first):
 1. `<system>## Sub-agent models ...</system>`: orchestrator with `set_sub_agent_models` offered, every turn (`tools/sub_agent_models.rs` `turn_prompt`, prepended last in `run.rs`).
 2. Owner-approved merge result: orchestrator, only after a merge card (`tools::merge::approved_merge`).
 3. `<system>Notebook digest ...</system>`: orchestrator, every turn (`notebook::turn_prompt`).
-4. Fresh session only (new thread, `!clear`, rollover; `harness_turn.rs` `session_prefix` = `memory::inject::with_session_memory`): worker context (skipped when the memory block below already carries `FRESH_SENTINEL`), then `[Curated memory — ...]` (`memory::curated::SESSION_HEADER`), each followed by `\n\n---\n\n`.
+4. Fresh session only (new thread, `!clear`, rollover; `harness_turn.rs` `session_prefix` = `memory::inject::with_session_memory`): worker context (skipped when the memory block below already carries `FRESH_SENTINEL`), then `[Curated memory — ...]` (`memory::curated::SESSION_HEADER`; ends with the curated `MARKER_FORMAT`, then `memory::obs::MARKER_FORMAT`, the `SAENGHARNESS_OBS` instruction, only when repo memory is on for the thread, [design](designs/obs-marker.md#marker)), each followed by `\n\n---\n\n`.
 5. Rules fold, new thread only: `clear::FOLDED_INTRO` + `### Project rules` + `assets/prompts/backend_rules.md` (or its data-dir override) + `---` + `The owner's message:` (`clear::folded_rules_text`).
 6. `[Task]` + the owner's text.
 7. `[Harness context: standing rules, not tasks]` + the blocks of the table below in `BLOCK_ORDER`; a resumed warm session gets a one-line stub for an unchanged static block ([once per session](#once-per-session-claude-and-anvil-design-step-2)).

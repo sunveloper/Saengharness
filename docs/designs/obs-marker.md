@@ -1,6 +1,6 @@
 # Same-turn `SAENGHARNESS_OBS` marker (token-free native memory capture)
 
-Status: proposed (2026-12-10). Owner order: replace the native observer LLM call with a marker the
+Status: implemented 2026-12-10 (W1 9780eea, W2 6c06e91, W3 34f2ac0; drift review pass). Owner order: replace the native observer LLM call with a marker the
 working model writes in the same turn; capture into the native store. Marker idea reused from the
 rejected [claude-mem-mcp](claude-mem-mcp.md#same-turn-summary-marker-revision-3) design (revision 3).
 
