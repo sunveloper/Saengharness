@@ -1,7 +1,7 @@
 # Feedback 2026-12-10 19:20 fixes (rows #1-#4, #6, #7)
 
 Source: owner-sent export `feedback-saengharness-20261210-1920.md` (7 rows, build `.184928`).
-Triage: [llm-feedback-triage item 34](../llm-feedback-triage.md#34-saengharness-2026-12-10-rows-1-7-build-184928--triaged-2026-12-10-fixes-open).
+Triage: [llm-feedback-triage item 34](../llm-feedback-triage.md#34-saengharness-2026-12-10-rows-1-7-build-184928--done-2026-12-10-main-79d5c38).
 Row #5 rejected; #3 partial; #6 whitelist part rejected.
 
 ## Goals
@@ -101,3 +101,18 @@ Row #5 rejected; #3 partial; #6 whitelist part rejected.
 - Commit per repo rules: branch `YYYY-MM-DD-HHMMSS`, `cargo xtask gate` passes, `cargo xtask merge`.
 - Unverified until a live build: G1/G2 in a real in-place thread (an orchestrator `write_file`
   while a reviewer runs `git diff`).
+
+## Outcome
+- Done 2026-12-10 in place on main: `8558369` D3, `4cbf466` D1, `969c6e5` D4, `b4e20d1` D5,
+  `79d5c38` D2 (unpushed at handover). Drift review: pass (E5: 325 passed, 3 ignored on the touched
+  harness modules).
+- Filtered runs: `tools_files::` 51, `shell_guard::` 85 (1 ignored), `tools_agents::` 13 / 77,
+  `brief::` 24, `tools_exec::` 63; all 0 failed. Full suite not run.
+- Deviations: D1 applies to every role in place (the editor-lock holder is not known in `undo`);
+  layer 5 (commit) still restores. D5 cause confirmed: a `send_message` revision kept the first
+  spawn's `base_tree`; fix re-sets it from the new editor-lock snapshot, so a revision attestation
+  covers only the revision delta. D2 agent id = env `SAENGHARNESS_AGENT_NAME`, else `main`; the
+  ledger is cleared at a top-level in-place turn start.
+- Ceilings: D2 stamps are wall-clock nanos, no cross-process lock (one JSON line append per write);
+  shell-command writes of a concurrent agent stay unattributed (D1 keeps them from losing data).
+- Pre-commit `check-silent` rejected `write_ledger.rs` `rel.ok()?`; fixed with `// silent-ok:`.

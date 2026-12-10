@@ -781,7 +781,7 @@ Design [feedback-1210-fixes](designs/feedback-1210-fixes.md). Confirmed = read i
   #5 #12 (`recover_string_replacements` already parses JSON strings and leaked `"oldString">`
   markup, `old_string`/`new_string` already aliases; more guessing risks wrong edits).
 
-### 34. saengharness 2026-12-10 rows #1-#7 (build .184928) — triaged 2026-12-10, fixes open
+### 34. saengharness 2026-12-10 rows #1-#7 (build .184928) — DONE 2026-12-10 (main `79d5c38`)
 Export `feedback-saengharness-20261210-1920.md` (7 rows, ids of that export; orchestrator Opus 5.5,
 coder/reviewer Sonnet 5.5, in-place thread). Code refs checked on `main` `3e7ae93`+ (2026-12-10).
 Design [feedback-1210b-fixes](designs/feedback-1210b-fixes.md).
