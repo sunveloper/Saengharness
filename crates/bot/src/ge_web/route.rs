@@ -1,6 +1,7 @@
 //! `/ge/v1` on the memory-API socket: an OpenAI-compatible chat-completions route that drives the
 //! Gemini Enterprise web chat ([`super::page`]) with [`super::codec`] (docs/ge-web.md). One global
-//! lock serializes every request: one tab, one chat at a time. Logs carry lengths, never text.
+//! lock serializes every request: one tab, one chat at a time. Logs carry lengths, never text, except
+//! the raw answer (first 2000 chars) of a repaired or malformed `tool_call` answer.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -235,13 +236,21 @@ impl Shared {
         let mut sent_chars = 0;
         let mut raw = self.send(&api.config, &plan.text, &mut sent_chars).await?;
         let mut parsed = codec::parse_answer(&raw);
+        if let Some(cause) = &parsed.repaired {
+            tracing::warn!(op = "ge_web.codec", step = "repaired", cause = %cause, raw = %log_raw(&raw), "ge-web: tool_call repaired, text after the first JSON object dropped");
+        }
         if let Some(reason) = parsed.error.clone() {
+            tracing::warn!(op = "ge_web.codec", step = "malformed", cause = %reason, raw = %log_raw(&raw), "ge-web: malformed tool_call");
             tracing::warn!(op = "ge_web.chat", step = "retry", cause = %reason, "ge-web: malformed tool_call, asking once more");
             raw = self
                 .send(&api.config, &codec::retry_prompt(&reason), &mut sent_chars)
                 .await?;
             parsed = codec::parse_answer(&raw);
-            if parsed.error.is_some() {
+            if let Some(cause) = &parsed.repaired {
+                tracing::warn!(op = "ge_web.codec", step = "repaired", cause = %cause, raw = %log_raw(&raw), "ge-web: tool_call repaired on retry");
+            }
+            if let Some(cause) = &parsed.error {
+                tracing::error!(op = "ge_web.chat", step = "retry_failed", cause = %cause, raw = %log_raw(&raw), next = "content", "ge-web: retry answer still malformed, returning it as text");
                 parsed = Parsed {
                     content: Some(raw.clone()),
                     ..Parsed::default()
@@ -258,6 +267,11 @@ impl Shared {
             raw,
         ))
     }
+}
+
+/// First 2000 chars of a model answer for a log line (char-boundary safe).
+fn log_raw(raw: &str) -> &str {
+    raw.char_indices().nth(2000).map_or(raw, |(i, _)| &raw[..i])
 }
 
 fn page_error(err: &PageError) -> Response {

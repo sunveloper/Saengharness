@@ -117,11 +117,19 @@ pub struct Parsed {
     pub tool_calls: Vec<ToolCall>,
     /// Serde / shape message of the first bad block; the caller may send [`retry_prompt`] once.
     pub error: Option<String>,
+    /// Serde message of a `tool_call` block repaired by taking its first JSON object (text after
+    /// it dropped); the call is in `tool_calls`, `error` stays unset. The caller logs the raw answer.
+    pub repaired: Option<String>,
 }
 
 const RULE: &str = "To call a tool, answer ONLY with one or more fenced blocks whose info string is `tool_call` \
 and whose body is JSON of the form {\"name\": \"<tool name>\", \"arguments\": {<arguments object>}}. \
 Write no other text in that answer. To answer without a tool, reply normally with no tool_call block.";
+
+/// Short English reminder appended to every send (the web chat drifts from the first-turn rules).
+pub const REMINDER: &str = "Reminder: call tools only with fenced `tool_call` blocks as the rule above says, \
+with no other text after the JSON. End your final answer with the marker lines your instructions require. \
+Reply in the language of the user's latest message.";
 
 fn system_text(req: &Request) -> String {
     req.messages
@@ -218,6 +226,7 @@ pub fn render_first(req: &Request, max_result_chars: usize) -> String {
         .collect();
     let tag = convo.len() > 1;
     out.extend(convo.iter().map(|m| flatten(m, max_result_chars, tag)));
+    out.push(REMINDER.to_string());
     out.join("\n\n")
 }
 
@@ -242,7 +251,7 @@ pub fn session_key(req: &Request) -> String {
 /// anything else (shrunk, edited, nothing new) opens a new chat with the full prompt.
 pub fn plan_send(req: &Request, sent_count: usize, max_result_chars: usize) -> Send {
     let len = req.messages.len();
-    let new_text: Vec<String> =
+    let mut new_text: Vec<String> =
         if sent_count > 0 && sent_count < len && req.messages[sent_count].role == "assistant" {
             req.messages[sent_count..]
                 .iter()
@@ -259,6 +268,7 @@ pub fn plan_send(req: &Request, sent_count: usize, max_result_chars: usize) -> S
             new_sent_count: len,
         };
     }
+    new_text.push(REMINDER.to_string());
     Send {
         new_chat: false,
         text: new_text.join("\n\n"),
@@ -311,7 +321,17 @@ fn finish_block<'a>(info: &str, raw: &[&'a str], out: &mut Parsed, content: &mut
     }
     let closed = raw.len() > 1 && raw.last().is_some_and(|l| l.trim() == "```");
     let body = raw[1..raw.len() - usize::from(closed)].join("\n");
-    match serde_json::from_str::<Value>(&body) {
+    let value = match serde_json::from_str::<Value>(&body) {
+        Err(e) if is_call => match first_call_object(&body) {
+            Some(v) => {
+                out.repaired.get_or_insert_with(|| e.to_string());
+                Ok(v)
+            }
+            None => Err(e),
+        },
+        r => r,
+    };
+    match value {
         Ok(Value::Object(o)) => {
             let shaped = o.len() == 2 && o.contains_key("name") && o.contains_key("arguments");
             if !is_call && !shaped {
@@ -349,6 +369,20 @@ fn finish_block<'a>(info: &str, raw: &[&'a str], out: &mut Parsed, content: &mut
         // silent-ok: a non-tool_call json fence is ordinary content, not an error
         Err(_) => content.extend_from_slice(raw),
     }
+}
+
+/// First JSON value of `body` when it is an object with a non-empty string `name` (D4 repair of
+/// "trailing characters": the model wrote text or a second object after the call).
+fn first_call_object(body: &str) -> Option<Value> {
+    let first = serde_json::Deserializer::from_str(body)
+        .into_iter::<Value>()
+        .next()?;
+    // silent-ok: a bad first value means no repair; the caller keeps the original serde error
+    let v = first.ok()?;
+    v.get("name")
+        .and_then(Value::as_str)
+        .is_some_and(|n| !n.is_empty())
+        .then_some(v)
 }
 
 /// English retry message for a malformed `tool_call` block (sent once).

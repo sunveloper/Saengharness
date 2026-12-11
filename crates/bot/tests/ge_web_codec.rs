@@ -36,6 +36,7 @@ fn first_render_has_tools_rule_and_history() {
         t.contains("```tool_call\n{\"name\":\"read_file\",\"arguments\":{\"path\":\"a\"}}\n```")
     );
     assert!(t.contains("<tool_result name=\"read_file\" id=\"c1\">file body</tool_result>"));
+    assert!(t.ends_with(REMINDER), "{t}");
 }
 
 #[test]
@@ -46,7 +47,9 @@ fn incremental_send_only_new_non_assistant() {
     assert!(!s.new_chat);
     assert_eq!(
         s.text,
-        "<tool_result name=\"read_file\" id=\"c1\">file body</tool_result>\n\nthanks"
+        format!(
+            "<tool_result name=\"read_file\" id=\"c1\">file body</tool_result>\n\nthanks\n\n{REMINDER}"
+        )
     );
     assert_eq!(s.new_sent_count, 5);
 }
@@ -126,6 +129,39 @@ fn parse_malformed_sets_error() {
     assert!(retry_prompt(&e).contains(&e));
     let p = parse_answer("```tool_call\n{\"arguments\":{}}\n```");
     assert!(p.error.unwrap().contains("name"));
+}
+
+#[test]
+fn parse_repairs_trailing_text_after_call() {
+    // live 2026-12-12: `trailing characters at line 1 column 156`
+    let p = parse_answer(
+        "```tool_call\n{\"name\":\"read_file\",\"arguments\":{\"path\":\"a\"}} and then more\n```",
+    );
+    assert_eq!(p.error, None);
+    assert_eq!(p.tool_calls.len(), 1);
+    assert_eq!(p.tool_calls[0].arguments_json, "{\"path\":\"a\"}");
+    assert!(p.repaired.expect("repaired").contains("trailing"));
+    assert_eq!(p.content, None);
+
+    // two objects in one block: the first one is taken
+    let p = parse_answer(
+        "```tool_call\n{\"name\":\"a\",\"arguments\":{}}\n{\"name\":\"b\",\"arguments\":{}}\n```",
+    );
+    assert_eq!(p.error, None);
+    assert_eq!(p.tool_calls.len(), 1);
+    assert_eq!(p.tool_calls[0].name, "a");
+    assert!(p.repaired.is_some());
+
+    // garbage stays an error, no repair
+    let p = parse_answer("```tool_call\nnot json at all\n```");
+    assert!(p.tool_calls.is_empty());
+    assert!(p.error.is_some());
+    assert_eq!(p.repaired, None);
+
+    // a first object without the call shape is not repaired
+    let p = parse_answer("```tool_call\n{\"x\":1} tail\n```");
+    assert!(p.error.is_some());
+    assert!(p.tool_calls.is_empty());
 }
 
 #[test]

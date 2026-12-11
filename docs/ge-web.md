@@ -14,7 +14,7 @@ Gemini Enterprise (aipass seat) web chat as an Anvil provider. Design:
 - Seat = Gemini Enterprise via aipass SSO = GCP Workforce Identity Federation (pool `aip-prd-citizens`, provider `aipass`, project `aip-prd-ge`).
 - Official API (`discoveryengine` `streamAssist`) refused: 403 `USER_PROJECT_DENIED` (no `serviceusage.services.use`). Owner ruled out admin IAM and pay-per-use Vertex, so the web UI is the only surface ([spikes](spikes.md#gemini-enterprise-streamassist-as-an-anvil-transport-2026-12-10-closed-api-dead-for-the-aipass-seat-browser-path-built-as-ge-web)).
 - Not a new backend: GE web has no agent loop or local tools, so Anvil runs the loop; GE is an Anvil provider like `grok` / `chatgpt`.
-- Tools ride in text: the first turn sends the tool spec + rule "answer only with ```tool_call {name, arguments} blocks"; later turns send only new tool results / user text (the GE chat holds history).
+- Tools ride in text: the first turn sends the tool spec + rule "answer only with ```tool_call {name, arguments} blocks"; later turns send only new tool results / user text (the GE chat holds history). Every send (first and incremental) ends with `codec::REMINDER` (English: tool calls only as `tool_call` blocks, end the final answer with the required marker lines, reply in the user's latest language) — design [ge-direct-format](designs/ge-direct-format.md) D6.
 
 ## Setup (owner)
 1. Owner sends `!ge login` in Discord (starts the bot's Chrome with CDP on the bot profile, see Owner commands; by hand instead: `keep start ge-chrome -- chrome.exe --remote-debugging-port=0 --user-data-dir=<data>/browser-profile --no-first-run --no-default-browser-check <ge url>`; it dies on a bot restart).
@@ -33,6 +33,7 @@ Gemini Enterprise (aipass seat) web chat as an Anvil provider. Design:
 - One global `tokio::Mutex` = one request at a time. Page attached lazily; one Cdp error = drop page, re-attach, retry once.
 - Session key = `codec::session_key`; `sent` count per key. `plan_send`: new chat = `new_chat()` + `ensure_model` + full prompt; else `ensure_model` + only new text. A failed turn resets `sent` to 0 (next request opens a new chat).
 - Tool call ids `call_<turn>_<n>` (turn = answers given in that session), unique across the session.
+- Repair (D4): a `tool_call` body serde rejects (e.g. `trailing characters`) whose first JSON value (`serde_json::Deserializer::into_iter`) is an object with a string `name` = that call; the rest of the block is dropped, `Parsed.repaired` = serde cause, no `error`, no retry.
 - Bad `tool_call` block: send `codec::retry_prompt` once; still bad = answer text returned as content.
 - Stream: one chunk (role + content and/or tool_calls), a finish chunk (`stop`/`tool_calls`), `data: [DONE]`. Usage = chars/4 estimate.
 - `min_gap_ms` enforced between sends (incl. the retry).
@@ -41,7 +42,7 @@ Gemini Enterprise (aipass seat) web chat as an Anvil provider. Design:
 - blank `[ge_web] url`: 503. Bad body: 400.
 - `NotLoggedIn`: 401 `Gemini Enterprise is signed out in the bot's Chrome: log in there (aipass LINE/Microsoft button) and retry`.
 - `ModelMissing`: 400 listing seen models. `Timeout`: 504. Others: 502.
-- Logs: INFO `op=ge_web.chat session= new_chat= sent_chars= answer_chars= tool_calls= ms=`; ERROR `op=ge_web.chat step= cause=`. Never prompt/answer text.
+- Logs: INFO `op=ge_web.chat session= new_chat= sent_chars= answer_chars= tool_calls= ms=`; ERROR `op=ge_web.chat step= cause=`. Never prompt/answer text, except (D5, raw = first 2000 chars of the answer): WARN `op=ge_web.codec step=repaired|malformed cause= raw=`; ERROR `op=ge_web.chat step=retry_failed cause= raw= next=content` when the retry answer is still malformed.
 
 ## Login constraint (troubleshooting, 2026-12-10)
 - Google sign-in inside a `--remote-debugging-port` Chrome: `This browser or app may not be secure`. Cause: Google refuses automated browsers (confirmed by behaviour). Fix: aipass LINE/Microsoft button.
