@@ -6458,7 +6458,11 @@ impl Work {
                     id,
                     parent.id,
                     parent.title.clone(),
-                    group.children.iter().filter(|c| prompt::is_bug(c)).count(),
+                    if prompt::is_bug(parent) {
+                        group.children.len()
+                    } else {
+                        group.children.iter().filter(|c| prompt::is_bug(c)).count()
+                    },
                     group.children.len(),
                 ));
         }
@@ -7208,7 +7212,8 @@ impl Work {
             .collect();
         targets.sort_by_key(|i| i.id);
         let mut rest: Vec<i64> = Vec::new();
-        if bug_only {
+        // A Bug parent is a bug card: Bug only runs all its children.
+        if bug_only && !prompt::is_bug(&parent) {
             rest = targets
                 .iter()
                 .filter(|i| !prompt::is_bug(i))

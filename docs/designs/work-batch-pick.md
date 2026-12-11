@@ -22,8 +22,9 @@ together.
 
 ## Goals
 - G1 One button `🐞 Bug only (<n>)`: runs, in the same one-thread batch, only the Bug
-  children of every open card; parents with no Bug child are skipped. Shown only when the
-  sprint has at least one Bug child and at least one non-Bug child.
+  children of every open card; parents with no Bug child are skipped. A card whose parent is a
+  Bug counts all its children as bugs and runs them all (owner 2026-12-11). Shown only when
+  the sprint has at least one bug and at least one non-bug child.
 - G2 A multi-select `Pick cards to run…` listing the open approval cards (`WI #<parent> <title>
   · <bugs> bug / <n>`); after picking, `▶️ Run selected (<k>)` runs those cards only, together
   in one thread / one merge (one-thread mode) or one by one (per-card mode).

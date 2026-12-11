@@ -684,7 +684,8 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   0 < bugs < children) and `▶️ Run selected (<k>)` (`runsel`, disabled at 0). Columns
   `azdo_work_batches.selected` (JSON approval ids), `child_filter` (`bug`), `cards` (JSON, bug
   counts; migration `BATCH_PICK_SCHEMA`); cleared when the batch ends `done`/`stopped`. Bug only
-  narrows each card's children by `prompt::is_bug`; a parent without a bug child stays `open`;
+  narrows each card's children by `prompt::is_bug`, except a card whose parent `is_bug`: it counts
+  all its children as bugs and runs them all; a parent without a bug child stays `open`;
   after the run a card with non-bug children left goes back to `open` with `child_ids` = those
   (card repainted). Run all clears the pick. Cards past 25 are not in the select.
 - `poll_seconds` 300 (60..86400); `max_cards_per_poll` 2 (1..20; caps parents per automatic poll,

@@ -9446,6 +9446,28 @@ mod batch {
     }
 
     #[tokio::test]
+    async fn bug_only_runs_all_children_of_a_bug_parent() {
+        let (_tmp, clone) = repo();
+        let mut board = typed_board(&[(42, 7, "Task"), (52, 8, "Task")]);
+        let p = board
+            .items
+            .iter_mut()
+            .find(|v| v["id"] == json!(7))
+            .unwrap();
+        p["fields"]["System.WorkItemType"] = json!("AXONS Bug");
+        let fake = server(board);
+        let r = rig_two(&clone, &fake, parents_batch_host(&clone, &[]), &[]).await;
+        let ids = fake::button_ids(&batch_summaries(&r)[0].components);
+        assert!(
+            ids.contains(&"saengharness:work:batch:bugs:1".to_owned()),
+            "{ids:?}"
+        );
+        run_all(&r, "bugs").await;
+        assert!(r.store.get(42).is_some(), "the Bug parent's task child ran");
+        assert!(r.store.get(52).is_none(), "the Task parent's child did not");
+    }
+
+    #[tokio::test]
     async fn bug_only_skips_parent_without_bug() {
         let (_tmp, clone) = repo();
         let fake = server(typed_board(&[(42, 7, "Task"), (52, 8, "Bug")]));
