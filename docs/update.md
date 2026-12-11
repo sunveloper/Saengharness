@@ -27,7 +27,9 @@ jobs. Spike: [spikes](spikes.md) `#swap-a-running-exe-on-windows-2026-11-09-owne
   `✅🎉 อัปเดตสำเร็จ! ... `<VERSION>``; INFO `update: updated notice sent`; no row = plain boot,
   nothing said), then `update_loop`, tick `TICK_S` 10 s.
 - Tick = `decide(phase, staged, busy, now)`; `busy` = `idle_restart::busy_reasons` (job, child,
-  bg-check, outbox, edit-queue, `common::busy` holds):
+  bg-check, outbox, edit-queue, `common::busy` holds; the `work-card` hold spans a `!work` card/batch run
+  (`poll_at`, `run_approval`, `run_batch`) so the swap never cuts between backend turns: live bug
+  2026-12-11 WI-403794, killed after sync-docs before the commit; `deploy_tick` does not hold it):
   - Normal + `.new` -> `Jobs::begin_drain`, INFO `update: staged; draining`, main-channel
     `draining_notice(busy, from, to)` (`t!`; owner 2026-11-18: `` `<this VERSION>` ➡️ `<staged>` ``,
     `staged_version` = `.new --version` via `Program::SelfExe`, `?` when it does not answer, WARN

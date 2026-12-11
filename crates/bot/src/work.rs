@@ -2384,6 +2384,8 @@ impl Work {
             )
             .into();
         };
+        // Update swap / idle restart wait while a card runs (WI-403794 killed between turns, 2026-12-11).
+        let _busy = common::busy::hold("work-card");
         tracing::info!(force, "work: poll start");
         let groups = match self.work_plan().await {
             Ok(groups) => groups,
@@ -6131,6 +6133,8 @@ impl Work {
     /// The run loop: every still-`open` card of the batch, in order, one `run_approval` at a time;
     /// stops on ⏹ or on a card that did not end cleanly ([`batch_outcome`]).
     async fn run_batch(&self, id: i64) {
+        // Spans every run_approval of the batch, so no restart between cards (WI-403794, 2026-12-11).
+        let _busy = common::busy::hold("work-card");
         let Some(batch) = self.store.batch(id) else {
             tracing::error!(
                 batch = id,
@@ -6392,6 +6396,8 @@ impl Work {
     /// of the children that are not Done in the group and runs them as one group run.
     async fn run_approval(&self, row: Approval) {
         let _guard = self.poll_lock.lock().await;
+        // Held as long as poll_lock: update swap / idle restart wait (WI-403794, 2026-12-11).
+        let _busy = common::busy::hold("work-card");
         let mut ids = vec![row.parent_id];
         ids.extend(row.child_ids.iter().copied());
         let read = match self.azdo.fetch_by_ids(&ids).await {

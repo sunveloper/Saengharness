@@ -4057,6 +4057,35 @@ async fn two_parents_in_one_poll_run_as_one_batch() {
     assert_eq!(a.thread_id, b.thread_id, "one thread");
 }
 
+/// WI-403794 (2026-12-11): the update swap / idle restart must wait for a card run.
+/// The busy set is process-wide and tests run in parallel, so only the in-run side is asserted.
+#[tokio::test]
+async fn a_card_run_holds_the_work_card_busy_mark() {
+    let (_tmp, clone) = repo();
+    let fake = server(two_parents());
+    let seen: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let (dir, log) = (clone.clone(), seen.clone());
+    let host = Host::new(move |prompt, _| {
+        log.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(common::busy::active().contains(&"work-card"));
+        if prompt == common::rule_hook::sync_docs::PROMPT {
+            std::fs::write(dir.join("apps/api/NOTES.md"), "learned\n").unwrap();
+        } else {
+            std::fs::write(dir.join("apps/api/p7.txt"), "code\n").unwrap();
+        }
+        "done".into()
+    });
+    let r = rig(batch_cfg(&fake.url, &clone, &[]), host);
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    let seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+    assert!(!seen.is_empty(), "no backend turn ran");
+    assert!(
+        seen.iter().all(|b| *b),
+        "work-card not held in a turn: {seen:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_failed_second_parent_is_dropped_and_the_first_still_merges() {
     let (_tmp, clone) = repo();

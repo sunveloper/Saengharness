@@ -245,7 +245,7 @@ leaves it alone (owner 2026-11-20).
    is off. One summary line (`### 🚀 merge เข้า ..` / `### 🔍 ส่งรีวิวแล้ว ..` + `⚠️ parent ที่ไม่ได้
    merge` list); INFO `work: parent batch start|done`. A merge conflict fails every committed row.
    Impediment / waiting rounds stay per parent (`rerun_group(parent)`, the stored batch thread,
-   own branch and merge). `poll_lock` is held for the whole batch. Tests
+   own branch and merge). `poll_lock` is held for the whole batch, together with the `common::busy` hold `work-card` (`poll_at`, `run_approval`, `run_batch`) so the update swap and idle restart wait (incident 2026-12-11 WI-403794: killed between sync-docs and commit). Tests
    `daily_work::two_parents_in_one_poll_run_as_one_batch`,
    `a_failed_second_parent_is_dropped_and_the_first_still_merges`,
    `a_batch_whose_parents_all_fail_merges_and_pushes_nothing`,
