@@ -8477,6 +8477,138 @@ fn approval_statuses(r: &Rig) -> Vec<String> {
         .collect()
 }
 
+/// docs/designs/llm-auth-expired.md D4: a host whose implement turns answer the auth reply for
+/// `provider` until `key_saved` flips, then code like [`batch_host`].
+fn key_host(
+    clone: &Path,
+    provider: &'static str,
+    key_saved: Arc<std::sync::atomic::AtomicBool>,
+) -> Arc<Host> {
+    let dir = clone.to_path_buf();
+    let n = Arc::new(Mutex::new(0u32));
+    Host::new(move |_, _| {
+        if !key_saved.load(std::sync::atomic::Ordering::SeqCst) {
+            // An edit made before the auth error: the resume must keep it.
+            std::fs::write(dir.join("apps/api/pre.txt"), "before\n").unwrap();
+            return bot::auth_alert::reply(provider);
+        }
+        let mut n = n.lock().unwrap();
+        *n += 1;
+        std::fs::write(dir.join(format!("apps/api/key{n}.txt")), "code\n").unwrap();
+        "ทำเสร็จแล้ว".into()
+    })
+}
+
+#[tokio::test]
+async fn auth_failure_parks_card_waiting_key() {
+    let (_tmp, clone) = repo();
+    let fake = server(auto_board("New", CREATOR));
+    let host = key_host(&clone, "prov_park", Default::default());
+    let r = rig(auto_cfg(&fake.url, &clone), host.clone());
+    bot::auth_alert::global().raise("prov_park", "test");
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    let row = r.store.get(42).expect("row stored");
+    assert_eq!(
+        (row.status.as_str(), row.note.as_deref()),
+        (work::WAITING_KEY, Some("prov_park")),
+        "{row:?}"
+    );
+    assert!(row.branch_name.is_some(), "branch kept: {row:?}");
+    assert!(
+        r.texts().contains(bot::auth_alert::AUTH_MARK),
+        "{}",
+        r.texts()
+    );
+}
+
+#[tokio::test]
+async fn waiting_key_resumes_after_key_saved() {
+    let (_tmp, clone) = repo();
+    let fake = server(auto_board("New", CREATOR));
+    let saved = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let host = key_host(&clone, "prov_resume", saved.clone());
+    let r = rig(auto_cfg(&fake.url, &clone), host.clone());
+    let alert = bot::auth_alert::global();
+    alert.raise("prov_resume", "test");
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    let parked = r.store.get(42).unwrap();
+    assert_eq!(parked.status, work::WAITING_KEY);
+    let branch = parked.branch_name.clone().expect("branch kept");
+    let turns = host.calls().len();
+    // The alert is still raised: the card stays parked and no turn runs.
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    assert_eq!(r.store.get(42).unwrap().status, work::WAITING_KEY);
+    assert_eq!(host.calls().len(), turns, "no turn while the alert stands");
+    // A key was saved: the next poll reruns the card.
+    saved.store(true, std::sync::atomic::Ordering::SeqCst);
+    alert.clear("prov_resume");
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    let row = r.store.get(42).unwrap();
+    assert_eq!(row.status, work::CODES_REVIEW, "{row:?}");
+    assert_eq!(
+        row.branch_name.as_deref(),
+        Some(branch.as_str()),
+        "same branch"
+    );
+    let files = git(&clone, &["ls-tree", "-r", "--name-only", &branch]);
+    assert!(
+        files.contains("apps/api/pre.txt"),
+        "pre-auth edit kept: {files}"
+    );
+    assert!(files.contains("apps/api/key1.txt"), "{files}");
+}
+
+#[tokio::test]
+async fn recover_keeps_waiting_key() {
+    let fake = server(auto_board("New", CREATOR));
+    let r = rig(
+        cfg(&fake.url),
+        Host::new(|_, _| panic!("recover runs no turn")),
+    );
+    r.store.upsert(&card(42), work::WAITING_KEY);
+    Arc::clone(&r.work).recover().await;
+    assert_eq!(r.store.get(42).unwrap().status, work::WAITING_KEY);
+}
+
+#[tokio::test]
+async fn batch_pauses_on_auth_and_resumes() {
+    let (_tmp, clone) = repo();
+    let fake = server(batch_board());
+    let saved = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let host = key_host(&clone, "prov_batch", saved.clone());
+    let r = rig(per_card_cfg(&fake.url, &clone), host.clone());
+    let alert = bot::auth_alert::global();
+    alert.raise("prov_batch", "test");
+    work_now(&r).await;
+    run_all(&r, "run").await;
+    assert_eq!(batch_turns(&host), [60], "the next card does not start");
+    assert_eq!(r.store.get(60).unwrap().status, work::WAITING_KEY);
+    let b = r.store.batch(1).unwrap();
+    assert_eq!(
+        (b.status.as_str(), b.stop_reason.as_deref()),
+        ("paused", Some("prov_batch"))
+    );
+    let edit = last_edit_of(&r, batch_message(&r, 1));
+    assert!(edit.content.unwrap().contains("prov_batch"), "paused label");
+    assert_eq!(
+        fake::button_ids(&edit.components.unwrap()),
+        ["saengharness:work:batch:stop:1"]
+    );
+    assert_eq!(approval_statuses(&r), ["approved", "open", "open"]);
+    // Key saved: the poll resumes the card, then the paused batch goes on with the next cards.
+    saved.store(true, std::sync::atomic::Ordering::SeqCst);
+    alert.clear("prov_batch");
+    r.work.poll_at(true, work::mono_now(), thu()).await;
+    assert_eq!(r.store.get(60).unwrap().status, work::CODES_REVIEW);
+    Arc::clone(&r.work).resume_paused().await;
+    r.work.join_background().await;
+    assert_eq!(r.store.batch(1).unwrap().status, "done");
+    assert_eq!(approval_statuses(&r), ["approved"; 3]);
+    for id in [60, 61, 62] {
+        assert_eq!(r.store.get(id).unwrap().status, work::CODES_REVIEW, "{id}");
+    }
+}
+
 /// ▶️ runs every open card in card order, one turn each; the batch ends `done` with `3/3`.
 #[tokio::test]
 async fn batch_run_all_runs_every_card_in_order() {
@@ -9091,6 +9223,26 @@ mod batch {
         );
         assert_eq!(r.store.approval(1).unwrap().status, "approved");
         assert_eq!(r.store.approval(2).unwrap().status, "open", "resumable");
+    }
+
+    /// docs/designs/llm-auth-expired.md D4: the first parent hits a rejected key; the second is
+    /// not started and stays `open`; the batch stops naming the provider.
+    #[tokio::test]
+    async fn batch_one_thread_auth_stops_later_parents() {
+        let (_tmp, clone) = repo();
+        let fake = server(two_parents());
+        let host = Host::new(|_, _| bot::auth_alert::reply("prov_one"));
+        let r = rig_two(&clone, &fake, host.clone(), &[]).await;
+        bot::auth_alert::global().raise("prov_one", "test");
+        run_all(&r, "run").await;
+        assert_eq!(impl_prompts(&host).len(), 1, "parent 8 never started");
+        assert_eq!(r.store.get(42).unwrap().status, work::WAITING_KEY);
+        assert_eq!(r.store.approval(2).unwrap().status, "open", "resumable");
+        let b = r.store.batch(1).unwrap();
+        assert_eq!(
+            (b.status.as_str(), b.stop_reason.as_deref()),
+            ("stopped", Some("waiting for key prov_one"))
+        );
     }
 
     #[tokio::test]

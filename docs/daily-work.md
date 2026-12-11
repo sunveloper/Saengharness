@@ -56,7 +56,7 @@ leaves it alone (owner 2026-11-20).
 - `!work status`: status card (`### 📊 Azure DevOps daily work (อัตโนมัติ)`,
   poll on/off, repo, the pick rule, one line per stored card `🔍 **#id** title [status]`). Never
   calls AzDO. Icons (`icon`): `implementing` 🔧, `codes_review` 🔍, `deploying` 🚀, `waiting_details` ⏳,
-  `waiting_answer` 🙋, `done` ✅, `failed` ❌, `stale` 💤, `''` (restarted by an approved `!work now`
+  `waiting_answer` 🙋, `waiting_key` 🔑, `done` ✅, `failed` ❌, `stale` 💤, `''` (restarted by an approved `!work now`
   card, turn not done yet) 🆕, anything else •. Under the pick rule: `🗳️ รออนุมัติ N การ์ด`
   (`open` rows of `azdo_work_approvals`; test `daily_work::the_status_counts_the_cards_waiting_for_approval`).
 - `!work deploy <WI id>` (deploy gate, [design](designs/work-deploy-gate.md)): `Work::rearm_deploy`
@@ -174,7 +174,7 @@ leaves it alone (owner 2026-11-20).
     `run_approval` (takes `poll_lock` itself). Judge (`work::batch_outcome`) on the card's child
     rows written since the card started: `codes_review|deploying|done` = clean; `failed|stale` or
     any other status = `WI #c failed: <note>`; `waiting_details|waiting_answer` = `WI #c waiting for
-    an answer`; approval back to `open` (start failure) = failed. A non-clean card stops the batch
+    an answer`; `waiting_key` = batch `paused` (see step 7e); approval back to `open` (start failure) = failed. A non-clean card stops the batch
     (`stopped`, `stop_reason`, summary with ▶️ Resume, one main line `⏸ <sprint>: หยุดรันทั้งหมดที่
     WI #P — <reason> · <#thread>`); later cards stay `open`. ⏹: `running -> stopping`, the running
     card finishes. `recover`: `running|stopping` -> `stopped` (`bot restarted`), repainted. Tests
@@ -384,6 +384,16 @@ leaves it alone (owner 2026-11-20).
    `clean -fd`, the local branch deleted — it was never pushed), the question is posted in the card's
    thread (`🙋 ต้องรอคำตอบจากเจ้าของ`) and the row becomes `waiting_answer` with the gate JSON in
    `note` (`msg` = the question's message id). Nothing is committed or written to AzDO then.
+7e. Auth failure (docs/designs/llm-auth-expired.md D4): a turn whose reply starts with
+   `auth_alert::AUTH_MARK` (`🔑 [auth] `, the provider is the first word after it) does not fail the card:
+   `Work::park_for_key` sets every target row `waiting_key`, `note` = provider (WARN `work: card waiting
+   for a key`, `next=!key <provider>`); branch, uncommitted edits and session stay: the resume (`Work::resume_branch`) `git switch`es to the row's `branch_name` instead of `cut_branch` (a missing branch falls back to a new one, WARN `work: key-wait branch not resumed`). `watch_waits` resumes the row (same path as
+   `waiting_details`) once `auth_alert::global().is_clear(provider)` (a saved key); after a restart the flag
+   is gone, so it retries once per poll and parks again if the key still fails. `recover` leaves
+   `waiting_key` alone. A sprint batch (per-card mode) goes `paused` (`stop_reason` = the provider, `Work::pause_batch`; the summary says `🔑 Waiting for the <provider> key` and keeps ⏹, which turns it `stopped`), the next card is not started; after each poll `Work::resume_paused`
+   sets it `running` and `run_batch` continues with the next open card once the waiting row is clean
+   (`stopped` if it failed or parked again; stays paused while `waiting_key`). One-thread batch (`run_parent_batch`): later parents are not started (they stay `open`, as after ⏹), committed ones still merge, the batch stops with `waiting for key <provider>` (test `batch::batch_one_thread_auth_stops_later_parents`). Tests `daily_work::auth_failure_parks_card_waiting_key`,
+   `waiting_key_resumes_after_key_saved`, `recover_keeps_waiting_key`, `batch_pauses_on_auth_and_resumes`.
 7d. Sync-docs turn (W12, owner 2026-12-09; `[azdo] sync_docs_turn` / `AZDO_SYNC_DOCS_TURN`, default
    true): after the implementation turn and its gate loop, only once the empty-diff check (7c)
    passed, `Work::sync_docs_turn` posts `📚 ส่ง sync-docs ให้ LLM อัปเดต docs ก่อน commit` and runs

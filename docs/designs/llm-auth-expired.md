@@ -1,6 +1,6 @@
 # Provider auth failure: one clear notice, no retry, a !work card waits for a new key
 
-Owner 2026-12-11. Status: proposed.
+Owner 2026-12-11. Status: approved and built 2026-12-11.
 
 ## Problem
 2026-12-11 12:44 an Anvil turn on `opencode_glm53flash` ended with

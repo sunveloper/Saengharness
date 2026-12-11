@@ -71,6 +71,9 @@ pub const DEPLOYING: &str = "deploying";
 pub const WAITING_DETAILS: &str = "waiting_details";
 /// The turn ended with a `SAENGHARNESS_GATE` line: the owner's answer in the card's thread resumes it.
 pub const WAITING_ANSWER: &str = "waiting_answer";
+/// The turn failed with a provider auth error (docs/designs/llm-auth-expired.md D4): `note` =
+/// the provider; `watch_waits` resumes the card once a new key for it is saved.
+pub const WAITING_KEY: &str = "waiting_key";
 /// The reviewer marked the card Done.
 pub const DONE: &str = "done";
 pub const FAILED: &str = "failed";
@@ -1196,6 +1199,8 @@ pub enum BatchOutcome {
     Clean,
     /// A row is `failed`/`stale`: the reason names it and its note.
     Failed(String),
+    /// A row waits for a provider key (`waiting_key`): the batch pauses; the value is the provider.
+    Key(String),
     /// A row waits for the owner (`waiting_details`/`waiting_answer`).
     Parked(String),
 }
@@ -1210,6 +1215,7 @@ pub fn batch_outcome(rows: &[Row]) -> BatchOutcome {
             DONE,
             WAITING_DETAILS,
             WAITING_ANSWER,
+            WAITING_KEY,
         ]
         .contains(&r.status.as_str())
     });
@@ -1224,6 +1230,9 @@ pub fn batch_outcome(rows: &[Row]) -> BatchOutcome {
             r.work_item_id,
             common::text::clip_fit(note, 200)
         ));
+    }
+    if let Some(r) = rows.iter().find(|r| r.status == WAITING_KEY) {
+        return BatchOutcome::Key(r.note.clone().unwrap_or_default()); // silent-ok: a missing note shows an empty provider
     }
     match rows
         .iter()
@@ -1575,6 +1584,7 @@ pub async fn run_loop(slot: Arc<std::sync::OnceLock<Arc<Work>>>) {
         if work.poll_enabled() {
             let summary = work.poll_at(false, mono_now(), work.local_now()).await;
             tracing::info!(summary = %summary, "work: scheduled poll");
+            work.resume_paused().await;
         }
         tokio::time::sleep(every).await;
     }
@@ -1718,6 +1728,7 @@ fn icon(status: &str) -> &'static str {
         DEPLOYING => "🚀",
         WAITING_DETAILS => "⏳",
         WAITING_ANSWER => "🙋",
+        WAITING_KEY => "🔑",
         DONE => "✅",
         FAILED => "❌",
         STALE => "💤",
@@ -2216,7 +2227,10 @@ impl Work {
                 TurnOutcome::Failed(reply) => {
                     // The job posted the failure into the thread already.
                     tracing::warn!(channel, job = %job, reply = %reply, "work: turn failed");
-                    None
+                    // An auth failure is handed to the caller, which parks the card (D4).
+                    reply
+                        .starts_with(crate::auth_alert::AUTH_MARK)
+                        .then_some((reply, true))
                 }
                 TurnOutcome::Dropped => {
                     tracing::warn!(channel, job = %job, "work: turn ended without a result");
@@ -2271,7 +2285,9 @@ impl Work {
                 self.cfg.rank_timeout,
             )
             .await?;
-        if crate::kill_job::is_error_result(&reply) {
+        if crate::kill_job::is_error_result(&reply)
+            || reply.starts_with(crate::auth_alert::AUTH_MARK)
+        {
             tracing::warn!(
                 channel,
                 reason = "error reply",
@@ -3825,7 +3841,9 @@ impl Work {
             tracing::warn!(id, "work: detail assessment timed out, implementing anyway");
             return true;
         };
-        if crate::kill_job::is_error_result(&reply) {
+        if crate::kill_job::is_error_result(&reply)
+            || reply.starts_with(crate::auth_alert::AUTH_MARK)
+        {
             tracing::warn!(id, "work: detail assessment errored, implementing anyway");
             return true;
         }
@@ -3961,6 +3979,53 @@ impl Work {
         }
     }
 
+    /// D4 of docs/designs/llm-auth-expired.md: the turn's provider rejected its key. The rows wait
+    /// as [`WAITING_KEY`] (note = provider); branch and session stay for the resume.
+    /// The branch is left as it is (the resume cuts the next free name from the base).
+    async fn park_for_key(&self, ids: &[i64], thread: u64, reply: &str, posted: bool) {
+        let provider = crate::auth_alert::provider_of(reply).unwrap_or(""); // silent-ok: no provider = the resume retries on every poll
+        tracing::warn!(ids = ?ids, provider, next = format!("!key {provider}"), "work: card waiting for a key");
+        if !posted {
+            self.say(thread, reply).await;
+        }
+        for id in ids {
+            self.patch(*id, &Patch::status(WAITING_KEY, provider));
+        }
+    }
+
+    /// Continues every [`approval::PAUSED`] sprint batch whose waiting card has been resumed
+    /// (`watch_waits` ran it): clean = the next open card starts; a card that failed or parked
+    /// again stops the batch; still `waiting_key` = stays paused. Called after each poll.
+    pub async fn resume_paused(self: &Arc<Self>) {
+        for batch in self.store.batches_with_status(approval::PAUSED) {
+            let rows: Vec<Row> = batch
+                .current_approval
+                .and_then(|a| self.store.approval(a))
+                .into_iter()
+                .flat_map(|a| a.child_ids)
+                .filter_map(|c| self.store.get(c))
+                .filter(|r| r.status != DONE)
+                .collect();
+            let id = batch.id;
+            let (to, reason, go) = match batch_outcome(&rows) {
+                BatchOutcome::Key(_) => continue,
+                BatchOutcome::Clean => (approval::RUNNING, None, true),
+                BatchOutcome::Failed(r) | BatchOutcome::Parked(r) => {
+                    (approval::STOPPED, Some(r), false)
+                }
+            };
+            let stored = self
+                .store
+                .batch_cas(id, approval::PAUSED, to, reason.as_deref());
+            tracing::info!(batch = id, to, stored, reason = ?reason, "work: paused batch left the key wait");
+            self.repaint_batch(id).await;
+            if stored && go {
+                let me = self.clone();
+                self.spawn(async move { me.run_batch(id).await });
+            }
+        }
+    }
+
     /// The newest non-bot message after `after` in `thread`, cut at [`ANSWER_MAX_CHARS`].
     async fn owner_reply(&self, thread: u64, after: u64) -> Option<String> {
         let after = Id::<twilight_model::id::marker::MessageMarker>::new_checked(after)?;
@@ -3996,9 +4061,18 @@ impl Work {
             .rows_with_status(WAITING_DETAILS)
             .into_iter()
             .chain(self.store.rows_with_status(WAITING_ANSWER))
+            .chain(self.store.rows_with_status(WAITING_KEY))
         {
             let id = row.work_item_id;
-            let answer = if row.status == WAITING_ANSWER {
+            let answer = if row.status == WAITING_KEY {
+                // A restart loses the alert flag: then the card retries once per poll.
+                let provider = row.note.as_deref().unwrap_or_default(); // silent-ok: no provider = retry
+                if !crate::auth_alert::global().is_clear(provider) {
+                    continue;
+                }
+                tracing::info!(id, provider, "work: key saved, resuming card");
+                None
+            } else if row.status == WAITING_ANSWER {
                 let (Some(thread), Some(note)) = (row.thread_id, row.note.clone()) else {
                     continue;
                 };
@@ -4318,6 +4392,13 @@ impl Work {
         }
         let title = run.title();
         let since = wrapper::now_nanos();
+        // D4: a card parked for a key continues on its own branch (read before the rows restart).
+        let key_branch = run.targets.iter().find_map(|t| {
+            self.store
+                .get(t.item.id)
+                .filter(|r| r.status == WAITING_KEY)
+                .and_then(|r| r.branch_name)
+        });
         // G4: an approved group synced before its rows were restarted; every other run syncs here.
         let sync = match run.synced.take() {
             Some(reports) => reports,
@@ -4338,8 +4419,18 @@ impl Work {
         if !self.open_parent(&run, thread, &title).await {
             return;
         }
-        let Some(branch_name) = self.cut_branch(head, &title, thread, &ids).await else {
-            return;
+        let resumed = match key_branch {
+            Some(name) => self.resume_branch(&name, thread, &ids).await,
+            None => None,
+        };
+        let branch_name = match resumed {
+            Some(name) => name,
+            None => {
+                let Some(name) = self.cut_branch(head, &title, thread, &ids).await else {
+                    return;
+                };
+                name
+            }
         };
         let Step::Committed { sha, stat, full } = self
             .implement(&run, thread, &branch_name, &title, None)
@@ -4438,6 +4529,15 @@ impl Work {
                 }
                 Step::Dropped => {
                     dropped.push(pid);
+                    // D4: a later parent would hit the same rejected key; it stays open.
+                    let keyed = run
+                        .ids()
+                        .iter()
+                        .any(|i| self.store.get(*i).is_some_and(|r| r.status == WAITING_KEY));
+                    if keyed {
+                        unstarted = runs[k + 1..].iter().map(|r| r.head.id).collect();
+                        tracing::info!(parent = pid, unstarted = ?unstarted, "work: parent batch stopped, waiting for a key");
+                    }
                     let (r, b) = (repo.clone(), branch_name.clone());
                     let reset =
                         tokio::task::spawn_blocking(move || git::discard_uncommitted(&r, &b))
@@ -4451,6 +4551,9 @@ impl Work {
                         tracing::error!(parent = pid, branch = %branch_name, error = %e, rest = ?rest, next = "later parents failed, committed parents still merge", "work: parent batch reset failed");
                         self.fail_all(&rest, &format!("batch reset: {e}"));
                         dropped.extend(runs[k + 1..].iter().map(|r| r.head.id));
+                        break;
+                    }
+                    if keyed {
                         break;
                     }
                 }
@@ -4869,6 +4972,43 @@ impl Work {
         Some(branch_name)
     }
 
+    /// D4: back onto the branch a [`WAITING_KEY`] card left, keeping the edits its turn made before
+    /// the auth error. None = the branch is gone or cannot be checked out (the caller cuts a new one).
+    async fn resume_branch(&self, name: &str, thread: u64, ids: &[i64]) -> Option<String> {
+        let (repo, n) = (self.cfg.repo_path.clone(), name.to_owned());
+        let switched = tokio::task::spawn_blocking(move || {
+            if !git::branch_exists(&repo, &n) {
+                return Err("branch is gone".to_owned());
+            }
+            let opts = common::process::GitOpts::default();
+            let out = common::process::git(std::path::Path::new(&repo), &["switch", &n], &opts)
+                .map_err(|e| e.to_string())?;
+            match out.exit_code {
+                Some(0) => Ok(()),
+                _ => Err(out.stderr.trim().to_owned()),
+            }
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+        if let Err(e) = switched {
+            tracing::warn!(ids = ?ids, branch = name, error = %e, next = "a new branch is cut", "work: key-wait branch not resumed");
+            return None;
+        }
+        for id in ids {
+            self.patch(*id, &Patch::status(IMPLEMENTING, ""));
+        }
+        tracing::info!(ids = ?ids, branch = name, "work: resumed on the key-wait branch");
+        self.say(
+            thread,
+            &t!(
+                th: format!("🔑 ทำต่อบน branch `{name}` เดิม"),
+                en: format!("🔑 Continuing on the same branch `{name}`")
+            ),
+        )
+        .await;
+        Some(name.to_owned())
+    }
+
     /// The per-parent middle of [`Self::run`] and [`Self::run_parent_batch`] on the checked-out
     /// `branch_name`: implementation turn (gate / auto-answer), diff, already-done claim,
     /// optional sync-docs turn, local commit + hook fix rounds. [`Step::Dropped`] = every row is
@@ -4950,6 +5090,10 @@ impl Work {
             self.fail_all(&ids, "implementation timed out");
             return Step::Dropped;
         };
+        if reply.starts_with(crate::auth_alert::AUTH_MARK) {
+            self.park_for_key(&ids, thread, &reply, posted).await;
+            return Step::Dropped;
+        }
         if crate::kill_job::is_error_result(&reply) {
             self.say(
                 thread,
@@ -5006,6 +5150,12 @@ impl Work {
             let answered = self
                 .turn_posted(prompt::answer_prompt(&gate), thread, self.cfg.impl_timeout)
                 .await;
+            if let Some((r, p)) = &answered
+                && r.starts_with(crate::auth_alert::AUTH_MARK)
+            {
+                self.park_for_key(&ids, thread, r, *p).await;
+                return Step::Dropped;
+            }
             match answered {
                 Some((r, p)) if !crate::kill_job::is_error_result(&r) => {
                     reply = r;
@@ -6324,6 +6474,12 @@ impl Work {
             BatchVerb::Stop => {
                 self.store
                     .batch_cas(id, approval::RUNNING, approval::STOPPING, None)
+                    || self.store.batch_cas(
+                        id,
+                        approval::PAUSED,
+                        approval::STOPPED,
+                        Some("stopped by owner"),
+                    )
             }
         };
         tracing::info!(batch = id, verb = ?verb, sprint = %batch.sprint_path, outcome = if won { "won" } else { "already" }, "work: batch clicked");
@@ -6411,6 +6567,9 @@ impl Work {
             let thread = rows.iter().find_map(|r| r.thread_id);
             match outcome {
                 BatchOutcome::Clean => {}
+                BatchOutcome::Key(provider) => {
+                    return self.pause_batch(id, &provider).await;
+                }
                 BatchOutcome::Failed(reason) | BatchOutcome::Parked(reason) => {
                     return self.stop_batch(id, &reason, thread).await;
                 }
@@ -6509,6 +6668,7 @@ impl Work {
             }
         }
         let (mut merged, mut thread) = (0usize, None);
+        let mut key: Option<String> = None;
         for (row, p) in &cards {
             if unstarted.contains(&p.parent.id) {
                 continue;
@@ -6522,12 +6682,21 @@ impl Work {
             thread = thread.or_else(|| rows.iter().find_map(|r| r.thread_id));
             match batch_outcome(&rows) {
                 BatchOutcome::Clean => merged += 1,
+                BatchOutcome::Key(provider) => {
+                    lost.push(format!("waiting for key {provider}"));
+                    key = Some(provider);
+                }
                 BatchOutcome::Failed(reason) | BatchOutcome::Parked(reason) => lost.push(reason),
             }
         }
         tracing::info!(batch = id, merged, lost = ?lost, unstarted = ?unstarted, "work: batch one thread done");
         if !unstarted.is_empty() {
-            return self.stop_batch(id, "stopped by owner", thread).await;
+            // D4: later parents stay `open`; the waiting card resumes by itself, ▶️ Resume runs the rest.
+            let reason = match key {
+                Some(p) => format!("waiting for key {p}"),
+                None => "stopped by owner".to_owned(),
+            };
+            return self.stop_batch(id, &reason, thread).await;
         }
         if merged == 0 {
             let reason = lost
@@ -6554,6 +6723,18 @@ impl Work {
             ));
         }
         self.say(main, &text).await;
+    }
+
+    /// D4: `running|stopping -> paused` while a card waits for `provider`'s key; the next card
+    /// is not started (it would fail the same way). [`Self::resume_paused`] continues it.
+    async fn pause_batch(&self, id: i64, provider: &str) {
+        let reason = provider.to_owned();
+        let stored = [approval::RUNNING, approval::STOPPING].iter().any(|from| {
+            self.store
+                .batch_cas(id, from, approval::PAUSED, Some(reason.as_str()))
+        });
+        tracing::info!(batch = id, provider, stored, "work: batch paused");
+        self.repaint_batch(id).await;
     }
 
     /// Stop = `running|stopping -> stopped` with `reason`, the summary repainted with ▶️ Resume and

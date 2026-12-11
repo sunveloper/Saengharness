@@ -29,6 +29,9 @@ pub const RUNNING: &str = "running";
 /// ⏹ pressed: the card in progress finishes, no further card starts.
 pub const STOPPING: &str = "stopping";
 pub const STOPPED: &str = "stopped";
+/// A card waits for a provider key (docs/designs/llm-auth-expired.md D4); `stop_reason` = the
+/// provider. Resumes by itself once the key is saved; ⏹ turns it into `stopped`.
+pub const PAUSED: &str = "paused";
 /// Terminal: every card of the batch was handled.
 pub const FINISHED: &str = "done";
 
@@ -356,6 +359,10 @@ fn batch_content(batch: &Batch, current: Option<i64>, ran: usize) -> String {
             ),
             None => t!(th: "⏹ กำลังหยุด".to_owned(), en: "⏹ Stopping".to_owned()),
         },
+        PAUSED => t!(
+            th: format!("🔑 รอ key {reason} — จะทำต่อเองหลังบันทึก key ใหม่ (หรือกด ⏹ เพื่อหยุด)"),
+            en: format!("🔑 Waiting for the {reason} key — resumes by itself once a new key is saved (or press ⏹ to stop)")
+        ),
         STOPPED => t!(
             th: format!("⏸ หยุดแล้ว: {reason} — กด ▶️ ทำต่อ เพื่อรันการ์ดที่ยังเปิดอยู่"),
             en: format!("⏸ Stopped: {reason} — press ▶️ Resume to run the cards still open")
@@ -384,7 +391,7 @@ fn batch_buttons(batch: &Batch) -> Vec<Component> {
             ButtonStyle::Success,
             false,
         ),
-        RUNNING => button(
+        RUNNING | PAUSED => button(
             batch_custom_id(BatchVerb::Stop, batch.id),
             t!(th: "หยุด", en: "Stop"),
             Some("⏹"),

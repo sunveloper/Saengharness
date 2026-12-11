@@ -35,6 +35,11 @@ pub fn reply(provider: &str) -> String {
     format!("{AUTH_MARK}{text}")
 }
 
+/// The provider an auth `reply` names (its first word after [`AUTH_MARK`]); None for any other text.
+pub fn provider_of(reply: &str) -> Option<&str> {
+    reply.strip_prefix(AUTH_MARK)?.split_whitespace().next()
+}
+
 impl AuthAlert {
     pub fn set_poster(&self, poster: Poster) {
         *self.poster.lock().unwrap_or_else(PoisonError::into_inner) = Some(poster);
