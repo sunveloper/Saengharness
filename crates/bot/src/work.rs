@@ -160,6 +160,13 @@ pub const BATCH_SCHEMA: &str = "CREATE TABLE azdo_work_batches (
 );
 CREATE INDEX azdo_work_batches_sprint ON azdo_work_batches (sprint_path, status);";
 
+/// Appended to `bot::MIGRATIONS` (docs/designs/work-batch-pick.md D1): the picked approvals (JSON,
+/// NULL = all), the child filter (`bug`, NULL = all) and the posted cards with their bug counts
+/// (JSON, the select labels).
+pub const BATCH_PICK_SCHEMA: &str = "ALTER TABLE azdo_work_batches ADD COLUMN selected TEXT;
+ALTER TABLE azdo_work_batches ADD COLUMN child_filter TEXT;
+ALTER TABLE azdo_work_batches ADD COLUMN cards TEXT;";
+
 // ── Config ────────────────────────────────────────────────────────
 
 #[derive(Clone, Debug)]
@@ -673,7 +680,7 @@ fn read_approval(r: &rusqlite::Row<'_>) -> rusqlite::Result<approval::Approval> 
     })
 }
 
-const BATCH_COLUMNS: &str = "id, sprint_path, sprint_name, approval_ids, lines, channel_id, message_id, status, current_approval, stop_reason";
+const BATCH_COLUMNS: &str = "id, sprint_path, sprint_name, approval_ids, lines, channel_id, message_id, status, current_approval, stop_reason, selected, child_filter, cards";
 
 fn read_batch(r: &rusqlite::Row<'_>) -> rusqlite::Result<approval::Batch> {
     let ids: String = r.get(3)?;
@@ -689,6 +696,16 @@ fn read_batch(r: &rusqlite::Row<'_>) -> rusqlite::Result<approval::Batch> {
         status: r.get(7)?,
         current_approval: r.get(8)?,
         stop_reason: r.get(9)?,
+        // silent-ok: the column is written only by `set_batch_pick` as a JSON array
+        selected: r
+            .get::<_, Option<String>>(10)?
+            .and_then(|s| serde_json::from_str(&s).ok()),
+        child_filter: r.get(11)?,
+        // silent-ok: the column is written only by `insert_batch`; no cards = no select, only Run all
+        cards: r
+            .get::<_, Option<String>>(12)?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default(), // silent-ok: see above
     })
 }
 
@@ -1069,13 +1086,15 @@ impl Store {
         sprint_name: &str,
         approval_ids: &[i64],
         lines: &str,
+        cards: &[BatchCard],
     ) -> Result<i64, String> {
         let ids = serde_json::to_string(approval_ids).map_err(|e| e.to_string())?;
+        let cards = serde_json::to_string(cards).map_err(|e| e.to_string())?;
         let conn = self.0.conn();
         conn.execute(
-            "INSERT INTO azdo_work_batches (sprint_path, sprint_name, approval_ids, lines, status, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, 'open', ?5, ?5)",
-            params![sprint_path, sprint_name, ids, lines, now_ts()],
+            "INSERT INTO azdo_work_batches (sprint_path, sprint_name, approval_ids, lines, cards, status, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6, ?6)",
+            params![sprint_path, sprint_name, ids, lines, cards, now_ts()],
         )
         .map_err(|e| e.to_string())?;
         Ok(conn.last_insert_rowid())
@@ -1121,12 +1140,58 @@ impl Store {
     /// as `stop_reason` (None clears it).
     pub fn batch_cas(&self, id: i64, from: &str, to: &str, reason: Option<&str>) -> bool {
         match self.0.conn().execute(
-            "UPDATE azdo_work_batches SET status = ?3, stop_reason = ?4, updated_at = ?5 WHERE id = ?1 AND status = ?2",
+            // The pick ends with the run (finished / stopped): the next Run all starts from all.
+            "UPDATE azdo_work_batches SET status = ?3, stop_reason = ?4, updated_at = ?5,
+               selected = CASE WHEN ?3 IN ('done', 'stopped') THEN NULL ELSE selected END,
+               child_filter = CASE WHEN ?3 IN ('done', 'stopped') THEN NULL ELSE child_filter END
+             WHERE id = ?1 AND status = ?2",
             params![id, from, to, reason, now_ts()],
         ) {
             Ok(n) => n == 1,
             Err(e) => {
                 tracing::error!(batch = id, from, to, error = %e, next = "batch left as it was", "work: batch row write failed");
+                false
+            }
+        }
+    }
+
+    /// Stores the pick of an `open` summary (None = all approvals / all children).
+    pub fn set_batch_pick(
+        &self,
+        id: i64,
+        selected: Option<&[i64]>,
+        child_filter: Option<&str>,
+    ) -> Result<(), String> {
+        let selected = selected
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        self.0
+            .conn()
+            .execute(
+                "UPDATE azdo_work_batches SET selected = ?2, child_filter = ?3, updated_at = ?4 WHERE id = ?1",
+                params![id, selected, child_filter, now_ts()],
+            )
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+
+    /// `approved` -> `open` with `child_ids` = the children a Bug-only run left (design D2).
+    pub fn approval_reopen(&self, id: i64, child_ids: &[i64]) -> bool {
+        let ids = match serde_json::to_string(child_ids) {
+            Ok(ids) => ids,
+            Err(e) => {
+                tracing::error!(approval = id, error = %e, next = "approval stays approved", "work: approval row write failed");
+                return false;
+            }
+        };
+        match self.0.conn().execute(
+            "UPDATE azdo_work_approvals SET status = 'open', child_ids = ?2, updated_at = ?3 WHERE id = ?1 AND status = 'approved'",
+            params![id, ids, now_ts()],
+        ) {
+            Ok(n) => n == 1,
+            Err(e) => {
+                tracing::error!(approval = id, error = %e, next = "approval stays approved", "work: approval row write failed");
                 false
             }
         }
@@ -1189,8 +1254,7 @@ pub fn state_closed(cfg: &Config, item: &WorkItem) -> bool {
     item.state.trim().eq_ignore_ascii_case(&cfg.done_state)
 }
 
-/// One posted card of a sprint batch: `(approval id, parent id, parent title)`.
-type BatchCard = (i64, i64, String);
+use approval::BatchCard;
 
 /// How one card of a sprint batch ended (docs/designs/work-sprint-batch.md).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1462,6 +1526,8 @@ struct Prepared {
     targets: Vec<Target>,
     edit: GroupEdit,
     synced: Option<Vec<git::SyncReport>>,
+    /// A Bug-only run: the open non-Bug children left on the card (empty otherwise).
+    rest: Vec<i64>,
 }
 
 /// Why [`Work::approval_run`] has nothing to run (the card is repainted already).
@@ -1470,6 +1536,18 @@ enum ApprovalSkip {
     Reopened(String),
     /// Every child is Done: the card is `empty`.
     Empty,
+    /// A Bug-only run and the card has no open Bug child: the card is `open` again.
+    NoBug,
+}
+
+/// How [`Work::run_approval`] ended.
+enum Ran {
+    /// Nothing ran: read failed (card `open`) or every child Done (`empty`).
+    Skipped,
+    /// Bug-only and no open Bug child: the card stayed `open`.
+    NoBug,
+    /// Ran; the children a Bug-only run left on the card.
+    Done(Vec<i64>),
 }
 
 /// What [`Work::run`] works on. One card: `head` = the card, `parent` its parent, one target.
@@ -6376,7 +6454,13 @@ impl Work {
             batch
                 .get_or_insert_with(|| (group.sprint.clone(), Vec::new()))
                 .1
-                .push((id, parent.id, parent.title.clone()));
+                .push((
+                    id,
+                    parent.id,
+                    parent.title.clone(),
+                    group.children.iter().filter(|c| prompt::is_bug(c)).count(),
+                    group.children.len(),
+                ));
         }
         if let Some((sprint, list)) = batch {
             self.post_batch(main, &sprint, &list).await;
@@ -6429,12 +6513,13 @@ impl Work {
                 self.repaint_batch(old.id).await;
             }
         }
-        let ids: Vec<i64> = list.iter().map(|(a, _, _)| *a).collect();
-        let cards: Vec<(i64, String)> = list.iter().map(|(_, p, t)| (*p, t.clone())).collect();
+        let ids: Vec<i64> = list.iter().map(|c| c.0).collect();
+        let cards: Vec<(i64, String, usize)> =
+            list.iter().map(|c| (c.1, c.2.clone(), c.3)).collect();
         let lines = approval::batch_lines(sprint, &cards);
         let id = match self
             .store
-            .insert_batch(&sprint.path, &sprint.name, &ids, &lines)
+            .insert_batch(&sprint.path, &sprint.name, &ids, &lines, list)
         {
             Ok(id) => id,
             Err(e) => {
@@ -6477,7 +6562,17 @@ impl Work {
 
     fn batch_edit(&self, batch: &approval::Batch) -> Edit {
         let (current, ran) = self.batch_progress(batch);
-        approval::batch_repaint(batch, current, ran)
+        let open: Vec<i64> = batch
+            .approval_ids
+            .iter()
+            .copied()
+            .filter(|a| {
+                self.store
+                    .approval(*a)
+                    .is_some_and(|r| r.status == approval::OPEN)
+            })
+            .collect();
+        approval::batch_repaint(batch, current, ran, &open)
     }
 
     /// Repaints the posted summary from its stored row; a summary never posted is left alone.
@@ -6517,10 +6612,70 @@ impl Work {
             }
             return;
         };
-        let won = match verb {
-            BatchVerb::Run | BatchVerb::Resume => [approval::OPEN, approval::STOPPED]
+        if verb == BatchVerb::Pick {
+            // Design D3: picking only stores `selected` and repaints the count.
+            let picked: Vec<i64> = click
+                .values
                 .iter()
-                .any(|from| self.store.batch_cas(id, from, approval::RUNNING, None)),
+                .filter_map(|v| v.parse().ok()) // silent-ok: a non-numeric option value is not ours
+                .filter(|a| batch.approval_ids.contains(a))
+                .collect();
+            if batch.status == approval::OPEN
+                && let Err(e) = self.store.set_batch_pick(
+                    id,
+                    Some(&picked).filter(|p| !p.is_empty()).map(Vec::as_slice),
+                    None,
+                )
+            {
+                tracing::error!(batch = id, error = %e, next = "pick not stored", "work: batch row write failed");
+            }
+            tracing::info!(batch = id, picked = ?picked, "work: batch picked");
+            let now = self.store.batch(id).unwrap_or(batch);
+            let edit = self.batch_edit(&now);
+            self.queue.respond_edit(&mut click.interaction, edit).await;
+            return;
+        }
+        if batch.status == approval::OPEN {
+            // The pick of this run: Run all = everything, Bug only = every card's bugs, Run
+            // selected = the stored pick.
+            let pick = match verb {
+                BatchVerb::Bugs => Some((None, Some(approval::BUG_ONLY))),
+                BatchVerb::RunSel => batch
+                    .selected
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| (Some(s), None)),
+                BatchVerb::Run => Some((None, None)),
+                _ => None,
+            };
+            match pick {
+                Some((sel, filter)) => {
+                    if let Err(e) = self.store.set_batch_pick(id, sel, filter) {
+                        tracing::error!(batch = id, verb = ?verb, error = %e, next = "run uses the stored pick", "work: batch row write failed");
+                    }
+                }
+                None if verb == BatchVerb::RunSel => {
+                    tracing::warn!(
+                        batch = id,
+                        reason = "nothing picked",
+                        next = "click ignored",
+                        "work: batch clicked"
+                    );
+                    if let Err(e) = self.queue.out().defer_update(&click.interaction).await {
+                        tracing::warn!(error = %e, "work: click ack failed");
+                    }
+                    return;
+                }
+                None => {}
+            }
+        }
+        let won = match verb {
+            BatchVerb::Pick => false,
+            BatchVerb::Run | BatchVerb::Resume | BatchVerb::Bugs | BatchVerb::RunSel => {
+                [approval::OPEN, approval::STOPPED]
+                    .iter()
+                    .any(|from| self.store.batch_cas(id, from, approval::RUNNING, None))
+            }
             BatchVerb::Stop => {
                 self.store
                     .batch_cas(id, approval::RUNNING, approval::STOPPING, None)
@@ -6536,7 +6691,7 @@ impl Work {
         let now = self.store.batch(id).unwrap_or(batch);
         let edit = self.batch_edit(&now);
         self.queue.respond_edit(&mut click.interaction, edit).await;
-        if won && verb != BatchVerb::Stop {
+        if won && !matches!(verb, BatchVerb::Stop | BatchVerb::Pick) {
             let me = self.clone();
             self.spawn(async move { me.run_batch(id).await });
         }
@@ -6560,7 +6715,8 @@ impl Work {
         if self.cfg.batch_sprint_one_thread {
             return self.run_batch_one_thread(id, &batch).await;
         }
-        for (k, &aid) in batch.approval_ids.iter().enumerate() {
+        let bug_only = batch.bug_only();
+        for (k, aid) in batch.run_ids().into_iter().enumerate() {
             let Some(now) = self.store.batch(id) else {
                 tracing::error!(batch = id, next = "loop ends", "work: batch row unreadable");
                 return;
@@ -6598,7 +6754,10 @@ impl Work {
             let started = now_ts();
             let parent = row.parent_id;
             let children = row.child_ids.clone();
-            self.run_approval(row).await;
+            let ran = self.run_approval(row.clone(), bug_only).await;
+            if matches!(ran, Ran::NoBug) {
+                continue;
+            }
             let reopened = self
                 .store
                 .approval(aid)
@@ -6615,6 +6774,9 @@ impl Work {
                 batch_outcome(&rows)
             };
             let thread = rows.iter().find_map(|r| r.thread_id);
+            if let Ran::Done(rest) = &ran {
+                self.reopen_with_rest(&row, rest).await;
+            }
             match outcome {
                 BatchOutcome::Clean => {}
                 BatchOutcome::Key(provider) => {
@@ -6648,7 +6810,8 @@ impl Work {
         // (approval, prepared card) in card order; `lost` = cards left out with the reason.
         let mut cards: Vec<(Approval, Prepared)> = Vec::new();
         let mut lost: Vec<String> = Vec::new();
-        for &aid in &batch.approval_ids {
+        let bug_only = batch.bug_only();
+        for aid in batch.run_ids() {
             let Some(row) = self.store.approval(aid) else {
                 tracing::warn!(
                     batch = id,
@@ -6670,8 +6833,9 @@ impl Work {
             if let Err(e) = self.store.set_batch_current(id, aid) {
                 tracing::error!(batch = id, approval = aid, error = %e, next = "progress shows the previous card", "work: batch row write failed");
             }
-            match self.approval_run(&row, false).await {
+            match self.approval_run(&row, false, bug_only).await {
                 Ok(prepared) => cards.push((row, prepared)),
+                Err(ApprovalSkip::NoBug) => {}
                 Err(ApprovalSkip::Reopened(e)) => {
                     lost.push(format!(
                         "WI #{} could not read Azure DevOps: {e}",
@@ -6723,6 +6887,7 @@ impl Work {
             if unstarted.contains(&p.parent.id) {
                 continue;
             }
+            self.reopen_with_rest(row, &p.rest).await;
             let rows: Vec<Row> = row
                 .child_ids
                 .iter()
@@ -6937,7 +7102,9 @@ impl Work {
                 let edit = approval::repaint(approval::APPROVED, &row);
                 self.queue.respond_edit(&mut click.interaction, edit).await;
                 let me = self.clone();
-                self.spawn(async move { me.run_approval(row).await });
+                self.spawn(async move {
+                    me.run_approval(row, false).await;
+                });
             }
         }
     }
@@ -6963,14 +7130,32 @@ impl Work {
 
     /// ✅ (G4): waits for the poll lock, re-reads the parent and its children, restarts the rows
     /// of the children that are not Done in the group and runs them as one group run.
-    async fn run_approval(&self, row: Approval) {
+    async fn run_approval(&self, row: Approval, bug_only: bool) -> Ran {
         let _guard = self.poll_lock.lock().await;
         // Held as long as poll_lock: update swap / idle restart wait (WI-403794, 2026-12-11).
         let _busy = common::busy::hold("work-card");
-        // silent-ok: approval_run logs and repaints every skip itself
-        if let Ok(p) = self.approval_run(&row, true).await {
-            self.run_group(&p.parent, &p.comments, p.targets, None, p.edit, p.synced)
-                .await;
+        // approval_run logs and repaints every skip itself
+        match self.approval_run(&row, true, bug_only).await {
+            Ok(p) => {
+                self.run_group(&p.parent, &p.comments, p.targets, None, p.edit, p.synced)
+                    .await;
+                Ran::Done(p.rest)
+            }
+            Err(ApprovalSkip::NoBug) => Ran::NoBug,
+            Err(_) => Ran::Skipped, // silent-ok: approval_run logged and repainted the skip
+        }
+    }
+
+    /// Design D2: a Bug-only run left `rest` on the card: it is `open` again with only those
+    /// children and its card repainted.
+    async fn reopen_with_rest(&self, row: &Approval, rest: &[i64]) {
+        if rest.is_empty() {
+            return;
+        }
+        let stored = self.store.approval_reopen(row.id, rest);
+        tracing::info!(approval = row.id, parent = row.parent_id, rest = ?rest, stored, "work: batch card reopened with the non-bug children");
+        if stored && let Some(now) = self.store.approval(row.id) {
+            self.repaint_card(&now, approval::OPEN).await;
         }
     }
 
@@ -6979,7 +7164,12 @@ impl Work {
     /// owner's edit. `sync` runs the workspace sync first (G4 step 1); the sprint one-thread run
     /// syncs once itself. Err = nothing to run, the card is already repainted: `Reopened` (read
     /// failed, `open` again) or `Empty` (every child Done).
-    async fn approval_run(&self, row: &Approval, sync: bool) -> Result<Prepared, ApprovalSkip> {
+    async fn approval_run(
+        &self,
+        row: &Approval,
+        sync: bool,
+        bug_only: bool,
+    ) -> Result<Prepared, ApprovalSkip> {
         let mut ids = vec![row.parent_id];
         ids.extend(row.child_ids.iter().copied());
         let read = match self.azdo.fetch_by_ids(&ids).await {
@@ -7017,6 +7207,31 @@ impl Work {
             .filter(|i| row.child_ids.contains(&i.id) && !state_closed(&self.cfg, i))
             .collect();
         targets.sort_by_key(|i| i.id);
+        let mut rest: Vec<i64> = Vec::new();
+        if bug_only {
+            rest = targets
+                .iter()
+                .filter(|i| !prompt::is_bug(i))
+                .map(|i| i.id)
+                .collect();
+            targets.retain(prompt::is_bug);
+            if targets.is_empty() && !rest.is_empty() {
+                let reopened = self
+                    .store
+                    .approval_cas(row.id, approval::APPROVED, approval::OPEN);
+                tracing::info!(
+                    approval = row.id,
+                    parent = row.parent_id,
+                    reason = "no bug child",
+                    reopened,
+                    "work: batch card skipped"
+                );
+                if reopened {
+                    self.repaint_card(row, approval::OPEN).await;
+                }
+                return Err(ApprovalSkip::NoBug);
+            }
+        }
         if targets.is_empty() {
             // Terminal: a later click repaints this text from the stored status.
             let stored = self
@@ -7066,6 +7281,7 @@ impl Work {
             targets: run,
             edit,
             synced,
+            rest,
         })
     }
 

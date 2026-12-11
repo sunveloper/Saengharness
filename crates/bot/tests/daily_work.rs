@@ -8343,7 +8343,14 @@ fn batch_outcome_judges_every_row_status() {
 #[test]
 fn batch_custom_ids_round_trip() {
     use work::approval::{BatchVerb, batch_custom_id, parse_batch_custom_id, parse_custom_id};
-    for verb in [BatchVerb::Run, BatchVerb::Stop, BatchVerb::Resume] {
+    for verb in [
+        BatchVerb::Run,
+        BatchVerb::Stop,
+        BatchVerb::Resume,
+        BatchVerb::Pick,
+        BatchVerb::Bugs,
+        BatchVerb::RunSel,
+    ] {
         let id = batch_custom_id(verb, 5);
         assert_eq!(parse_batch_custom_id(&id), Some((verb, 5)));
         assert_eq!(parse_custom_id(&id), None, "not an approval verb");
@@ -8427,7 +8434,10 @@ async fn batch_summary_per_sprint_follows_its_cards_in_sprint_order() {
     );
     assert_eq!(
         fake::button_ids(&summaries[0].components),
-        ["saengharness:work:batch:run:1"]
+        [
+            "saengharness:work:batch:run:1",
+            "saengharness:work:batch:runsel:1"
+        ]
     );
     let (a, b) = (r.store.batch(1).unwrap(), r.store.batch(2).unwrap());
     assert_eq!(
@@ -8840,7 +8850,9 @@ fn batch_table_migrates_onto_an_existing_db() {
     };
     drop(common::store::open(&path, &[before]).unwrap());
     let store = Store::new(common::store::open(&path, &[bot::MIGRATIONS]).unwrap());
-    let id = store.insert_batch(CUR, "Sp 7", &[1, 2], "lines").unwrap();
+    let id = store
+        .insert_batch(CUR, "Sp 7", &[1, 2], "lines", &[])
+        .unwrap();
     assert_eq!(store.batch(id).unwrap().approval_ids, [1, 2]);
 }
 
@@ -9385,6 +9397,108 @@ mod batch {
         run_all(&r, "run").await;
         assert_eq!(r.discord.lock().opened_threads.len(), 2, "two threads");
         assert_eq!(merges_on_main(&clone), 2, "one merge per card");
+    }
+
+    /// Parents 7 and 8; `kinds` = (child id, parent, work item type).
+    fn typed_board(kinds: &[(i64, i64, &str)]) -> Board {
+        let kids: Vec<(i64, i64, &str)> = kinds.iter().map(|(c, p, _)| (*c, *p, "New")).collect();
+        let mut board = parents_board(&[(7, "Feature A"), (8, "Feature B")], &kids);
+        for (id, _, kind) in kinds {
+            let item = board
+                .items
+                .iter_mut()
+                .find(|v| v["id"] == json!(id))
+                .unwrap();
+            item["fields"]["System.WorkItemType"] = json!(kind);
+        }
+        board
+    }
+
+    /// Card 1 = parent 7 (bug 42, task 43), card 2 = parent 8 (bug 52).
+    fn mixed_board() -> Board {
+        typed_board(&[(42, 7, "Bug"), (43, 7, "Task"), (52, 8, "Bug")])
+    }
+
+    async fn pick_click(r: &Rig, verb: &str, values: &[&str]) {
+        let msg = batch_message(r, 1);
+        r.work
+            .click(work_click(&format!("batch:{verb}"), 1, msg, values))
+            .await;
+        r.work.join_background().await;
+    }
+
+    #[tokio::test]
+    async fn bug_only_runs_only_bug_children() {
+        let (_tmp, clone) = repo();
+        let fake = server(mixed_board());
+        let r = rig_two(&clone, &fake, parents_batch_host(&clone, &[]), &[]).await;
+        let ids = fake::button_ids(&batch_summaries(&r)[0].components);
+        assert!(
+            ids.contains(&"saengharness:work:batch:bugs:1".to_owned()),
+            "{ids:?}"
+        );
+        assert!(r.texts().contains("1 bug"), "{}", r.texts());
+        run_all(&r, "bugs").await;
+        assert!(r.store.get(42).is_some() && r.store.get(52).is_some());
+        assert!(r.store.get(43).is_none(), "the task child never ran");
+        let b = r.store.batch(1).unwrap();
+        assert_eq!((b.status.as_str(), b.child_filter), ("done", None));
+    }
+
+    #[tokio::test]
+    async fn bug_only_skips_parent_without_bug() {
+        let (_tmp, clone) = repo();
+        let fake = server(typed_board(&[(42, 7, "Task"), (52, 8, "Bug")]));
+        let r = rig_two(&clone, &fake, parents_batch_host(&clone, &[]), &[]).await;
+        run_all(&r, "bugs").await;
+        assert!(r.store.get(42).is_none(), "parent 7 has no bug child");
+        assert!(r.store.get(52).is_some());
+        assert_eq!(r.store.approval(1).unwrap().status, "open");
+        assert_eq!(r.store.approval(1).unwrap().child_ids, [42]);
+        assert_eq!(r.store.approval(2).unwrap().status, "approved");
+    }
+
+    #[tokio::test]
+    async fn run_selected_runs_only_picked_cards() {
+        let (_tmp, clone) = repo();
+        let fake = server(two_parents());
+        let host = parents_batch_host(&clone, &[]);
+        let r = rig_two(&clone, &fake, host.clone(), &[]).await;
+        pick_click(&r, "pick", &["2"]).await;
+        assert_eq!(r.store.batch(1).unwrap().selected, Some(vec![2]));
+        let edit = last_edit_of(&r, batch_message(&r, 1));
+        assert!(
+            fake::button_ids(&edit.components.unwrap())
+                .contains(&"saengharness:work:batch:runsel:1".to_owned())
+        );
+        pick_click(&r, "runsel", &[]).await;
+        assert_eq!(impl_prompts(&host).len(), 1, "only parent 8 ran");
+        assert!(r.store.get(52).is_some() && r.store.get(42).is_none());
+        assert_eq!(r.store.batch(1).unwrap().status, "done");
+    }
+
+    #[tokio::test]
+    async fn unpicked_cards_stay_open() {
+        let (_tmp, clone) = repo();
+        let fake = server(two_parents());
+        let r = rig_two(&clone, &fake, parents_batch_host(&clone, &[]), &[]).await;
+        pick_click(&r, "pick", &["1"]).await;
+        pick_click(&r, "runsel", &[]).await;
+        assert_eq!(r.store.approval(1).unwrap().status, "approved");
+        assert_eq!(r.store.approval(2).unwrap().status, "open");
+        let b = r.store.batch(1).unwrap();
+        assert_eq!((b.selected, b.child_filter), (None, None), "pick cleared");
+    }
+
+    #[tokio::test]
+    async fn bug_only_leaves_other_children_on_the_card() {
+        let (_tmp, clone) = repo();
+        let fake = server(mixed_board());
+        let r = rig_two(&clone, &fake, parents_batch_host(&clone, &[]), &[]).await;
+        run_all(&r, "bugs").await;
+        let a = r.store.approval(1).unwrap();
+        assert_eq!((a.status.as_str(), a.child_ids), ("open", vec![43]));
+        assert_eq!(r.store.approval(2).unwrap().status, "approved");
     }
 
     /// A ✏️ edit reaches only its own parent's prompt.

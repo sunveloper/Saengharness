@@ -678,6 +678,15 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
 - `batch_sprint_one_thread` default true: `!work now` ▶️ Run all / Resume runs every open approval
   card through one `run_parent_batch` (step 3b; one thread, one merge commit); false = one
   `run_approval` per card, stopping at the first failed card.
+- `!work now` summary pick (docs/designs/work-batch-pick.md): an `open` summary carries a
+  multi-select of the open cards (`WI #<parent> <title> · <b> bug / <n>`, custom id
+  `saengharness:work:batch:pick:<id>`), `▶️ Run all`, `🐞 Bug only (<sum>)` (`bugs`; only when
+  0 < bugs < children) and `▶️ Run selected (<k>)` (`runsel`, disabled at 0). Columns
+  `azdo_work_batches.selected` (JSON approval ids), `child_filter` (`bug`), `cards` (JSON, bug
+  counts; migration `BATCH_PICK_SCHEMA`); cleared when the batch ends `done`/`stopped`. Bug only
+  narrows each card's children by `prompt::is_bug`; a parent without a bug child stays `open`;
+  after the run a card with non-bug children left goes back to `open` with `child_ids` = those
+  (card repainted). Run all clears the pick. Cards past 25 are not in the select.
 - `poll_seconds` 300 (60..86400); `max_cards_per_poll` 2 (1..20; caps parents per automatic poll,
   W17); `settle_seconds` 600
   (0..3600); `settle_max_seconds` 1800 (60..7200); `autostart` true.

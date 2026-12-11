@@ -402,5 +402,7 @@ pub const MIGRATIONS: common::store::Migrations = common::store::Migrations {
         crate::work::BATCH_SCHEMA,
         // Owner 2026-12-09: mode switch any time, the one-shot `mode_switch` prompt flag.
         crate::thread_settings::MODE_NOTE_SCHEMA,
+        // Owner 2026-12-11: pick which cards a sprint batch runs (work-batch-pick.md).
+        crate::work::BATCH_PICK_SCHEMA,
     ],
 };

@@ -1,6 +1,6 @@
 # Design: pick which cards a sprint batch runs (`!work now` summary)
 
-Owner 2026-12-11. Status: proposed.
+Owner 2026-12-11. Status: implemented (2026-12-11; extra column `cards` holds the per-card bug counts).
 
 ## Problem
 The `!work now` sprint summary (`azdo_work_batches`, design `work-sprint-batch.md`) has one

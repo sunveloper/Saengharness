@@ -92,13 +92,54 @@ pub struct Batch {
     /// The approval the run loop started last.
     pub current_approval: Option<i64>,
     pub stop_reason: Option<String>,
+    /// docs/designs/work-batch-pick.md D1: the approvals the owner picked (None = all).
+    pub selected: Option<Vec<i64>>,
+    /// `bug` = run only the Bug children (None = all children).
+    pub child_filter: Option<String>,
+    /// The posted cards with their bug counts, in card order (the select labels).
+    pub cards: Vec<BatchCard>,
 }
+
+impl Batch {
+    /// The approvals a run walks: the picked ones in card order, else all.
+    pub fn run_ids(&self) -> Vec<i64> {
+        match self.selected.as_deref() {
+            Some(sel) if !sel.is_empty() => self
+                .approval_ids
+                .iter()
+                .copied()
+                .filter(|a| sel.contains(a))
+                .collect(),
+            _ => self.approval_ids.clone(),
+        }
+    }
+
+    /// The run narrows every card to its Bug children.
+    pub fn bug_only(&self) -> bool {
+        self.child_filter.as_deref() == Some(BUG_ONLY)
+    }
+}
+
+/// One posted card of a sprint batch: `(approval id, parent id, parent title, bug children,
+/// children)`.
+pub type BatchCard = (i64, i64, String, usize, usize);
+
+/// `Batch::child_filter` value of the Bug only run.
+pub const BUG_ONLY: &str = "bug";
+/// Discord's select menu holds at most this many options.
+const SELECT_MAX: usize = 25;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BatchVerb {
     Run,
     Stop,
     Resume,
+    /// The select: stores the picked cards.
+    Pick,
+    /// Bug only.
+    Bugs,
+    /// Run selected.
+    RunSel,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,6 +294,9 @@ pub fn batch_custom_id(verb: BatchVerb, batch: i64) -> String {
         BatchVerb::Run => "run",
         BatchVerb::Stop => "stop",
         BatchVerb::Resume => "resume",
+        BatchVerb::Pick => "pick",
+        BatchVerb::Bugs => "bugs",
+        BatchVerb::RunSel => "runsel",
     };
     format!("{PREFIX}{KIND}:batch:{word}:{batch}")
 }
@@ -268,6 +312,9 @@ pub fn parse_batch_custom_id(id: &str) -> Option<(BatchVerb, i64)> {
         "run" => BatchVerb::Run,
         "stop" => BatchVerb::Stop,
         "resume" => BatchVerb::Resume,
+        "pick" => BatchVerb::Pick,
+        "bugs" => BatchVerb::Bugs,
+        "runsel" => BatchVerb::RunSel,
         _ => return None,
     };
     // silent-ok: a non-numeric id is a foreign custom id; the caller logs the bad id
@@ -307,8 +354,9 @@ fn sprint_dates(sprint: &Sprint) -> String {
     }
 }
 
-/// The summary's header and one line per posted card `(parent id, title)`, in card order.
-pub fn batch_lines(sprint: &Sprint, cards: &[(i64, String)]) -> String {
+/// The summary's header and one line per posted card `(parent id, title, bug children)`, in card
+/// order.
+pub fn batch_lines(sprint: &Sprint, cards: &[(i64, String, usize)]) -> String {
     let name = cut(&sprint.name, 80);
     let dates = sprint_dates(sprint);
     let n = cards.len();
@@ -317,8 +365,13 @@ pub fn batch_lines(sprint: &Sprint, cards: &[(i64, String)]) -> String {
         en: format!("### 📦 {name}{dates} — {n} cards")
     );
     let mut shown = 0;
-    for (parent, title) in cards {
-        let line = format!("\n• WI #{parent} {}", cut(title, 80));
+    for (parent, title, bugs) in cards {
+        let bug = if *bugs > 0 {
+            format!(" · {bugs} bug")
+        } else {
+            String::new()
+        };
+        let line = format!("\n• WI #{parent} {}{bug}", cut(title, 80));
         if text.chars().count() + line.chars().count() > BATCH_LINES_CHARS {
             break;
         }
@@ -377,20 +430,84 @@ fn batch_content(batch: &Batch, current: Option<i64>, ran: usize) -> String {
         ),
         other => format!("• {other}"),
     };
-    format!("{}\n{status}", batch.lines)
+    let mode = if !matches!(
+        batch.status.as_str(),
+        OPEN | RUNNING | STOPPING | PAUSED | STOPPED
+    ) {
+        String::new()
+    } else if batch.child_filter.as_deref() == Some(BUG_ONLY) {
+        t!(th: " · โหมด: เฉพาะ bug".to_owned(), en: " · mode: bug only".to_owned())
+    } else if let Some(k) = batch.selected.as_ref().map(Vec::len).filter(|k| *k > 0) {
+        t!(th: format!(" · โหมด: เลือก {k} การ์ด"), en: format!(" · mode: {k} selected"))
+    } else {
+        String::new()
+    };
+    format!("{}\n{status}{mode}", batch.lines)
 }
 
-fn batch_buttons(batch: &Batch) -> Vec<Component> {
-    use crate::components::button;
+/// The select row, then the run buttons, of an `open` summary; `open` = the approvals still open.
+fn batch_open_rows(batch: &Batch, open: &[i64]) -> Vec<Component> {
+    use crate::components::{button, multi_select, option, row};
     let name = cut(&batch.sprint_name, 40);
-    let one = match batch.status.as_str() {
-        OPEN => button(
-            batch_custom_id(BatchVerb::Run, batch.id),
-            &t!(th: format!("รันทั้งหมด ({name})"), en: format!("Run all ({name})")),
-            Some("▶️"),
-            ButtonStyle::Success,
+    let cards: Vec<&BatchCard> = batch.cards.iter().filter(|c| open.contains(&c.0)).collect();
+    let picked = |a: i64| batch.selected.as_ref().is_some_and(|s| s.contains(&a));
+    let mut rows = Vec::new();
+    if !cards.is_empty() {
+        let options = cards
+            .iter()
+            .take(SELECT_MAX)
+            .map(|(a, p, title, bugs, n)| {
+                option(
+                    common::text::clip_fit(
+                        &format!("WI #{p} {} · {bugs} bug / {n}", cut(title, 60)),
+                        100,
+                    ),
+                    a.to_string(),
+                    None,
+                    None,
+                    picked(*a),
+                )
+            })
+            .collect();
+        rows.push(row(vec![multi_select(
+            batch_custom_id(BatchVerb::Pick, batch.id),
+            t!(th: "เลือกการ์ดที่จะรัน…".to_owned(), en: "Pick cards to run…".to_owned()),
+            options,
+        )]));
+    }
+    let (bugs, total) = cards.iter().fold((0, 0), |(b, t), c| (b + c.3, t + c.4));
+    let k = cards.iter().filter(|c| picked(c.0)).count();
+    let mut buttons = vec![button(
+        batch_custom_id(BatchVerb::Run, batch.id),
+        &t!(th: format!("รันทั้งหมด ({name})"), en: format!("Run all ({name})")),
+        Some("▶️"),
+        ButtonStyle::Success,
+        false,
+    )];
+    if bugs > 0 && bugs < total {
+        buttons.push(button(
+            batch_custom_id(BatchVerb::Bugs, batch.id),
+            &t!(th: format!("เฉพาะ bug ({bugs})"), en: format!("Bug only ({bugs})")),
+            Some("🐞"),
+            ButtonStyle::Primary,
             false,
-        ),
+        ));
+    }
+    buttons.push(button(
+        batch_custom_id(BatchVerb::RunSel, batch.id),
+        &t!(th: format!("รันที่เลือก ({k})"), en: format!("Run selected ({k})")),
+        Some("▶️"),
+        ButtonStyle::Secondary,
+        k == 0,
+    ));
+    rows.push(row(buttons));
+    rows
+}
+
+fn batch_buttons(batch: &Batch, open: &[i64]) -> Vec<Component> {
+    use crate::components::button;
+    let one = match batch.status.as_str() {
+        OPEN => return batch_open_rows(batch, open),
         RUNNING | PAUSED => button(
             batch_custom_id(BatchVerb::Stop, batch.id),
             t!(th: "หยุด", en: "Stop"),
@@ -414,17 +531,17 @@ fn batch_buttons(batch: &Batch) -> Vec<Component> {
 pub fn batch_card(batch: &Batch) -> Message {
     Message {
         content: batch_content(batch, None, 0),
-        components: batch_buttons(batch),
+        components: batch_buttons(batch, &batch.approval_ids),
         delete_button: DeleteButton::Never,
         ..Message::default()
     }
 }
 
 /// The summary repainted from its row's status (see [`batch_content`] for `current`/`ran`).
-pub fn batch_repaint(batch: &Batch, current: Option<i64>, ran: usize) -> Edit {
+pub fn batch_repaint(batch: &Batch, current: Option<i64>, ran: usize, open: &[i64]) -> Edit {
     Edit {
         content: Some(batch_content(batch, current, ran)),
-        components: Some(batch_buttons(batch)),
+        components: Some(batch_buttons(batch, open)),
         delete_button: DeleteButton::Never,
         ..Edit::default()
     }
