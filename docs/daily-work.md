@@ -430,7 +430,10 @@ leaves it alone (owner 2026-11-20).
    `[azdo] deploy_stage`). Pure `work::deploy_verdict` decides (owner 2026-12-09: wait until
    green; no fail, no timeout, no re-run): Pass = the stage `succeeded` on ANY containing build
    (own or someone else's later build; a later failure does not undo it); else Wait, forever. The
-   only exits of a `deploying` row: a green containing build, or `!work deploy <id>`. Pure
+   only exits of a `deploying` row: a green containing build, or `!work deploy <id>`. A restart keeps `deploying` rows
+   (`recover` fails only `implementing`); the first `deploy_tick` after boot passes them on a green
+   build that ended while the bot was down; test
+   `daily_work::deploy_row_survives_restart_recover_then_passes_on_green_build`. Pure
    `work::deploy_failures` lists the containing builds that ended failed (stage completed and not
    canceled/skipped, or no stage record and build result `failed`), oldest first, each with the
    culprit of the oldest failed one: own (oldest containing) build = `this card`, else

@@ -7876,6 +7876,40 @@ async fn deploy_v2_one_green_build_moves_three_shas_in_one_tick() {
     );
 }
 
+/// A restart keeps `deploying` rows (`recover` fails only `implementing`); the next tick passes them.
+#[tokio::test]
+async fn deploy_row_survives_restart_recover_then_passes_on_green_build() {
+    let (_tmp, clone) = repo();
+    let head = git(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+    let (fake, _) = deploy_server(
+        Board::default(),
+        azdo_fake::Pipeline {
+            builds: vec![azdo_fake::build_json(501, "completed", "succeeded", &head)],
+            timelines: vec![green_timeline(501)],
+        },
+    );
+    let (tmp, store) = store();
+    deploying_row(&store, 60, &head);
+    // A fresh Work on the same store, as a new boot builds it.
+    let r = rig_on(
+        gate_cfg(&fake.url, &clone, &[]),
+        Host::plans(),
+        store.clone(),
+        tmp,
+    );
+    Arc::clone(&r.work).recover().await;
+    assert_eq!(store.get(60).unwrap().status, work::DEPLOYING);
+    assert!(r.sent().is_empty(), "no restart notice: {}", r.texts());
+    r.work.deploy_tick().await;
+    assert_eq!(store.get(60).unwrap().status, work::CODES_REVIEW);
+    let states: Vec<String> = patch_bodies(&fake)
+        .iter()
+        .filter(|p| p[0]["path"] == "/fields/System.State")
+        .map(|p| p[0]["value"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(states, ["Code Review"]);
+}
+
 #[test]
 fn deploy_fix_stage_found_on_a_task_record_and_stage_wins_over_task() {
     let tasks = json!({"records": [
