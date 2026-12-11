@@ -77,3 +77,10 @@ vs. per card.
 
 ## Verification
 `cargo test -p bot --test all daily_work`, `cargo xtask gate --only check-lang`.
+
+## As built (drift review 2026-12-11)
+- A third column `cards` (JSON per-approval bug/child counts) joins `selected` and
+  `child_filter` in the migration.
+- The select lists the first 25 open cards; the "and N more" note from D3 is not shown yet
+  (sprints so far have at most a handful of parents). Cards past 25 still run via Run all.
+- ⏹ / stop clears `child_filter`, so ▶️ Resume after a Bug-only stop runs all children (D1).
