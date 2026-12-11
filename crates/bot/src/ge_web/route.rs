@@ -7,6 +7,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -124,15 +125,34 @@ pub struct Api {
     config: Config,
     attach: Arc<dyn Attach>,
     state: tokio::sync::Mutex<Shared>,
+    /// `sessions.len()` as of the last finished turn (readable while a turn holds `state`).
+    known: AtomicUsize,
+}
+
+/// What `!ge status` shows of the route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RouteSnapshot {
+    /// A turn holds the route mutex.
+    pub busy: bool,
+    pub sessions: usize,
 }
 
 impl Api {
+    /// Never waits: `busy` = the mutex is held by a turn.
+    pub fn snapshot(&self) -> RouteSnapshot {
+        RouteSnapshot {
+            busy: self.state.try_lock().is_err(),
+            sessions: self.known.load(Ordering::Relaxed),
+        }
+    }
+
     pub fn new(port: u16, config: Config, attach: Arc<dyn Attach>) -> Self {
         Self {
             port,
             config,
             attach,
             state: tokio::sync::Mutex::new(Shared::default()),
+            known: AtomicUsize::new(0),
         }
     }
 }
@@ -320,6 +340,7 @@ async fn chat(State(api): State<Arc<Api>>, body: Bytes) -> Response {
             if matches!(err, PageError::Cdp(_)) {
                 st.page = None;
             }
+            api.known.store(st.sessions.len(), Ordering::Relaxed);
             tracing::error!(op = "ge_web.chat", step = "exchange", session = %session_tag, new_chat = plan.new_chat, cause = %err, "ge-web: turn failed");
             return page_error(&err);
         }
@@ -327,6 +348,7 @@ async fn chat(State(api): State<Arc<Api>>, body: Bytes) -> Response {
     session.sent = plan.new_sent_count;
     session.turns += 1;
     let turn = session.turns;
+    api.known.store(st.sessions.len(), Ordering::Relaxed);
     drop(st);
     let calls: Vec<Value> = answer
         .parsed

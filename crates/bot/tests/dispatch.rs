@@ -120,6 +120,9 @@ fn word_commands_need_the_whole_first_word() {
         ("!work", Some("!work")),
         ("!kanban", Some("!kanban")),
         ("!usagedash", Some("!usagedash")),
+        ("!ge status", Some("!ge")),
+        ("!ge login", Some("!ge")),
+        ("!gex", None),
     ] {
         assert_eq!(parse(text), command, "{text:?}");
     }

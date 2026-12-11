@@ -374,6 +374,7 @@ pub fn build(env: Env) -> Result<Wiring, super::BootError> {
         "" => data_dir.join("browser-profile"),
         dir => PathBuf::from(dir),
     };
+    let ge_web_chrome_path = settings.str(keys::BROWSER_CHROME_PATH);
     // chatgpt-api (`docs/chatgpt.md`): the Codex CLI's ChatGPT login behind `/chatgpt/v1/*`.
     let chatgpt_api_config = crate::chatgpt_api::Config::from_settings(&settings);
     // opencode-api (`docs/opencode-api.md`): the OpenCode Go gateway is itself OpenAI-compatible,
@@ -450,15 +451,23 @@ pub fn build(env: Env) -> Result<Wiring, super::BootError> {
                 app
             }
         };
-        let app = if ge_web_config.enabled {
+        let ge_api = ge_web_config.enabled.then(|| {
+            Arc::new(crate::ge_web::route::Api::new(
+                port,
+                ge_web_config.clone(),
+                Arc::new(crate::ge_web::route::ProfileAttach(ge_web_profile.clone())),
+            ))
+        });
+        // `!ge login|status` (docs/ge-web.md#owner-commands) read the same Api and profile.
+        crate::ge_web::control::install(Arc::new(crate::ge_web::control::Ge {
+            api: ge_api.clone(),
+            profile: ge_web_profile.clone(),
+            config: ge_web_config.clone(),
+            chrome_path: ge_web_chrome_path.clone(),
+        }));
+        let app = if let Some(api) = ge_api {
             tracing::info!(port, profile = %ge_web_profile.display(), "ge-web: serving /ge/v1/chat/completions");
-            app.merge(crate::ge_web::route::routes(Arc::new(
-                crate::ge_web::route::Api::new(
-                    port,
-                    ge_web_config.clone(),
-                    Arc::new(crate::ge_web::route::ProfileAttach(ge_web_profile.clone())),
-                ),
-            )))
+            app.merge(crate::ge_web::route::routes(api))
         } else {
             tracing::info!("ge-web: off");
             app

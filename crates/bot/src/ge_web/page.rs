@@ -109,7 +109,7 @@ pub fn parse_active_port(text: &str) -> Option<u16> {
         .filter(|p| *p != 0)
 }
 
-fn host_of(url: &str) -> Option<String> {
+pub fn host_of(url: &str) -> Option<String> {
     reqwest::Url::parse(url)
         .ok()
         .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
@@ -348,7 +348,7 @@ impl Page {
     }
 }
 
-async fn fetch_list(port: u16) -> Result<Value, PageError> {
+pub async fn fetch_list(port: u16) -> Result<Value, PageError> {
     let url = format!("http://127.0.0.1:{port}/json/list");
     let resp = reqwest::get(&url)
         .await

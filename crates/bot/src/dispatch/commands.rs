@@ -919,6 +919,12 @@ impl Dispatcher {
                 tracing::info!(channel = cid, len = arg.len(), "cmd: browser");
                 self.browser(cmds, channel, arg).await
             }
+            "!ge" => {
+                let sub = arg.split_whitespace().next().unwrap_or_default();
+                tracing::info!(channel = cid, sub, "cmd: ge");
+                let reply = crate::ge_web::control::command(sub).await;
+                self.say(channel, &reply).await;
+            }
             "!tool" => {
                 tracing::info!(channel = cid, arg, "cmd: tool");
                 self.tool(cmds, channel, arg).await
