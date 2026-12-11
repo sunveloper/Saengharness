@@ -1389,3 +1389,10 @@ this page is only for what bites every task. Append; correct a fact only with "(
   (reaches the error webhook); harmless for scratch runs, not yet fixed.
 - Bot crate tests are one target `all`: a brief verify must be `cargo test -p bot --test all <filter>`
   (the agent tool refuses `--test daily_work`).
+
+## Hand re-arm of a `!work` row (2026-12-11)
+- Setting a merged-by-hand row to `deploying` in the bot DB must copy what `Work::arm_deploy`
+  writes: `sha` = the card commit or merge sha AND `note` = the full merge sha. With `note` empty,
+  the card still reaches Code Review on a green build, but `deploy_cancel` cannot find "its own
+  build" and logs `work: deploy cancel skipped reason=no own build`, so the pipeline runs on
+  (seen on WI 404723, build 202330). Prefer `!work deploy <id>` when the row already has a `sha`.
