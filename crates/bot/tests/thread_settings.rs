@@ -61,11 +61,23 @@ fn thread_settings_resolver_table() {
             "{stored:?} {enabled} {backend} {card} {profile_ok}"
         );
     }
-    assert_eq!(lock(true, "anvil", false, true), None);
-    assert_eq!(lock(false, "anvil", false, true), Some(Lock::ConfigOff));
-    assert_eq!(lock(true, "anvil", true, true), Some(Lock::CardThread));
-    assert_eq!(lock(true, "anvil", false, false), Some(Lock::ProfileOptOut));
-    assert_eq!(lock(false, "claude", false, true), None);
+    assert_eq!(lock(true, "anvil", false, true, false), None);
+    assert_eq!(
+        lock(false, "anvil", false, true, false),
+        Some(Lock::ConfigOff)
+    );
+    assert_eq!(
+        lock(true, "anvil", true, true, false),
+        Some(Lock::CardThread)
+    );
+    assert_eq!(
+        lock(true, "anvil", false, false, false),
+        Some(Lock::ProfileOptOut)
+    );
+    assert_eq!(lock(false, "claude", false, true, false), None);
+    // ge-direct-format D3: a ge-web thread (its profile_ok is false) shows the GE reason.
+    assert_eq!(lock(true, "anvil", false, false, true), Some(Lock::GeWeb));
+    assert_eq!(lock(false, "claude", false, false, true), None);
 }
 
 #[test]
@@ -274,28 +286,77 @@ fn store() -> (SessionStore, tempfile::TempDir) {
 fn thread_settings_card_thread_resolves_direct_and_in_place() {
     let (sessions, _dir) = store();
     sessions.set_card(7);
-    assert_eq!(resolved_workspace(&sessions, 7), Workspace::InPlace);
+    assert_eq!(resolved_workspace(&sessions, 7, false), Workspace::InPlace);
     sessions
         .with_db(|c| save_workspace(c, 7, Workspace::Worktree, false))
         .unwrap();
     sessions
         .with_db(|c| save(c, 7, Choice::Orchestrator))
         .unwrap();
-    assert_eq!(resolved_workspace(&sessions, 7), Workspace::InPlace);
+    assert_eq!(resolved_workspace(&sessions, 7, false), Workspace::InPlace);
     let stored = sessions.with_db(|c| load(c, 7)).unwrap().mode;
     assert_eq!(resolve(stored, true, "anvil", true, true), Mode::Direct);
-    assert_eq!(lock(true, "anvil", true, true), Some(Lock::CardThread));
+    assert_eq!(
+        lock(true, "anvil", true, true, false),
+        Some(Lock::CardThread)
+    );
 
     // A non-card thread: unchanged.
-    assert_eq!(resolved_workspace(&sessions, 8), Workspace::Worktree);
+    assert_eq!(resolved_workspace(&sessions, 8, false), Workspace::Worktree);
     sessions
         .with_db(|c| save_workspace(c, 8, Workspace::InPlace, false))
         .unwrap();
-    assert_eq!(resolved_workspace(&sessions, 8), Workspace::InPlace);
+    assert_eq!(resolved_workspace(&sessions, 8, false), Workspace::InPlace);
     sessions
         .with_db(|c| save_workspace(c, 8, Workspace::Worktree, false))
         .unwrap();
-    assert_eq!(resolved_workspace(&sessions, 8), Workspace::Worktree);
+    assert_eq!(resolved_workspace(&sessions, 8, false), Workspace::Worktree);
+}
+
+/// ge-direct-format D1-D3: a ge-web thread with stored `orchestrator` + `worktree` resolves
+/// Direct and in place; its card greys both selects with the GE reason, and the prompt line is
+/// the in-place one.
+#[test]
+fn thread_settings_ge_web_thread_resolves_direct_and_in_place() {
+    let _en = bot::i18n::scoped(bot::i18n::Lang::En);
+    let (sessions, _dir) = store();
+    sessions
+        .with_db(|c| save_workspace(c, 9, Workspace::Worktree, false))
+        .unwrap();
+    sessions
+        .with_db(|c| save(c, 9, Choice::Orchestrator))
+        .unwrap();
+    let ws = resolved_workspace(&sessions, 9, true);
+    assert_eq!(ws, Workspace::InPlace);
+    // `Backends::mode_inputs` hands profile_ok = false for a ge-web thread.
+    let stored = sessions.with_db(|c| load(c, 9)).unwrap().mode;
+    assert_eq!(resolve(stored, true, "anvil", false, false), Mode::Direct);
+    let lk = lock(true, "anvil", false, false, true);
+    assert_eq!(lk, Some(Lock::GeWeb));
+    let e = Earlier {
+        threads: vec![(602, Workspace::InPlace)],
+        failed: false,
+    };
+    let space = Space::new(ws, e, false, None).locked_by(Lock::GeWeb);
+    assert!(!space.confirm);
+    let m = card(9, Mode::Direct, lk, true, None, &space);
+    assert!(select_at(&m, 0).0, "mode select greyed");
+    assert_eq!(
+        select_at(&m, 1),
+        (
+            true,
+            vec![("in_place".into(), true), ("worktree".into(), false)]
+        )
+    );
+    let text = m.embeds[0].description.clone().unwrap();
+    assert!(
+        text.contains("Gemini Enterprise (aipass): Direct + In-place only"),
+        "{text}"
+    );
+    assert!(text.contains("Workspace: **In-place**"), "{text}");
+    assert!(prompt_line(ws, None, &[]).is_some());
+    // The same thread off the ge-web route keeps its stored worktree.
+    assert_eq!(resolved_workspace(&sessions, 9, false), Workspace::Worktree);
 }
 
 /// A card thread refuses a Mode pick, a Workspace pick and the confirm; Start and `!settings`
@@ -324,7 +385,7 @@ fn thread_settings_card_thread_card_and_prompt_line_agree() {
     sessions
         .with_db(|c| save_workspace(c, 7, Workspace::Worktree, false))
         .unwrap();
-    let ws = resolved_workspace(&sessions, 7);
+    let ws = resolved_workspace(&sessions, 7, false);
     let e = Earlier {
         threads: vec![(602, Workspace::InPlace)],
         failed: false,
@@ -495,7 +556,7 @@ async fn thread_settings_listed_in_place_thread_defaults_to_worktree() {
     l.bind(602, Some(Workspace::InPlace));
     l.sessions.save_pending_repo(603, "C:/elsewhere/other-repo");
     // 604: listed, no row at all.
-    let e = earlier(&l.out, &l.sessions, ME).await;
+    let e = earlier(&l.out, &l.sessions, ME, &|_| false).await;
     assert_eq!(e.threads, vec![(602, Workspace::InPlace)]);
     assert!(!e.failed);
     assert_eq!(e.in_place(), vec![602]);
@@ -506,9 +567,12 @@ async fn thread_settings_listed_in_place_thread_defaults_to_worktree() {
     // A worktree earlier thread still makes worktree the default, but is not in place.
     let l = listing(&[ME, 605]);
     l.bind(605, None);
-    let e = earlier(&l.out, &l.sessions, ME).await;
+    let e = earlier(&l.out, &l.sessions, ME, &|_| false).await;
     assert_eq!(e.threads, vec![(605, Workspace::Worktree)]);
     assert!(e.in_place().is_empty());
+    // ge-direct-format D2: the same thread on the ge-web route counts as in place.
+    let e = earlier(&l.out, &l.sessions, ME, &|id| id == 605).await;
+    assert_eq!(e.in_place(), vec![605]);
     assert_eq!(
         default_workspace(Workspace::InPlace, &e),
         Workspace::Worktree
@@ -521,7 +585,7 @@ async fn thread_settings_listed_in_place_thread_defaults_to_worktree() {
 async fn thread_settings_thread_missing_from_listing_is_not_counted() {
     let l = listing(&[ME]);
     l.bind(700, Some(Workspace::InPlace));
-    let e = earlier(&l.out, &l.sessions, ME).await;
+    let e = earlier(&l.out, &l.sessions, ME, &|_| false).await;
     assert_eq!(e, Earlier::default());
     assert_eq!(
         default_workspace(Workspace::InPlace, &e),
@@ -536,7 +600,7 @@ async fn thread_settings_listing_failure_defaults_in_place_with_a_note() {
     let l = listing(&[]);
     l.bind(602, Some(Workspace::InPlace));
     l.fake.lock().threads.insert(PARENT, Err(fake::http(500)));
-    let e = earlier(&l.out, &l.sessions, ME).await;
+    let e = earlier(&l.out, &l.sessions, ME, &|_| false).await;
     assert!(e.failed && e.threads.is_empty(), "{e:?}");
     let ws = default_workspace(Workspace::InPlace, &e);
     assert_eq!(ws, Workspace::InPlace);

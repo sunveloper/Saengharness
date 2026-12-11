@@ -61,6 +61,24 @@ Owner 2026-12-12 (gate answer: all of it). Evidence: thread `TH` on profile `ge_
 5. Docs: `docs/ge-web.md` (Direct + in place rule, repair, reminder, log lines), `docs/orchestrator.md` and
    `docs/dispatch.md` lock lines, design As built.
 
+## As built (D1-D3, 2026-12-12)
+- D2 choice: `ge: bool` from `Backends`. `Backends::thread_on_ge_web(cid)` resolves the thread's
+  profile from its stored backend (`SessionStore::get_backend`) the same way `mode_inputs` does
+  (`Backends::thread_profile`) and checks `on_ge_web`. `resolved_workspace(sessions, channel, ge)`
+  stays the one resolver; `Backends::workspace` (harness env, tests) passes it, `jobs.rs` callers
+  read `RunBackend::thread_on_ge_web` (default false); `thread_settings::earlier` takes a
+  `ge: &dyn Fn(u64) -> bool` per listed thread.
+- D1: `mode_inputs` returns `(enabled, card, profile_ok = false, ge = true)` for a ge-web profile
+  before the opt-out check, INFO `op=agent_mode reason=ge_web`. `config.example.toml`
+  `[profile_ge_neon] orchestrator = false`.
+- D3: `Lock::GeWeb` (checked after `ConfigOff` and `CardThread`); `Space.locked: Option<Lock>`,
+  `Space::locked_by(lock)`, `workspace_reason(lock)`; presses refused via `card_refuses(ge, ..)`
+  with `Note::GeWeb`.
+- Tests: `bot/thread_settings::thread_settings_ge_web_thread_resolves_direct_and_in_place`,
+  `bot/backends::a_ge_web_thread_runs_direct_and_in_place_in_every_renderer` (stored
+  orchestrator + worktree, profile `orchestrator = true`: Direct, `Lock::GeWeb`, workspace,
+  `SAENGHARNESS_WORKSPACE` and prompt line agree on `in_place`).
+
 ## Verification
 - `cargo test -p bot --test all ge_web`
 - `cargo test -p bot --test all thread_settings`

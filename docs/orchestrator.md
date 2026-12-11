@@ -1092,8 +1092,8 @@ relayed through the orchestrator (a role child refuses a free `send_message`).
     Anvil backends only; `Dashboard::set_orchestrator(BootSettings::orchestrator)` at boot, unset
     = no line. It shows the default a NEW thread gets (no per-thread pick; G-P5).
   - Settings card (`thread_settings::card`): its Mode select `default` = `agent_mode` after the
-    write; `Backends::mode_lock` greys it with a reason (config off, card thread, profile
-    opt-out). Test `bot/backends::thread_settings_stored_direct_reaches_the_job_card_and_the_agent_flag`
+    write; `Backends::mode_lock` greys it with a reason (config off, card thread, ge-web thread,
+    profile opt-out). Test `bot/backends::thread_settings_stored_direct_reaches_the_job_card_and_the_agent_flag`
     (stored `direct` vs config on: job card no 🎼, `--agent base3`).
 - Repair turns: `assets/skills/self-repair/SKILL.md` step 5 tells the orchestrator to brief a
   coder (`agent {agent: "coder", cwd, brief: {...}}`, the check as an acceptance row) and a
@@ -1116,8 +1116,9 @@ relayed through the orchestrator (a role child refuses a free `send_message`).
 Phase 2 of [thread-settings](designs/thread-settings.md) (P0-P10, built 2026-12-07). A thread is
 `in_place` (every agent edits the repo's checked-out branch, `main` included; no worktree) or
 `worktree` (the flow of [Merge and handover](#merge-and-handover)).
-- Resolver: `bot::thread_settings::resolved_workspace(sessions, channel)` (owner 2026-12-09): a
-  card thread = `in_place` always; else the stored `thread_settings.workspace`
+- Resolver: `bot::thread_settings::resolved_workspace(sessions, channel, ge)` (owner 2026-12-09): a
+  card thread or a ge-web thread (`ge` = `Backends::thread_on_ge_web`, see GE lock below) =
+  `in_place` always; else the stored `thread_settings.workspace`
   (`thread_settings::workspace(conn, channel)`, the raw value); no row or a read failure =
   `worktree`. Card, env, prompt line, multi-item block and `earlier` read it. Migration `WORKSPACE_SCHEMA` adds `workspace` and `collisions_ok`;
   phase-1 rows become `worktree`. New-thread default: [dispatch](dispatch.md) `!settings`.
@@ -1150,6 +1151,19 @@ Phase 2 of [thread-settings](designs/thread-settings.md) (P0-P10, built 2026-12-
   refuses a Mode pick, a Workspace pick and the collision confirm (Start and bare `!settings`
   pass); nothing stored, card `Note::CardThread`, INFO `op=thread_settings.press outcome=refused
   reason="card thread"`. Tests `thread_settings::thread_settings_card_thread_*`.
+- GE lock ([ge-direct-format](designs/ge-direct-format.md) D1-D3, 2026-12-12): a thread whose
+  resolved profile (stored backend, `profile.txt` pin, `ANVIL_DEFAULT_PROFILE`) runs on this bot's
+  ge-web route (`Backends::thread_on_ge_web` = `on_ge_web`, provider `base_url` served under
+  `/ge/v1`) is Direct and `in_place` whatever its row or the profile's `orchestrator` flag says.
+  `Backends::mode_inputs` returns `profile_ok = false, ge = true` (INFO `op=agent_mode
+  reason=ge_web`); `thread_settings::lock(.., ge)` = `Lock::GeWeb` (after config off and card
+  thread); `resolved_workspace(.., ge = true)` = `in_place`. `RunBackend::thread_on_ge_web`
+  (default false) feeds `Jobs::settings_card` (`Space::locked_by(Lock::GeWeb)`), `settings_press`
+  (`card_refuses(ge, press)` -> `Note::GeWeb`, INFO `op=thread_settings.press reason=ge_web`),
+  `run_job` and every `earlier(out, sessions, channel, &ge_of)` call. Tests
+  `thread_settings::thread_settings_ge_web_thread_resolves_direct_and_in_place`,
+  `backends::a_ge_web_thread_runs_direct_and_in_place_in_every_renderer` (card resolver, env,
+  `--agent`, prompt line agree).
 - Non-git thread repo in place: `on_owner_turn_at` stores no `base_tree` (INFO `orchestrator.workspace` reason=not a git repo, no ERROR); `in_place_notice` says the folder is not a git repo instead of `committed: no` (INFO `orchestrator.handover`).
 - Env: `bot::harness::orchestrator_env` passes `SAENGHARNESS_WORKSPACE=in_place|worktree`
   (`WORKSPACE_ENV`) to every harness turn, orchestrator and base3; children inherit it;

@@ -155,10 +155,12 @@ pub fn default_workspace(config: Workspace, earlier: &Earlier) -> Workspace {
 /// canonical path as `channel`'s. Discord is the only source of existence: a thread missing from
 /// the listing never counts, whatever the DB holds; a listed thread with no repo row never
 /// counts. A failed parent lookup or listing = WARN `outcome=listing_failed`, `failed = true`.
+/// `ge(id)` = thread `id` runs on the ge-web route ([`resolved_workspace`]).
 pub async fn earlier(
     out: &crate::out::Out,
     sessions: &crate::session::SessionStore,
     channel: u64,
+    ge: &(dyn Fn(u64) -> bool + Sync),
 ) -> Earlier {
     let Some(repo) = sessions.load_pending_repo(channel) else {
         return Earlier::default();
@@ -192,7 +194,7 @@ pub async fn earlier(
                 .load_pending_repo(*id)
                 .is_some_and(|r| common::repo_identity::path_key(&r) == key)
         })
-        .map(|id| (id, resolved_workspace(sessions, id)))
+        .map(|id| (id, resolved_workspace(sessions, id, ge(id))))
         .collect();
     tracing::info!(op = "thread_settings.earlier", channel, repo = %repo, threads = ?threads.iter().map(|(id, _)| *id).collect::<Vec<_>>(), in_place = ?threads.iter().filter(|(_, w)| *w == Workspace::InPlace).map(|(id, _)| *id).collect::<Vec<_>>(), "thread settings: earlier threads of the repo");
     Earlier {
@@ -284,6 +286,9 @@ pub enum Lock {
     CardThread,
     /// The thread's Anvil profile has `orchestrator = false`.
     ProfileOptOut,
+    /// The thread's profile runs on this bot's ge-web route (design ge-direct-format D1-D3):
+    /// Direct and in place always.
+    GeWeb,
 }
 
 impl Lock {
@@ -301,17 +306,24 @@ impl Lock {
                 th: "profile ของ thread นี้ตั้ง `orchestrator = false`: ใช้ได้แค่ Direct",
                 en: "This thread's profile sets `orchestrator = false`: Direct only"
             ),
+            Self::GeWeb => t!(
+                th: "Gemini Enterprise (aipass): ใช้ได้แค่ Direct + In-place",
+                en: "Gemini Enterprise (aipass): Direct + In-place only"
+            ),
         }
     }
 }
 
 /// The resolver's lock for an Anvil `backend`; `None` = the owner may pick (or not Anvil).
-pub fn lock(enabled: bool, backend: &str, card: bool, profile_ok: bool) -> Option<Lock> {
+/// `ge` = the thread's profile runs on this bot's ge-web route.
+pub fn lock(enabled: bool, backend: &str, card: bool, profile_ok: bool, ge: bool) -> Option<Lock> {
     crate::harness::backend_profile(backend)?;
     if !enabled {
         Some(Lock::ConfigOff)
     } else if card {
         Some(Lock::CardThread)
+    } else if ge {
+        Some(Lock::GeWeb)
     } else if !profile_ok {
         Some(Lock::ProfileOptOut)
     } else {
@@ -471,6 +483,8 @@ pub enum Note {
     },
     /// A Mode or Workspace change on a card thread: refused, it stays Direct and in place.
     CardThread,
+    /// A Mode or Workspace change on a ge-web thread: refused, it stays Direct and in place.
+    GeWeb,
 }
 
 impl Note {
@@ -527,6 +541,10 @@ impl Note {
                 th: "❌ ไม่ได้เปลี่ยน: thread ของการ์ดงานใช้ Direct และ In-place เสมอ",
                 en: "❌ Not changed: a card thread always runs Direct, in place"
             ),
+            Self::GeWeb => t!(
+                th: "❌ ไม่ได้เปลี่ยน: Gemini Enterprise (aipass) ใช้ได้แค่ Direct + In-place",
+                en: "❌ Not changed: Gemini Enterprise (aipass): Direct + In-place only"
+            ),
             _ => "",
         }
     }
@@ -542,8 +560,8 @@ pub struct Space {
     pub confirm: bool,
     /// In place on `main`/`master`: a warning line.
     pub on_main: bool,
-    /// A card thread: the Workspace select is greyed with [`card_workspace_reason`].
-    pub locked: bool,
+    /// A card or ge-web thread: the Workspace select is greyed with [`workspace_reason`].
+    pub locked: Option<Lock>,
 }
 
 impl Space {
@@ -561,23 +579,29 @@ impl Space {
             on_main: in_place && matches!(branch, Some("main" | "master")),
             workspace: shown,
             earlier,
-            locked: false,
+            locked: None,
         }
     }
 
     /// A card thread's space: always in place, the select greyed, never the collision confirm.
     pub fn card_locked(self) -> Self {
+        self.locked_by(Lock::CardThread)
+    }
+
+    /// A space locked in place by `lock` (a card thread, a ge-web thread): the select greyed
+    /// with [`workspace_reason`], never the collision confirm.
+    pub fn locked_by(self, lock: Lock) -> Self {
         Self {
             workspace: Workspace::InPlace,
             confirm: false,
-            locked: true,
+            locked: Some(lock),
             ..self
         }
     }
 }
 
-/// A press a card thread refuses (`card` = `SessionStore::is_card`): a Mode pick, a Workspace
-/// pick or the collision confirm; Start and a bare `!settings` pass.
+/// A press a card thread refuses (`card` = `SessionStore::is_card`, or a ge-web thread): a Mode
+/// pick, a Workspace pick or the collision confirm; Start and a bare `!settings` pass.
 pub fn card_refuses(card: bool, press: Option<Press>) -> bool {
     card && matches!(
         press,
@@ -593,14 +617,26 @@ pub fn card_workspace_reason() -> &'static str {
     )
 }
 
+/// Why the Workspace select is locked to In-place: a card thread's own line, else the lock's.
+pub fn workspace_reason(lock: Lock) -> &'static str {
+    match lock {
+        Lock::CardThread => card_workspace_reason(),
+        Lock::GeWeb => t!(
+            th: "Gemini Enterprise (aipass) ใช้ In-place เสมอ",
+            en: "Gemini Enterprise (aipass) always works in place"
+        ),
+        other => other.reason(),
+    }
+}
+
 fn space_lines(space: &Space) -> Vec<String> {
     let label = space.workspace.label();
     let mut lines = vec![t!(
         th: format!("🗂️ Workspace: **{label}**"),
         en: format!("🗂️ Workspace: **{label}**")
     )];
-    if space.locked {
-        lines.push(format!("🔒 {}", card_workspace_reason()));
+    if let Some(lock) = space.locked {
+        lines.push(format!("🔒 {}", workspace_reason(lock)));
     }
     if space.workspace == Workspace::InPlace {
         lines.push(
@@ -655,7 +691,8 @@ fn space_lines(space: &Space) -> Vec<String> {
 }
 
 /// The card: `mode` = the resolver's answer now, `lock` = why the Mode select is greyed; the
-/// Workspace select stays enabled in both modes, greyed only for a card thread (`space.locked`).
+/// Workspace select stays enabled in both modes, greyed only for a card or ge-web thread
+/// (`space.locked`).
 pub fn card(
     channel: u64,
     mode: Mode,
@@ -765,7 +802,7 @@ pub fn card(
                 custom_id(Control::Workspace, channel),
                 "Workspace...".to_owned(),
                 workspaces,
-                space.locked,
+                space.locked.is_some(),
             )]),
             crate::components::row(vec![go]),
         ],
@@ -795,11 +832,16 @@ pub fn dropped_label() -> String {
     "parked first turn (thread settings)".to_owned()
 }
 
-/// The ONE workspace resolver (P10): a card thread (`SessionStore::is_card`: `!work`, kanban) is
-/// always `in_place`, whatever its row says; else the stored workspace ([`workspace`]). The card,
-/// the harness env, the prompt line, the multi-item block and the earlier-thread check read it.
-pub fn resolved_workspace(sessions: &crate::session::SessionStore, channel: u64) -> Workspace {
-    if sessions.is_card(channel) {
+/// The ONE workspace resolver (P10): a card thread (`SessionStore::is_card`: `!work`, kanban) and
+/// a ge-web thread (`ge` = `Backends::thread_on_ge_web`, design ge-direct-format D2) are always
+/// `in_place`, whatever the row says; else the stored workspace ([`workspace`]). The card, the
+/// harness env, the prompt line, the multi-item block and the earlier-thread check read it.
+pub fn resolved_workspace(
+    sessions: &crate::session::SessionStore,
+    channel: u64,
+    ge: bool,
+) -> Workspace {
+    if sessions.is_card(channel) || ge {
         return Workspace::InPlace;
     }
     sessions.with_db(|c| workspace(c, channel))

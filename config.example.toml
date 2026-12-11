@@ -904,6 +904,9 @@ name = "Gemini 4 Neon"
 provider = "ge_web"
 model = "gemini-4-neon"
 context_tokens = 1000000
+# Direct mode (docs/designs/ge-direct-format.md D1): GE has one tab and no parallel chats, so
+# sub-agents buy nothing. The bot forces Direct + in-place on the ge_web route even without it.
+orchestrator = false
 
 [ge_web]
 # The owner's Gemini Enterprise home URL; blank = /ge/v1/chat/completions answers 503.

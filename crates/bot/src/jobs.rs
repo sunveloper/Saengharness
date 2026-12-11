@@ -297,6 +297,14 @@ pub trait RunBackend: Send + Sync {
         None
     }
 
+    /// Whether the thread runs on the ge-web route ([`Backends::thread_on_ge_web`]): Direct and
+    /// in place always; default no.
+    fn thread_on_ge_web(&self, channel_id: u64) -> bool {
+        // silent-ok: unused default-method parameter, not an error
+        let _ = channel_id;
+        false
+    }
+
     /// `[thread_settings] enabled` ([`Backends::thread_settings_enabled`]); default off.
     fn thread_settings_enabled(&self) -> bool {
         false
@@ -508,6 +516,9 @@ impl RunBackend for Backends {
     }
     fn mode_lock(&self, backend: &str, channel_id: u64) -> Option<crate::thread_settings::Lock> {
         Backends::mode_lock(self, backend, channel_id)
+    }
+    fn thread_on_ge_web(&self, channel_id: u64) -> bool {
+        Backends::thread_on_ge_web(self, channel_id)
     }
     fn thread_settings_enabled(&self) -> bool {
         Backends::thread_settings_enabled(self)
@@ -1506,15 +1517,22 @@ impl Jobs {
         use crate::thread_settings as ts;
         let sessions = &self.p.shared.sessions;
         let card = sessions.is_card(cid);
+        let ge = self.p.backend.thread_on_ge_web(cid);
         let workspace = shown
-            .filter(|_| !card)
-            .unwrap_or_else(|| ts::resolved_workspace(sessions, cid));
+            .filter(|_| !card && !ge)
+            .unwrap_or_else(|| ts::resolved_workspace(sessions, cid, ge));
         let collisions_ok = sessions
             .with_db(|c| ts::load(c, cid))
             .is_some_and(|s| s.collisions_ok);
         let branch = self.repo_branch(cid).await;
         let space = ts::Space::new(workspace, earlier, collisions_ok, branch.as_deref());
-        let space = if card { space.card_locked() } else { space };
+        let space = if card {
+            space.card_locked()
+        } else if ge {
+            space.locked_by(ts::Lock::GeWeb)
+        } else {
+            space
+        };
         ts::card(
             cid,
             self.p.backend.agent_mode(backend, cid),
@@ -1567,12 +1585,14 @@ impl Jobs {
             );
             return None;
         }
-        let earlier = ts::earlier(self.p.queue.out(), &sessions, channel).await;
+        let ge_of = |id| self.p.backend.thread_on_ge_web(id);
+        let earlier = ts::earlier(self.p.queue.out(), &sessions, channel, &ge_of).await;
+        let ge = ge_of(channel);
         let (mut note, mut shown, mut start) = (None, None, false);
         // P10/D5: never to worktree under an open task; to in-place is never refused (the open
         // task goes to the LLM in the `workspace_switch` line, see `apply_workspace`).
         let switch_refused = |to: Workspace| {
-            let current = ts::resolved_workspace(&sessions, channel);
+            let current = ts::resolved_workspace(&sessions, channel, ge);
             let refused = to != current
                 && to == Workspace::Worktree
                 && !crate::orchestrator::phase::is_idle(&sessions.dir(channel));
@@ -1602,6 +1622,18 @@ impl Jobs {
                     "thread settings: card thread stays direct and in place"
                 );
                 note = Some(Note::CardThread);
+            }
+            // ge-direct-format D1-D3: a ge-web thread is Direct and in place the same way.
+            Some(_) if ts::card_refuses(ge, press) => {
+                tracing::info!(
+                    op = "thread_settings.press",
+                    channel,
+                    press = ?press,
+                    outcome = "refused",
+                    reason = "ge_web",
+                    "thread settings: ge-web thread stays direct and in place"
+                );
+                note = Some(Note::GeWeb);
             }
             Some(Press::Pick(choice)) => {
                 let before = self.p.backend.agent_mode(backend, channel);
@@ -1661,7 +1693,7 @@ impl Jobs {
             match sessions.with_db(|c| ts::start(c, channel)) {
                 Ok(parked) => {
                     let mode = self.p.backend.agent_mode(backend, channel);
-                    let workspace = ts::resolved_workspace(&sessions, channel);
+                    let workspace = ts::resolved_workspace(&sessions, channel, ge);
                     tracing::info!(
                         op = "thread_settings.start",
                         channel,
@@ -1728,7 +1760,9 @@ impl Jobs {
         {
             return;
         }
-        let earlier = crate::thread_settings::earlier(self.p.queue.out(), &sessions, cid).await;
+        let ge_of = |id| self.p.backend.thread_on_ge_web(id);
+        let earlier =
+            crate::thread_settings::earlier(self.p.queue.out(), &sessions, cid, &ge_of).await;
         let default =
             crate::thread_settings::default_workspace(self.p.backend.workspace_default(), &earlier);
         let created = sessions
@@ -1863,7 +1897,9 @@ impl Jobs {
             None => {}
         }
         // P8: an earlier thread of the same repo makes `worktree` the default.
-        let earlier = crate::thread_settings::earlier(self.p.queue.out(), &sessions, cid).await;
+        let ge_of = |id| self.p.backend.thread_on_ge_web(id);
+        let earlier =
+            crate::thread_settings::earlier(self.p.queue.out(), &sessions, cid, &ge_of).await;
         let default =
             crate::thread_settings::default_workspace(self.p.backend.workspace_default(), &earlier);
         tracing::info!(
@@ -2310,7 +2346,11 @@ impl Jobs {
         let orchestrated = head.mode == crate::orchestrator::Mode::Orchestrator;
         // The thread's workspace (thread-settings P10, the one resolver the harness env reads too):
         // intake, the multi-item block and the per-turn line follow it.
-        let workspace = crate::thread_settings::resolved_workspace(&sessions, cid);
+        let workspace = crate::thread_settings::resolved_workspace(
+            &sessions,
+            cid,
+            self.p.backend.thread_on_ge_web(cid),
+        );
         let in_place = workspace == crate::thread_settings::Workspace::InPlace;
         // The open task before this message may open one: the `mode_switch` line names it.
         let task_before = crate::orchestrator::phase::state(&sessions.dir(cid))
@@ -2514,7 +2554,8 @@ impl Jobs {
         // Thread-settings P5/P8: an in-place thread's per-turn workspace line, naming the other
         // in-place threads Discord lists for the same repo.
         if in_place && sessions.load_pending_repo(cid).is_some() {
-            let shared = crate::thread_settings::earlier(out, &sessions, cid)
+            let ge_of = |id| self.p.backend.thread_on_ge_web(id);
+            let shared = crate::thread_settings::earlier(out, &sessions, cid, &ge_of)
                 .await
                 .in_place();
             let branch = self.repo_branch(cid).await;
@@ -5275,10 +5316,12 @@ impl JobControl for Jobs {
             if let (Some(card), Some(me)) = (parked.card_ref(ch), self.me.upgrade()) {
                 tokio::spawn(async move {
                     let backend = me.resolve_backend(channel);
+                    let ge_of = |id| me.p.backend.thread_on_ge_web(id);
                     let earlier = crate::thread_settings::earlier(
                         me.p.queue.out(),
                         &me.p.shared.sessions,
                         channel,
+                        &ge_of,
                     )
                     .await;
                     let shown = me

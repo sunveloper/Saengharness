@@ -1500,7 +1500,7 @@ impl Backends {
     /// stored pick (settings card), then `[orchestrator] enabled`, the backend, the card marker
     /// and the profile's `orchestrator` flag.
     pub fn agent_mode(&self, backend: &str, channel_id: u64) -> crate::orchestrator::Mode {
-        let (enabled, card, profile_ok) = self.mode_inputs(backend, channel_id);
+        let (enabled, card, profile_ok, _) = self.mode_inputs(backend, channel_id);
         let stored = self
             .d
             .sessions
@@ -1515,8 +1515,8 @@ impl Backends {
         backend: &str,
         channel_id: u64,
     ) -> Option<crate::thread_settings::Lock> {
-        let (enabled, card, profile_ok) = self.mode_inputs(backend, channel_id);
-        crate::thread_settings::lock(enabled, backend, card, profile_ok)
+        let (enabled, card, profile_ok, ge) = self.mode_inputs(backend, channel_id);
+        crate::thread_settings::lock(enabled, backend, card, profile_ok, ge)
     }
 
     /// `[thread_settings] enabled`: a new Anvil thread's first turn waits for the settings card.
@@ -1531,13 +1531,56 @@ impl Backends {
     }
 
     /// The thread's workspace ([`crate::thread_settings::resolved_workspace`], the one resolver;
-    /// a card thread is always in place).
+    /// a card thread and a ge-web thread are always in place).
     pub fn workspace(&self, channel_id: u64) -> crate::thread_settings::Workspace {
-        crate::thread_settings::resolved_workspace(&self.d.sessions, channel_id)
+        crate::thread_settings::resolved_workspace(
+            &self.d.sessions,
+            channel_id,
+            self.thread_on_ge_web(channel_id),
+        )
     }
 
-    /// (`[orchestrator] enabled`, card thread, profile allows the orchestrator).
-    fn mode_inputs(&self, backend: &str, channel_id: u64) -> (bool, bool, bool) {
+    /// Whether thread `channel_id`'s resolved profile (its stored backend, the pin, the default)
+    /// runs on this bot's ge-web route (design ge-direct-format D1-D3: Direct + in place).
+    pub fn thread_on_ge_web(&self, channel_id: u64) -> bool {
+        let backend = self.d.sessions.get_backend(channel_id);
+        match self.thread_profile(backend, channel_id) {
+            Some(Ok(r)) => self.on_ge_web(&r),
+            Some(Err(error)) => {
+                tracing::warn!(
+                    op = "ge_web.workspace",
+                    channel = channel_id,
+                    backend,
+                    %error,
+                    next = "not GE, stored workspace",
+                    "backend: thread profile unresolved"
+                );
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// The profile a harness turn of `backend` on `channel_id` resolves (the call `run_harness`
+    /// makes); `None` = not an Anvil backend.
+    fn thread_profile(
+        &self,
+        backend: &str,
+        channel_id: u64,
+    ) -> Option<Result<crate::profiles::Resolved, String>> {
+        crate::harness::backend_profile(backend).map(|explicit| {
+            crate::profiles::profile_for(
+                self.d.settings.config_file(),
+                &self.d.sessions.dir(channel_id),
+                explicit,
+                &self.d.settings.str(keys::ANVIL_DEFAULT_PROFILE),
+            )
+        })
+    }
+
+    /// (`[orchestrator] enabled`, card thread, profile allows the orchestrator, profile on the
+    /// ge-web route).
+    fn mode_inputs(&self, backend: &str, channel_id: u64) -> (bool, bool, bool, bool) {
         let enabled = self.d.settings.bool(crate::orchestrator::ENABLED_KEY);
         let card = self.d.sessions.is_card(channel_id);
         if enabled && card {
@@ -1550,14 +1593,23 @@ impl Backends {
             );
         }
         // Same call the turn makes (`run_harness`); a bare `anvil` thread has no explicit profile.
-        let profile_ok = match crate::harness::backend_profile(backend).map(|explicit| {
-            crate::profiles::profile_for(
-                self.d.settings.config_file(),
-                &self.d.sessions.dir(channel_id),
-                explicit,
-                &self.d.settings.str(keys::ANVIL_DEFAULT_PROFILE),
-            )
-        }) {
+        let resolved = self.thread_profile(backend, channel_id);
+        // D1: GE has one tab and no parallel chats, so a ge-web thread runs Direct whatever the
+        // profile's `orchestrator` flag says.
+        let ge = matches!(&resolved, Some(Ok(r)) if self.on_ge_web(r));
+        if ge {
+            if enabled {
+                tracing::info!(
+                    op = "agent_mode",
+                    reason = "ge_web",
+                    channel = channel_id,
+                    backend,
+                    "orchestrator: mode forced direct"
+                );
+            }
+            return (enabled, card, false, true);
+        }
+        let profile_ok = match resolved {
             None => true, // not an Anvil backend: no profile, mode() says Direct anyway
             Some(resolved) => match resolved {
                 Ok(r) if !r.profile.orchestrator => {
@@ -1587,7 +1639,7 @@ impl Backends {
                 }
             },
         };
-        (enabled, card, profile_ok)
+        (enabled, card, profile_ok, false)
     }
 
     /// `REPLY_LANGUAGE`, resolved (blank = Thai).

@@ -5114,6 +5114,73 @@ fn thread_settings_env_and_prompt_line_agree_with_the_stored_workspace() {
     assert_eq!(prompt_line(r.backends.workspace(CID + 2), None, &[]), None);
 }
 
+/// ge-direct-format D1-D3 + AGENTS.md "UI state comes from one source": a thread on the bot's
+/// ge-web route with stored `orchestrator` + `worktree` (and a profile still saying
+/// `orchestrator = true`) resolves Direct and in place in every renderer: the settings card's
+/// workspace and lock, the harness env, `--agent` and the prompt line agree.
+#[test]
+fn a_ge_web_thread_runs_direct_and_in_place_in_every_renderer() {
+    use bot::orchestrator::Mode;
+    use bot::thread_settings::{Choice, Lock, Workspace, prompt_line, save, save_workspace};
+    let r = rig_with(
+        &[
+            KEY,
+            ("ORCHESTRATOR_ENABLED", "true"),
+            ("THREAD_SETTINGS_WORKSPACE", "worktree"),
+        ],
+        &harness_ok("ok"),
+        "",
+    );
+    write_config(
+        &r,
+        &format!(
+            "{PROFILES}
+[provider_ge_web]
+base_url = \"{GROK_URL}/ge/v1\"
+
+[profile_ge]
+provider = \"ge_web\"
+model = \"gemini-4-neon\"
+orchestrator = true
+"
+        ),
+    );
+    let backends = r.backends.with_bot_url(GROK_URL);
+    for cid in [CID, CID + 1] {
+        r.sessions
+            .with_db(|c| save_workspace(c, cid, Workspace::Worktree, false))
+            .unwrap();
+        r.sessions
+            .with_db(|c| save(c, cid, Choice::Orchestrator))
+            .unwrap();
+    }
+    let dir = r.sessions.dir(CID);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("profile.txt"), "ge\n").unwrap();
+    r.sessions.set_backend(CID, "anvil");
+
+    assert!(backends.thread_on_ge_web(CID));
+    assert_eq!(backends.agent_mode("anvil", CID), Mode::Direct);
+    assert_eq!(backends.mode_lock("anvil", CID), Some(Lock::GeWeb));
+    let ws = backends.workspace(CID);
+    assert_eq!(ws, Workspace::InPlace, "card / prompt line resolver");
+    assert!(prompt_line(ws, Some("main"), &[]).is_some());
+    backends.run("anvil", "fix it", CID, JOB);
+    let seen = r.seen.lock().unwrap().last().unwrap().clone();
+    assert_eq!(
+        env_of(&seen, "SAENGHARNESS_WORKSPACE").as_deref(),
+        Some(ws.as_str()),
+        "harness env agrees with the card"
+    );
+    assert_eq!(flag(&seen.args, "--agent"), Some(Mode::Direct.agent()));
+
+    // Not on ge-web (default deepseek profile): the stored picks stand.
+    assert!(!backends.thread_on_ge_web(CID + 1));
+    assert_eq!(backends.agent_mode("anvil", CID + 1), Mode::Orchestrator);
+    assert_eq!(backends.mode_lock("anvil", CID + 1), None);
+    assert_eq!(backends.workspace(CID + 1), Workspace::Worktree);
+}
+
 #[test]
 fn a_policy_violation_turn_leaves_its_violation_for_the_job_pipeline() {
     let stdout = [
