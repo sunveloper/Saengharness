@@ -1,6 +1,6 @@
 # Run a whole sprint in one thread and one merge (`!work now` ▶️ Run all)
 
-Owner 2026-12-11. Status: proposed (revision 2: version-bump analysis D2b, B ruled out).
+Owner 2026-12-11. Status: proposed (revision 3: D2 = A fixed by D2b; step 4 dropped; wrapper commit noted).
 
 ## Problem
 `▶️ รันทั้งหมด (<sprint>)` ([work-sprint-batch](work-sprint-batch.md)) runs each approval card
@@ -45,7 +45,7 @@ Only the sprint batch button does not use it.
 3. Judge per card with the existing `batch_outcome` on its child rows; the summary shows
    `✅ k/n merged`, the dropped cards with their reason, and the thread link.
 
-### D2 One hash (the owner picks one, see the gate)
+### D2 One hash (decided: A, see D2b)
 - **A (default): one merge commit.** The branch keeps one commit per parent (subject per parent,
   so `git log` and blame stay per card) plus the docs commit; the base branch gets ONE
   `--no-ff` merge commit. Every card links the same merge sha; deploy rows use sha = branch tip,
@@ -81,6 +81,11 @@ parent finishes, later parents are not started, the committed ones still merge (
 `[azdo] batch_sprint_one_thread` (default `true`; `false` = today's per-card runs). Default in
 `config.example.toml`, read as `keys::AZDO_BATCH_SPRINT_ONE_THREAD`.
 
+### D4b Wrapper commit
+`run_parent_batch` already commits the wrapper once after its single merge
+([work-wrapper-commit](work-wrapper-commit.md) D5, subject `docs(WI-<P1> +<n-1>): ...`), so a
+sprint batch gets one wrapper commit too; no extra work.
+
 ### D5 Later rounds
 Impediment / waiting / Code Review rounds stay per parent (`rerun_group(parent)` in the stored
 batch thread, own branch and merge), as W18 does today.
@@ -97,8 +102,7 @@ batch thread, own branch and merge), as W18 does today.
    `daily_work::batch_one_thread_two_cards_one_merge` (one thread, one merge commit, both cards
    linked to the same sha), `batch_one_thread_failed_card_dropped_other_merges`,
    `batch_one_thread_stop_after_first_parent`, `batch_one_thread_key_off_keeps_per_card_runs`.
-4. If D2 = B: `git::squash_branch(dir, base, name, message)` + test in `work/git.rs` tests, called
-   before `push_and_merge`.
+4. (Dropped: B ruled out by D2b, no squash.)
 5. Config key + `config.example.toml` + docs/daily-work.md (sprint batch bullet, step 3b) + README
    row if it names the batch.
 
