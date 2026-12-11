@@ -423,6 +423,7 @@ pub fn interrupted_state(history: &[Message], template: &str) -> RunState {
         messages,
         output: Output::Error {
             message: INTERRUPTION_MESSAGE.into(),
+            kind: None,
         },
         system: template.into(),
         ended_at: Some(chrono::Utc::now().timestamp_millis()),
@@ -1436,8 +1437,17 @@ impl Runner for LlmRunner {
                     "Agent execution failed",
                     Some(json!({ "error": error.to_string() })),
                 );
+                if error.is_auth() {
+                    self.log.log(
+                        host,
+                        Level::Error,
+                        "op=agent.auth_rejected",
+                        Some(json!({ "error": error.to_string(), "next": "run ends with kind=auth" })),
+                    );
+                }
                 break Output::Error {
                     message: format!("Agent run error: {error}"),
+                    kind: error.is_auth().then(|| "auth".to_owned()),
                 };
             }
             overflow_retried = false;
@@ -1472,6 +1482,7 @@ impl Runner for LlmRunner {
                     );
                     break Output::Error {
                         message: give_up(recovery),
+                        kind: None,
                     };
                 }
                 let attempt = tried + 1;
@@ -1684,7 +1695,10 @@ impl Runner for LlmRunner {
                         Some(json!({ "tool": call.name, "streak": missing_task_streak,
                                      "received_keys": keys, "next": "run ends with the error" })),
                     );
-                    break 'run Output::Error { message };
+                    break 'run Output::Error {
+                        message,
+                        kind: None,
+                    };
                 }
                 match self
                     .dispatch(call, &ctx, capped, role, &mut turn_guard, host)
@@ -1955,6 +1969,7 @@ impl Runner for LlmRunner {
                     if stopped {
                         break Output::Error {
                             message: TODO_LOOP_STOP_MESSAGE.into(),
+                            kind: None,
                         };
                     }
                     let note = if self.nested && consecutive >= TODO_LOOP_STOP_AT {

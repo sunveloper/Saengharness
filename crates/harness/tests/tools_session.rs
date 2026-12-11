@@ -991,7 +991,8 @@ async fn repeated_list_is_a_no_op_then_recovers_then_stops() {
     assert_eq!(
         state.output,
         Output::Error {
-            message: TODO_LOOP_STOP_MESSAGE.into()
+            message: TODO_LOOP_STOP_MESSAGE.into(),
+            kind: None
         }
     );
     assert_eq!(mock.bodies.lock().unwrap().len(), 6);
@@ -1028,7 +1029,8 @@ async fn a_nested_run_is_warned_from_6_with_the_repeats_left_and_stops_at_12() {
     assert_eq!(
         state.output,
         Output::Error {
-            message: TODO_LOOP_STOP_MESSAGE.into()
+            message: TODO_LOOP_STOP_MESSAGE.into(),
+            kind: None
         }
     );
     let bodies = mock.bodies.lock().unwrap().clone();

@@ -888,6 +888,18 @@ pub fn parse_result(stdout: &str, stderr: &str) -> String {
     }
 }
 
+/// The `kind` of the run_result's error output (`"auth"` = the provider rejected the key,
+/// docs/designs/llm-auth-expired.md D2); `None` for a text result or an untagged error.
+pub fn result_kind(stdout: &str) -> Option<String> {
+    stdout
+        .lines()
+        // silent-ok: non-JSON lines are not the result line
+        .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+        .filter(|v| v["type"] == "run_result")
+        .next_back()
+        .and_then(|v| v["output"]["kind"].as_str().map(str::to_owned))
+}
+
 /// `error` event source of a harness unsupported-field warning (`run::UNSUPPORTED_SOURCE`).
 pub const UNSUPPORTED_SOURCE: &str = "unsupported";
 

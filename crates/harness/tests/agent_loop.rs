@@ -722,7 +722,8 @@ async fn repeated_interruptions_give_up_after_three_retries() {
     assert_eq!(
         state.output,
         Output::Error {
-            message: "The connection kept dropping mid-response after several retries. Please check your network connection and try again.".into()
+            message: "The connection kept dropping mid-response after several retries. Please check your network connection and try again.".into(),
+            kind: None
         }
     );
 }
@@ -755,7 +756,7 @@ async fn a_second_reasoning_only_stream_gives_up() {
     let (base, mock) = serve(vec![reasoning_only_reply(), reasoning_only_reply()]).await;
     let (state, _) = turn(&mut runner(&base), None).await;
     assert_eq!(mock.calls(), 2);
-    let Output::Error { message } = state.output else {
+    let Output::Error { message, .. } = state.output else {
         panic!("expected an error, got {:?}", state.output);
     };
     assert!(
@@ -810,7 +811,7 @@ async fn missing_task_four_calls_in_a_row_stop_the_run() {
     let (base, mock) = serve((0..4).map(taskless).collect()).await;
     let (state, _) = turn(&mut agent_runner(&base), None).await;
     assert_eq!(mock.calls(), 4);
-    let Output::Error { message } = state.output else {
+    let Output::Error { message, .. } = state.output else {
         panic!("expected an error, got {:?}", state.output);
     };
     assert!(
@@ -946,7 +947,7 @@ async fn non_retryable_provider_error_ends_the_run() {
     )])
     .await;
     let (state, _) = turn(&mut runner(&base), None).await;
-    let Output::Error { message } = state.output else {
+    let Output::Error { message, .. } = state.output else {
         panic!("error output")
     };
     assert!(message.starts_with("Agent run error: "), "{message}");
@@ -1041,7 +1042,7 @@ async fn a_400_on_an_image_drops_images_for_the_rest_of_the_run() {
 async fn a_second_400_ends_the_run_with_the_provider_error() {
     let (base, mock) = serve(vec![bad_request(), bad_request()]).await;
     let (state, _) = turn(&mut effort_runner(&base), None).await;
-    let Output::Error { message } = state.output else {
+    let Output::Error { message, .. } = state.output else {
         panic!("error output")
     };
     assert!(message.starts_with("Agent run error: "), "{message}");
@@ -1060,7 +1061,7 @@ async fn a_long_rate_limit_is_neither_a_feature_guess_nor_retried() {
     )])
     .await;
     let (state, host) = turn(&mut effort_runner(&base), None).await;
-    let Output::Error { message } = state.output else {
+    let Output::Error { message, .. } = state.output else {
         panic!("error output")
     };
     assert_eq!(
@@ -1108,7 +1109,7 @@ async fn first_snapshot_is_the_interrupted_state() {
     let first = &host.snapshots[0];
     assert_eq!(
         first.output,
-        Output::Error { message: "The session ended before this response completed. Partial progress has been preserved.".into() }
+        Output::Error { message: "The session ended before this response completed. Partial progress has been preserved.".into(), kind: None }
     );
     assert!(matches!(&first.messages[0], Message::User(t) if t == "do it"));
 }
@@ -1285,7 +1286,7 @@ async fn context_overflow_compacts_and_retries_the_step_once() {
 async fn second_context_overflow_ends_the_run() {
     let (base, mock) = serve(vec![overflow_reply(), overflow_reply()]).await;
     let (state, _) = turn(&mut runner(&base), Some(earlier_turn())).await;
-    let Output::Error { message } = state.output else {
+    let Output::Error { message, .. } = state.output else {
         panic!("error output")
     };
     assert!(message.contains("maximum context length"), "{message}");
@@ -1493,7 +1494,7 @@ async fn a_stalled_stream_ends_with_the_idle_timeout_text_the_bot_retries_on() {
     );
     let (state, _) = turn(&mut r, None).await;
     assert_eq!(mock.calls(), 1, "an idle trip is never retried in-process");
-    let Output::Error { message } = state.output else {
+    let Output::Error { message, .. } = state.output else {
         panic!("error output")
     };
     // The bot's `harness::IDLE_TIMEOUT_MARK` (the fetch idle-timeout user message).
@@ -2006,4 +2007,22 @@ async fn an_orchestrator_task_output_carries_the_digest() {
     let v = ask(&reg, reg.adopt("agent coder-1", exit0(), Some(task()))).await;
     assert_eq!(v["result"], "plain answer, no report");
     assert!(!dir.join("result-R1.md").exists());
+}
+
+/// docs/designs/llm-auth-expired.md D2: a 401 is final after one attempt and tagged `auth`.
+#[tokio::test]
+async fn auth_401_ends_the_run_after_one_attempt_with_kind_auth() {
+    let body = json!({"error": {"message": "This API key has expired. Create a new API key"}});
+    let (base, mock) = serve(vec![Reply::Status(
+        StatusCode::UNAUTHORIZED,
+        body.to_string(),
+    )])
+    .await;
+    let (state, _) = turn(&mut runner(&base), None).await;
+    assert_eq!(mock.calls(), 1);
+    let Output::Error { message, kind } = state.output else {
+        panic!("expected an error, got {:?}", state.output);
+    };
+    assert!(message.contains("API key has expired"), "{message}");
+    assert_eq!(kind.as_deref(), Some("auth"));
 }

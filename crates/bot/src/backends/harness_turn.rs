@@ -1075,6 +1075,21 @@ impl Backends {
                 let mut stderr_all = out.stderr.clone();
                 let mut last = out;
                 let mut text = harness::parse_result(&last.stdout, &last.stderr);
+                if harness::result_kind(&last.stdout).as_deref()
+                    == Some(crate::auth_alert::KIND_AUTH)
+                {
+                    let provider = &resolved.profile.provider;
+                    tracing::error!(
+                        channel = channel_id,
+                        job = job_id,
+                        provider = %provider,
+                        source = "turn",
+                        next = format!("!key {provider}"),
+                        "auth: provider rejected key"
+                    );
+                    crate::auth_alert::global().raise(provider, "turn");
+                    text = crate::auth_alert::reply(provider);
+                }
                 if !ping && text.contains(IDLE_TIMEOUT_MARK) {
                     // The same session resumed (never `--force-new` again): only the cut-off
                     // reply is lost. One retry; a second timeout is reported as is.

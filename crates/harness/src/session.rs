@@ -16,7 +16,12 @@ pub enum Output {
     /// The last assistant text (may be empty).
     Text { text: String },
     /// The run ended in an error; history up to it is kept.
-    Error { message: String },
+    Error {
+        message: String,
+        /// `"auth"` when the provider rejected the API key (docs/designs/llm-auth-expired.md D2).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
+    },
     /// The pre-call file guard stopped the orchestrator's turn (exit 5,
     /// docs/orchestrator.md#guard-engine); `message` = the one-line summary.
     PolicyViolation { message: String },

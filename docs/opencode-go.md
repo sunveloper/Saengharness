@@ -194,6 +194,13 @@ Live: `test:root/smoke_opencode_usage::the_go_usage_endpoint_answers_or_the_ledg
 Live 2026-11-12: the gateway answered `seven_day: 5, month: 2` and no 5 h window; the ledger row
 filled `five_hour: 25`.
 
+## Expired or invalid key (2026-12-11)
+
+- Symptom: a turn ends `This API key has expired. Create a new API key in OpenCode Console` (HTTP 401, or 400 with that body). Signing in again does not renew a key.
+- Bot: the turn reply starts `🔑 [auth]` and names the provider; ONE notice per provider goes to the main channel (`crate::auth_alert`, in memory, a restart re-arms it). Log: `auth: provider rejected key provider=.. source=turn|probe next="!key <provider>"`.
+- The usage probe (`opencode_usage::fetch`) answering 401/403 raises the same alert (`source=probe`) before a turn fails; a later 200 does not clear it.
+- Fix: make a new key in the OpenCode Console, save it with 🔑 on the dashboard or `!key opencode_go`; a saved key whose probe passed clears the alert.
+
 ## Files
 
 - `crates/bot/src/opencode_go.rs` — the canonical ids and the header JSON.

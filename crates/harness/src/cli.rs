@@ -330,7 +330,7 @@ pub async fn run_headless(
         let _ = writeln!(host.emitter.out, "{result}"); // silent-ok: stdout closed by the reader; exit code still reports the result
     }
     match &state.output {
-        Output::Error { message } => {
+        Output::Error { message, .. } => {
             host.emitter.fail(message);
             EXIT_RUN_FAILED
         }

@@ -24,6 +24,7 @@ mod anvil_rename;
 mod approval_card;
 mod ask_block_strip;
 mod attachments;
+mod auth_alert;
 mod auto_chip;
 mod backend_taxonomy;
 mod backends;

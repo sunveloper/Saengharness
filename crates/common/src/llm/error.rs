@@ -205,7 +205,21 @@ impl LlmError {
         match self {
             Self::Transport { transient, .. } => *transient,
             Self::Retry { errors, .. } => errors.iter().any(Self::is_transient_network),
-            Self::Api(error) => message_is_transient(&error.message),
+            Self::Api(error) => !self.is_auth() && message_is_transient(&error.message),
+            _ => false,
+        }
+    }
+
+    /// The provider rejected the API key (expired, invalid, forbidden): 401/403 or a body that
+    /// says so. Never retried; the owner must save a new key (docs/designs/llm-auth-expired.md).
+    pub fn is_auth(&self) -> bool {
+        match self {
+            Self::Api(error) => {
+                matches!(error.status_code, Some(401 | 403))
+                    || message_is_auth(&error.message)
+                    || error.response_body.as_deref().is_some_and(message_is_auth)
+            }
+            Self::Retry { errors, .. } => errors.last().is_some_and(Self::is_auth),
             _ => false,
         }
     }
@@ -218,6 +232,23 @@ impl LlmError {
             _ => false,
         }
     }
+}
+
+/// Lowercase fragments of a provider's "your key is bad" text.
+const AUTH_MESSAGE_PATTERNS: [&str; 6] = [
+    "api key has expired",
+    "invalid api key",
+    "incorrect api key",
+    "invalid_api_key",
+    "unauthorized",
+    "authentication",
+];
+
+fn message_is_auth(message: &str) -> bool {
+    let message = message.to_lowercase();
+    AUTH_MESSAGE_PATTERNS
+        .iter()
+        .any(|pattern| message.contains(pattern))
 }
 
 pub(super) fn message_is_transient(message: &str) -> bool {
@@ -439,6 +470,30 @@ mod tests {
             .is_transient_network()
         );
         assert!(!LlmError::InvalidResponse("fetch failed".into()).is_transient_network());
+    }
+
+    #[test]
+    fn auth_errors_are_classified() {
+        let api = |status, message: &str| LlmError::from(ApiCallError::new(message, "u", status));
+        assert!(api(Some(401), "x").is_auth());
+        assert!(api(Some(403), "x").is_auth());
+        assert!(api(Some(400), "This API key has expired. Create a new API key").is_auth());
+        assert!(!api(Some(429), "slow down").is_auth());
+        assert!(!api(Some(500), "boom").is_auth());
+        let mut body = ApiCallError::new("bad", "u", Some(400));
+        body.response_body = Some(r#"{"error":{"code":"invalid_api_key"}}"#.into());
+        assert!(LlmError::from(body).is_auth());
+        let wrapped = LlmError::Retry {
+            reason: RetryReason::ErrorNotRetryable,
+            errors: vec![api(Some(503), "x"), api(Some(401), "x")],
+        };
+        assert!(wrapped.is_auth());
+        let mut fetch = ApiCallError::new("fetch failed: unauthorized", "u", None);
+        fetch.is_retryable = false;
+        assert!(
+            !LlmError::from(fetch).is_transient_network(),
+            "auth is never transient"
+        );
     }
 
     #[test]

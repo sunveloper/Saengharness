@@ -710,6 +710,17 @@ impl Bot {
         ));
     }
 
+    /// Boot: the provider-auth notice goes to the main channel (`auth_alert`).
+    fn start_auth_alert(&self) {
+        let (out, channel) = (self.out.clone(), self.settings.channel);
+        crate::auth_alert::global().set_poster(Box::new(move |text| {
+            let out = out.clone();
+            tokio::spawn(async move {
+                say(&out, channel, &text, "auth_alert").await;
+            });
+        }));
+    }
+
     /// Boot: git-bypass watchdog (`git_guard::run_loop`); off without `guard_repo`. Alerts go
     /// to the main channel, like the state-sync divergence notice.
     fn start_git_guard(&self) {
@@ -1231,6 +1242,7 @@ impl Bot {
         self.start_health_report();
         self.start_gate_remind();
         self.start_state_sync();
+        self.start_auth_alert();
         self.start_git_guard();
         self.start_idle_restart();
         self.start_update_loop();

@@ -158,6 +158,9 @@ pub fn classify_thrown(aborted: bool, error: &LlmError) -> Option<Recovery> {
 /// response status), or the server's own in-band upstream failure. A `Retry` that ran out of
 /// attempts is judged by its last error (job 784974bf: 4 x 503 ended the run instead of recovering).
 pub fn classify_provider_error(aborted: bool, error: &LlmError) -> Option<Recovery> {
+    if error.is_auth() {
+        return None;
+    }
     let error = match error {
         LlmError::Retry { errors, .. } => errors.last()?,
         other => other,
@@ -587,6 +590,12 @@ mod tests {
         assert_eq!(recovery.detail.as_deref(), Some("Service Unavailable"));
         let plain = LlmError::InvalidResponse("Upstream provider error (502): Bad gateway".into());
         assert_eq!(classify_provider_error(false, &plain), None);
+        let auth = LlmError::from(ApiCallError::new("This API key has expired", "u", None));
+        assert_eq!(
+            classify_provider_error(false, &auth),
+            None,
+            "auth is never recovered"
+        );
 
         assert_eq!(
             delay_ms(&too_many_requests(Some(("retry-after", "3")))),

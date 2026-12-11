@@ -591,7 +591,8 @@ fn the_childs_end_attests_its_report_into_the_notebook() {
             &coder,
             Some(s),
             &Output::Error {
-                message: "boom".into()
+                message: "boom".into(),
+                kind: None
             }
         ),
         None

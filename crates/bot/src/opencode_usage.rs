@@ -251,6 +251,9 @@ pub async fn fetch(endpoint: &str, key: &str) -> Option<Windows> {
             return None;
         }
     };
+    if matches!(status.as_u16(), 401 | 403) {
+        crate::auth_alert::global().raise("opencode_go", "probe");
+    }
     let windows = (status.is_success()).then(|| parse(&body)).flatten();
     tracing::info!(
         endpoint,

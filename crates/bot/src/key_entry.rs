@@ -320,6 +320,7 @@ impl Inner {
         let section = format!("{PROVIDER_PREFIX}{name}");
         match write::set(&self.config, Some(&section), "api_key", key) {
             Ok(_) => {
+                crate::auth_alert::global().clear(name);
                 tracing::info!(
                     provider = name,
                     models = count,

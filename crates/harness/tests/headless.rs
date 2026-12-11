@@ -79,6 +79,7 @@ impl Runner for Fake {
         let output = match &self.output_error {
             Some(message) => Output::Error {
                 message: message.clone(),
+                kind: None,
             },
             None => Output::Text { text: reply },
         };

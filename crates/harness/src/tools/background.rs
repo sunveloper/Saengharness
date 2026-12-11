@@ -240,7 +240,7 @@ impl Task {
                                 pairs.push(("attestation", Value::String(block)));
                             }
                         }
-                        crate::session::Output::Error { message } => {
+                        crate::session::Output::Error { message, .. } => {
                             pairs.push(("status", Value::from("error")));
                             pairs.push(("error", Value::String(message)));
                         }

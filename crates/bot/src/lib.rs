@@ -4,6 +4,7 @@ pub mod agy;
 pub mod api_proxy;
 pub mod approval_card;
 pub mod attachments;
+pub mod auth_alert;
 /// Auto follow-up chips (`!auto`, owner 2026-11-22).
 pub mod auto_chip;
 pub mod backend_taxonomy;
