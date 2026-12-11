@@ -1417,3 +1417,17 @@ this page is only for what bites every task. Append; correct a fact only with "(
 - Widening an enum variant (`Output::Error { kind }`) touches every test file that builds it:
   grep the variant across `src` and `tests` before briefing, and put all hits in `files.write`.
 - Deploy gate rows stuck `deploying` with `work: deploy wait ids=[..] sha=.. builds=-` after a green pipeline: the row sha was the pre-rebase card head (`git::merge_into_base` rebases onto origin/<base>), never an ancestor of any base build. Fix: `Work::land` arms with the merge commit (`arm_deploy(run, merge_full, ..)`); test `the_deploy_gate_arms_without_any_link_write`.
+
+## ge_web login assist lessons (2026-12-11)
+- Owner's "the bot shows `Not Found`" traced to the log first: `llm: stream done ms=1 ... error=Not Found`
+  = local route unmounted, not a GE page problem. A 1 ms error on a bot-hosted provider means
+  the route is off in the running exe; check `GET http://127.0.0.1:8766/<route>/models`.
+- Probe a login page live before designing selectors: `PUT /json/new?<url>` on the bot Chrome's
+  CDP port, then `Page.navigate` + `Runtime.evaluate` from `node -` (global `WebSocket`); close
+  the tab with `/json/close/<id>` after. Found the provider form is light DOM, unlike GE.
+- Coder scope: a new submodule needs its parent `<module>.rs` in `files.write`, or the coder
+  falls back to `#[path]` (one strike, one revision round).
+- `check-silent` (pre-commit) rejects a bare `.unwrap_or_default()`; add `// silent-ok: <reason>`
+  on the line above. Run `cargo xtask gate --only check-silent` before committing a coder's diff.
+- `main` moved during the task: `git fetch` + `git rebase origin/main` before the push; hashes
+  change, so name the pushed hash, not the local one.
