@@ -507,6 +507,12 @@ leaves it alone (owner 2026-11-20).
    never undoes the merge. INFO `work: wrapper commit id= files= sha=` / `work: wrapper commit
    skipped reason=`. Shell-only edits are not in the ledger and stay uncommitted. Tests
    `daily_work::wrapper::*`, `work_wrapper`.
+   After-turn case (owner 2026-12-11): an owner-typed turn (`TurnKind::Owner`, no error) that ends
+   in a card thread (`sessions.is_card`) runs `Work::commit_wrapper_after_owner_turn(thread,
+   turn_start_nanos)` in a background task under `busy::hold("work-card")` (`jobs.rs`, hook
+   `jobs::set_work`). Ledger entries older than the turn's start are ignored; same key
+   `commit_wrapper`. Skipped (INFO `work: wrapper commit skipped reason="card not merged"`) while any
+   thread row is not `deploying`/`codes_review`/`done`. Subject/body come from `thread_rows`.
 9. `watch_reviews` (every poll, `fetch_by_ids([id])` only, never WIQL): `done_state` (or Closed) =
    `done`, one notice; `impediment_states` with nothing written since the card went to
    `Code Review` (`rev` <= the stored review watermark and no comment `id` > `last_comment_id`) =

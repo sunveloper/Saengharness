@@ -75,3 +75,16 @@ ledger since the batch started; subject `docs(WI-<P1> +<n-1>): <title of P1>`.
 - `cargo test -p bot --test all daily_work::wrapper`
 - `cargo test -p bot --test all work_wrapper` (unit tests: ledger, porcelain, git helpers)
 - `cargo xtask check-config`
+
+## Addendum 2026-12-11: owner turns after merge
+
+Owner gate A. A card thread stays open after its merge; an owner-typed turn there may write wrapper docs
+(incident: card 404721, README.md and docs/traps.md left uncommitted). After such a turn
+(`TurnKind::Owner`, not error, `sessions.is_card`) `jobs.rs` spawns `Work::commit_wrapper_after_owner_turn`
+(`work.rs`) under `busy::hold("work-card")`, never blocking delivery. Files = ledger entries with
+`stamp >=` the turn start (unix nanos, `wrapper::now_nanos()`) intersected with `git status`; same
+key `[azdo] commit_wrapper`. Only when every `thread_rows` row is `deploying`/`codes_review`/`done`;
+else INFO `work: wrapper commit skipped reason="card not merged"`. Subject `docs(WI-<first id>): <title>`
+(`+n` for several rows), body mention line plus `code merge <sha9>` when a deploying row's `note` is a
+sha. The tail (pull --rebase, hooks, push, thread line) is shared with the merge path
+(`commit_wrapper_files`). Tests: `daily_work::wrapper::owner_turn_*`, `commit_wrapper_off_skips_owner_turn`.

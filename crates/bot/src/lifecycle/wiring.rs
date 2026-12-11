@@ -828,6 +828,7 @@ pub fn build(env: Env) -> Result<Wiring, super::BootError> {
             }
             // silent-ok: OnceLock::set only fails when already set; boot wires each slot once
             let _ = work_slot.set(work.clone());
+            crate::jobs::set_work(work.clone());
             if let Some(store) = kanban_store {
                 let host = Arc::new(crate::kanban_runner::LiveHost {
                     out: p.queue.out().clone(),

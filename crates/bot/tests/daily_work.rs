@@ -9146,6 +9146,95 @@ mod wrapper {
         );
     }
 
+    /// Owner 2026-12-11: a card thread row in `status`, wrapper `docs/a.md` edited, one ledger
+    /// line stamped `stamp`; returns the rig, origin and the wrapper path.
+    fn owner_turn_rig(
+        status: &str,
+        stamp: u64,
+        more: &[(&str, &str)],
+    ) -> (tempfile::TempDir, Rig, PathBuf, PathBuf) {
+        let (tmp, code, wrapper, origin) = setup();
+        let code_s = code.to_string_lossy().replace('\\', "/");
+        let mut extra = vec![
+            ("AZDO_DOCS_PATH", wrapper.to_str().unwrap()),
+            ("AZDO_REPO_PATH", code_s.as_str()),
+        ];
+        extra.extend_from_slice(more);
+        let cfg = cfg_with("http://127.0.0.1:1", &extra);
+        let session = tmp.path().join("session");
+        let host = Arc::new(WrapHost {
+            code,
+            wrapper: wrapper.clone(),
+            session: session.clone(),
+            ledger: vec![],
+            foreign: false,
+            hook_marker: false,
+        });
+        let r = rig_on_host(cfg, host);
+        r.store.upsert(&card(42), status);
+        r.store
+            .update(
+                42,
+                &work::Patch {
+                    thread_id: Some(900),
+                    note: Some("0123456789abcdef".into()),
+                    ..work::Patch::default()
+                },
+            )
+            .unwrap();
+        std::fs::write(wrapper.join("docs/a.md"), "edited\n").unwrap();
+        let line = format!(
+            "{{\"root\":\"{}\",\"path\":\"docs/a.md\",\"agent\":\"main\",\"stamp\":{stamp}}}\n",
+            wrapper.to_string_lossy().replace('\\', "/")
+        );
+        std::fs::write(session.join("write_ledger.jsonl"), line).unwrap();
+        (tmp, r, wrapper, origin)
+    }
+
+    #[tokio::test]
+    async fn owner_turn_in_merged_card_thread_commits_wrapper() {
+        let start = bot::work::wrapper::now_nanos();
+        let (_tmp, r, wrapper, origin) = owner_turn_rig(work::CODES_REVIEW, start + 1_000_000, &[]);
+        r.work.commit_wrapper_after_owner_turn(900, start).await;
+        let log = git(&origin, &["log", "-1", "--format=%s%n%b", "main"]);
+        assert!(log.starts_with("docs(WI-42): t\n#42"), "{log}");
+        let files = git(&origin, &["show", "--name-only", "--format=", "main"]);
+        assert_eq!(files.trim(), "docs/a.md");
+        assert!(!git(&wrapper, &["status", "--porcelain"]).contains("docs/a.md"));
+    }
+
+    #[tokio::test]
+    async fn owner_turn_ignores_ledger_before_turn_start() {
+        let start = bot::work::wrapper::now_nanos();
+        let (_tmp, r, _wrapper, origin) = owner_turn_rig(work::DONE, start - 1, &[]);
+        let before = git(&origin, &["rev-parse", "main"]);
+        r.work.commit_wrapper_after_owner_turn(900, start).await;
+        assert_eq!(git(&origin, &["rev-parse", "main"]), before);
+    }
+
+    #[tokio::test]
+    async fn owner_turn_in_unmerged_card_thread_skips() {
+        let start = bot::work::wrapper::now_nanos();
+        let (_tmp, r, _wrapper, origin) =
+            owner_turn_rig(work::IMPLEMENTING, start + 1_000_000, &[]);
+        let before = git(&origin, &["rev-parse", "main"]);
+        r.work.commit_wrapper_after_owner_turn(900, start).await;
+        assert_eq!(git(&origin, &["rev-parse", "main"]), before);
+    }
+
+    #[tokio::test]
+    async fn commit_wrapper_off_skips_owner_turn() {
+        let start = bot::work::wrapper::now_nanos();
+        let (_tmp, r, _wrapper, origin) = owner_turn_rig(
+            work::CODES_REVIEW,
+            start + 1_000_000,
+            &[("AZDO_COMMIT_WRAPPER", "false")],
+        );
+        let before = git(&origin, &["rev-parse", "main"]);
+        r.work.commit_wrapper_after_owner_turn(900, start).await;
+        assert_eq!(git(&origin, &["rev-parse", "main"]), before);
+    }
+
     fn rig_on_host(cfg: Config, host: Arc<dyn WorkHost>) -> Rig {
         let (stmp, store) = store();
         let discord = fake::Fake::new();

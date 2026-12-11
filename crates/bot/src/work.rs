@@ -5452,6 +5452,75 @@ impl Work {
             return;
         };
         let id = first.head.id;
+        let title = first.title();
+        let title = common::text::clip_chars(title.trim(), prompt::SUBJECT_TITLE_MAX);
+        let subject = if runs.len() > 1 {
+            format!("docs(WI-{id} +{}): {title}", runs.len() - 1)
+        } else {
+            format!("docs(WI-{id}): {title}")
+        };
+        let mentions: Vec<String> = runs
+            .iter()
+            .map(|r| mention_line(&r.mention_ids()))
+            .collect();
+        let merge_sha: String = merge_full.chars().take(9).collect();
+        let body = format!("{}\ncode merge {merge_sha}", mentions.join(" "));
+        self.commit_wrapper_files(id, thread, since, &subject, &body)
+            .await;
+    }
+
+    /// Owner 2026-12-11 (docs/designs/work-wrapper-commit.md addendum): after an owner-typed turn
+    /// ended in a card thread whose card(s) already merged, commit and push the wrapper files that
+    /// turn wrote (ledger stamp >= `since`, unix nanos). Never fatal; skipped while any row of the
+    /// thread is not past merge (the card run commits its own docs).
+    pub async fn commit_wrapper_after_owner_turn(&self, thread: u64, since: u64) {
+        let rows = self.store.thread_rows(thread);
+        let Some(first) = rows.first() else {
+            return;
+        };
+        let id = first.work_item_id;
+        let merged = |r: &Row| [DEPLOYING, CODES_REVIEW, DONE].contains(&r.status.as_str());
+        if !rows.iter().all(merged) {
+            tracing::info!(
+                id,
+                thread,
+                reason = "card not merged",
+                "work: wrapper commit skipped"
+            );
+            return;
+        }
+        let title = common::text::clip_chars(first.title.trim(), prompt::SUBJECT_TITLE_MAX);
+        let subject = if rows.len() > 1 {
+            format!("docs(WI-{id} +{}): {title}", rows.len() - 1)
+        } else {
+            format!("docs(WI-{id}): {title}")
+        };
+        let ids: Vec<i64> = rows.iter().map(|r| r.work_item_id).collect();
+        let mut body = mention_line(&ids);
+        // `note` of a deploying row is the merge sha (DEPLOYING doc); other rows may carry free text
+        if let Some(sha) = rows
+            .iter()
+            .filter(|r| r.status == DEPLOYING)
+            .find_map(|r| r.note.as_deref())
+            .filter(|n| n.len() >= 7 && n.chars().all(|c| c.is_ascii_hexdigit()))
+        {
+            body.push_str(&format!(
+                "\ncode merge {}",
+                sha.chars().take(9).collect::<String>()
+            ));
+        }
+        self.commit_wrapper_files(id, thread, since, &subject, &body)
+            .await;
+    }
+
+    async fn commit_wrapper_files(
+        &self,
+        id: i64,
+        thread: u64,
+        since: u64,
+        subject: &str,
+        body: &str,
+    ) {
         if !self.cfg.commit_wrapper {
             tracing::info!(
                 id,
@@ -5506,25 +5575,6 @@ impl Work {
             tracing::info!(id, reason = "no files", "work: wrapper commit skipped");
             return;
         }
-        let title = first.title();
-        let subject = if runs.len() > 1 {
-            format!(
-                "docs(WI-{id} +{}): {}",
-                runs.len() - 1,
-                common::text::clip_chars(title.trim(), prompt::SUBJECT_TITLE_MAX)
-            )
-        } else {
-            format!(
-                "docs(WI-{id}): {}",
-                common::text::clip_chars(title.trim(), prompt::SUBJECT_TITLE_MAX)
-            )
-        };
-        let mentions: Vec<String> = runs
-            .iter()
-            .map(|r| mention_line(&r.mention_ids()))
-            .collect();
-        let merge_sha: String = merge_full.chars().take(9).collect();
-        let body = format!("{}\ncode merge {merge_sha}", mentions.join(" "));
         let w = wrapper.clone();
         let pulled = tokio::task::spawn_blocking(move || git::pull_rebase(&w))
             .await
@@ -5534,7 +5584,7 @@ impl Work {
             return;
         }
         let sha = match self
-            .commit_dir_with_hooks(id, thread, &wrapper, Some(&files), &subject, &body)
+            .commit_dir_with_hooks(id, thread, &wrapper, Some(&files), subject, body)
             .await
         {
             Ok(s) => s,

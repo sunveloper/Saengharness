@@ -877,6 +877,15 @@ pub(crate) fn parser(backend: &str) -> Option<Parser> {
     }
 }
 
+/// The `!work` runner, set once at boot: an owner turn that ends in a merged card thread commits
+/// the wrapper docs it wrote (docs/designs/work-wrapper-commit.md addendum).
+static WORK: std::sync::OnceLock<Arc<crate::work::Work>> = std::sync::OnceLock::new();
+
+pub fn set_work(work: Arc<crate::work::Work>) {
+    // silent-ok: OnceLock::set fails only when already set, first runner wins
+    let _ = WORK.set(work);
+}
+
 /// Disables a follow-up card's buttons under `note`.
 async fn close_card(queue: &EditQueue, card: Option<MessageRef>, attempt: u32, note: &str) {
     if let Some(card) = card {
@@ -2383,6 +2392,7 @@ impl Jobs {
             ),
         }
         let started = Instant::now();
+        let turn_nanos = crate::work::wrapper::now_nanos();
         // The card's Tokens field meter (harness only: the only parser with `type=usage`
         // events): price, thread total and the billed account's 5h/7d, or an OpenCode Go
         // thread's 5h/7d/1m (`card_meter`). Off the reactor: the Go probe blocks up to 5 s.
@@ -3744,6 +3754,16 @@ impl Jobs {
             .await;
         if job.kind == TurnKind::Owner && !error {
             self.post_compact_button(&id, ch, backend).await;
+        }
+        if job.kind == TurnKind::Owner
+            && !error
+            && self.shared().sessions.is_card(cid)
+            && let Some(work) = WORK.get().cloned()
+        {
+            tokio::spawn(async move {
+                let _busy = common::busy::hold("work-card");
+                work.commit_wrapper_after_owner_turn(cid, turn_nanos).await;
+            });
         }
         // The job's one owner ping: a lone `<@owner>` after every card and notice above
         // (owner 2026-11-03); none when the thread is gone, none in a card thread (owner
