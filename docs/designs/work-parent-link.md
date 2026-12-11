@@ -99,3 +99,22 @@ merge flow of [daily-work](../daily-work.md) (`Work::run`, after `git::merge_int
   text differs, a re-run logs ERROR and shows a ⚠️ line but does no harm.
 - A target repo `commit-msg` hook may reject the new body. The existing hook-fix round handles
   that.
+
+## Addendum 2026-12-11 (owner): mention only in the merge message, no bot link writes
+- Rule: a `!work` card ends with exactly one commit link, the `--no-ff` merge commit on the base
+  branch, created by Azure Repos' own `#id` mention auto-link. The `#<parent> #<child>` mention
+  line is only the merge message trailer (`push_and_merge`). The card commit, the sync-docs commit
+  and the wrapper commits carry no `#id`; the sync-docs subject is `docs: sync docs (WI 7, 8)`.
+- Why: Azure Repos auto-links every pushed commit whose message mentions `#id`. WI 404789 showed
+  several hashes: the card commit before the rebase (left on the remote card branch because a
+  target-repo hook refused the force-push), the same commit after the rebase, and the merge
+  commit. The bot's `Hyperlink` write to the card branch head (not on main after a rebase) hit
+  HTTP 409 TF26071 (conflict with Azure's own auto-link write); the `ArtifactLink` write was
+  skipped because the PAT got 401 on the repository lookup.
+- Superseded: part B (the `ArtifactLink`, `Work::add_merge_links`, `Azdo::repository`,
+  `Azdo::add_commit_link`, `Work::repo_ids`, the `work: merge link ...` logs and the thread
+  warning), the `Hyperlink` of `add_links` / `Azdo::add_link` (line "stays as it is" above), and
+  the mention line as first body line of the card commit. All removed. Part A (the merge trailer)
+  stands. `Work::land` and `link_and_review` still set `deploying` / Code Review as before.
+- Tests: the `daily_work` merge-mention tests assert the trailer on the merge message, no `#id` on
+  the card commit and no `/relations/-` PATCH.

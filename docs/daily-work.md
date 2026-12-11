@@ -8,12 +8,13 @@ opens a thread like the dashboard's `My Computer` button on the workspace (`docs
 `repo_path`) and runs the `My Computer` instruction turn there, triages the card, cuts
 `feature/WI-<id>-<date><seq>`, runs one implementation turn (prompt echoed as `prompt.md`), commits
 `feat(WI-<id>): <title>` through the repo's own hooks (one fix turn per rejection, `commit_fix_rounds`),
-pushes, merges `--no-ff` into the base branch, pushes the base, adds the commit hyperlink under
-Related Work and sets the state to `code_review_state`. Afterwards it watches the card: `Done` ends
+pushes, merges `--no-ff` into the base branch (the merge message carries the `#id` mention, so Azure
+Repos auto-links that one commit; the bot writes no link), pushes the base and sets the state to
+`code_review_state`. Afterwards it watches the card: `Done` ends
 it, an `impediment_states` card runs the loop again (up to `max_attempts`).
 
 A card that has children is a heading (owner 2026-11-20): the loop works its oldest open child and
-writes the state and the commit link **there**, reads the parent's text as the fuller description
+writes the state **there**, reads the parent's text as the fuller description
 and names both in the prompt. After `Code Review` an `Impediment` card is worked only when
 something was written after that transition (a new `rev` or a new comment); until then every poll
 leaves it alone (owner 2026-11-20).
@@ -26,9 +27,8 @@ leaves it alone (owner 2026-11-20).
   `KIND = "work"`, statuses, `SCHEMA` + `AUTO_SCHEMA`.
 - `work/azdo.rs`: REST client (reqwest, Basic `:<PAT>`, WIQL, `fetch_by_ids`, `fetch_work_plan`
   (my cards grouped by parent, the parent's other children and my own cards' children in
-  `WorkPlanGroup::children`), `comments`, `set_state`, `add_link`). Writes are `PATCH /_apis/wit/workitems/{id}` with
-  `application/json-patch+json` (`add`/`replace` `/fields/System.State`, `add` `/relations/-`
-  = `Hyperlink`). Retries: 3 attempts on transport errors and 429/500/502/503/504, `Retry-After`
+  `WorkPlanGroup::children`), `comments`, `set_state`). Writes are `PATCH /_apis/wit/workitems/{id}` with
+  `application/json-patch+json` (`add`/`replace` `/fields/System.State`; never `/relations/-`). Retries: 3 attempts on transport errors and 429/500/502/503/504, `Retry-After`
   honoured; 401/403 = `AzdoError::Auth` (the PAT needs `Work Items (Read & Write)`).
 - `work/branch.rs`: branch names ([Branch names](#branch-names)). `work/git.rs`: fixed-argv git,
   120 s timeout, `create_branch`, `diff_report`, `commit_all`, `push`, `merge_into_base`.
@@ -255,11 +255,10 @@ leaves it alone (owner 2026-11-20).
    reset failed`, every later parent `failed` note `batch reset: ..`, committed parents still
    merge. No commit at all: `discard_to` deletes the branch, `⚠️ ไม่มี parent ไหนในชุดนี้ได้ commit`,
    no push, no merge (INFO `work: parent batch done, nothing committed`). Else one sync-docs turn
-   (`sync_docs_turn` key) committed as `docs: sync docs (WI #P1, #P2)` (`batch_docs_commit`; no
+   (`sync_docs_turn` key) committed as `docs: sync docs (WI P1, P2)` (no `#`) (`batch_docs_commit`; no
    change = no commit; commit failure = ERROR `work: docs commit failed`, docs dropped, merge goes
    on), one `push_and_merge` with trailer `#P1 #c.. #P2 #c..` (committed parents only), then
-   `Work::land` per committed parent: `ArtifactLink` of the merge sha on P and its children, commit
-   link of the branch tip and `deploying` (sha = tip, note = merge sha) or Code Review when the gate
+   `Work::land` per committed parent: `deploying` (sha = tip, note = merge sha) or Code Review when the gate
    is off. One summary line (`### 🚀 merge เข้า ..` / `### 🔍 ส่งรีวิวแล้ว ..` + `⚠️ parent ที่ไม่ได้
    merge` list); INFO `work: parent batch start|done`. A merge conflict fails every committed row.
    Impediment / waiting rounds stay per parent (`rerun_group(parent)`, the stored batch thread,
@@ -332,8 +331,7 @@ leaves it alone (owner 2026-11-20).
    the children written before the failure keep In Progress, WN.W2.2); branch from P (type `branch_type_for(P type)`, ticket
    `ticket_for(P)`, `{title}` slug = edited title else P title: `build_branch_name(.., title,
    slug, ..)`); prompt `prompt::group_prompt`; commit subject from the edited title else P title,
-   body `#P #c1 #c2` on one line ([Merge links](#merge-links)) + each target url + `branch ... · backend ...`; commit link on
-   every target (a failure WARNs only), Code Review on every target — a failure fails only that
+   body = each target url + `branch ... · backend ...` (no `#id`: [Merge links](#merge-links)); Code Review on every target — a failure fails only that
    row, the others go `codes_review`; the `🔍 ส่งรีวิวแล้ว` message adds `child ที่ส่งรีวิวแล้ว: WI #a,
    ..` (succeeded only) and a separate `⚠️ ไม่ได้ส่งรีวิว (...): WI #b` line names the failed ones
    (WN.W2.2). Commit/push/merge/diff/timeout failures fail every target. G4 order: `run_approval`
@@ -420,7 +418,7 @@ leaves it alone (owner 2026-11-20).
    `work: already-done cleanup failed`), every target (`run.targets`: the children, the parent only
    as the sole card) gets `azdo::Azdo::add_comment` (`POST wit/workItems/{id}/comments`, body
    `{"text"}`; failure = ERROR `work: already-done comment failed`, thread warning, link + state
-   still run), then `Work::link_and_review` — the same commit link + `code_review_state` + row
+   still run), then `Work::link_and_review` — the same `code_review_state` + row
    bookkeeping step 8 uses — with the short sha and row note `already fixed in <short sha>`. Thread
    line `✅ งานนี้มีอยู่แล้วใน <base> (<sha> <subject>) — ใส่ commit ใน child แล้วส่ง <state>` (names in backticks);
    INFO `work: already done`. Tests `a_verified_already_done_claim_sends_the_children_to_code_review`,
@@ -428,14 +426,13 @@ leaves it alone (owner 2026-11-20).
    `an_empty_diff_without_a_claim_fails_as_before`.
 8. `git push -u origin <branch>`, `git switch -C <base> origin/<base>`, `merge --no-ff` (message
    `Merge branch '<name>'`, blank line, the mention line), `push origin <base>`; then the
-   `ArtifactLink` to the merge commit ([Merge links](#merge-links)), then the hyperlink `{org}/{project}/_git/{repo}/commit/{sha}` under Related Work (a
-   failed link write only WARNs), then the state to `code_review_state`. Status `codes_review` with
+   state to `code_review_state` (no link write: [Merge links](#merge-links)). Status `codes_review` with
    `sha`/`attempts`/`last_comment_id` and the `rev` read back after the state write (the review
    watermark) stored; posts `### 🔍 ส่งรีวิวแล้ว — WI #id` + `--stat` + the
-   diff (inline up to 1500 chars, else a file attachment). `Work::link_and_review` = `add_links` +
+   diff (inline up to 1500 chars, else a file attachment). `Work::link_and_review` =
    `send_to_review` (state PATCH, rev re-read) + the row bookkeeping.
 8b. Deploy gate (`deploy_pipeline_id` > 0, [design](designs/work-deploy-gate.md)): after the merge
-   only `add_links` runs; `arm_deploy` sets every target row `deploying` (`sha` = commit, `note` =
+   `arm_deploy` sets every target row `deploying` (`sha` = commit, `note` =
    merge sha, `attempts`/`last_comment_id` as step 8), INFO `work: deploy armed`, thread message
    `### 🚀 merge เข้า <base> แล้ว — รอ CI stage "<stage>" ก่อนส่งรีวิว — WI #id` + stat + diff; the card
    stays `In Progress`; the next card may start at once. v2 ([decouple design](designs/work-deploy-decouple.md)):
@@ -591,7 +588,7 @@ leaves it alone (owner 2026-11-20).
     <files> (<reason>)` or `merge: ..`), the branch stays pushed at its old tip. A batch is one rebase.
     A card that already failed this way is not re-merged by the bot (no `!work merge`, owner
     2026-12-10): ask the LLM in the card's thread to rebase, fix and `merge --no-ff` the pushed
-    branch; then set the AzDO commit link / state by hand (the store row stays `failed`).
+    branch; then set the AzDO state by hand (the store row stays `failed`).
 12. Boot `recover()`: `implementing` rows become `failed` with a thread notice naming the branch;
     one notice per thread (a group's rows share it, naming `WI #P`; test
     `recover_posts_one_notice_per_thread`, T19).
@@ -633,7 +630,7 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   `Proj\Sprint 1`; `assignee`: empty = `@Me` (the PAT's user); `api_version` default `7.1`;
   `http_timeout_s` default 30 (min 5).
 - `repo_path`: git clone the bot works in (required); `repo_name`: repository name in the same org,
-  used for the commit link (empty = no link, WARN); `scope_path` default `apps/api` (only code the
+  used for commit URLs in Discord text (empty = none); `scope_path` default `apps/api` (only code the
   prompt allows changing, for a card `scope_map` does not match); `scope_map` default
   `frontend=apps/web;backend=apps/api` (`work::scope_for`: a key that is a whole tag of the card,
   any case, or a `[key]` in its title adds its path; several matches = every path in map order;
@@ -729,28 +726,23 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   <key>`.
 
 ## Merge links
-- Design [work-parent-link](designs/work-parent-link.md). `work::mention_ids(parent, targets)`:
-  the parent first (one card: `run.parent`; a group: `run.head` = P; none: skipped), then the
-  targets, deduplicated. `work::mention_line` = `#7 #42 #43`. It is the first body line of the card
-  commit and the trailer of the `--no-ff` merge message (`git::merge_into_base(dir, base, name,
-  trailer)`, which returns the FULL merge sha; Discord text and the deploy row `note` keep 7 chars,
-  `own_build` matches by prefix).
-- `Work::add_merge_links` runs right after `work: merged`, before `arm_deploy` /
-  `link_and_review`: `Azdo::repository(AZDO_REPO_NAME)` (`GET
-  {org}/{project}/_apis/git/repositories/{name}`, `(id, project.id)`, cached in `Work::repo_ids`, a
-  failed read is retried next merge), then per mention id `Azdo::add_commit_link` = JSON-patch add
-  `/relations/-` `{rel: ArtifactLink, url: vstfs:///Git/Commit/{projectId}%2F{repoId}%2F{fullSha},
-  attributes.name: "Fixed in Commit"}` (shown under Development).
-- Logs: INFO `work: merge link added id= sha=`; HTTP 400 containing `already exists` = INFO
-  `work: merge link exists`; else ERROR `work: merge link failed id= sha= error=` + one thread
-  line `⚠️ ... merge commit ... WI #id`. Empty `AZDO_REPO_NAME` or lookup failure = WARN `work:
-  merge link skipped reason=`, no thread line. A link error never fails a row.
+- Design [work-parent-link](designs/work-parent-link.md) (addendum 2026-12-11). A card must end with
+  exactly one commit link: the `--no-ff` merge commit, linked by Azure Repos' own `#id` mention
+  auto-link. `work::mention_ids(parent, targets)`: the parent first (one card: `run.parent`; a
+  group: `run.head` = P; none: skipped), then the targets, deduplicated. `work::mention_line` =
+  `#7 #42 #43`. It is ONLY the trailer of the `--no-ff` merge message (`git::merge_into_base(dir,
+  base, name, trailer)`, which returns the FULL merge sha; Discord text and the deploy row `note`
+  keep 7 chars, `own_build` matches by prefix). The card commit, the sync-docs commit and the
+  wrapper commits carry no `#id` (a mention there made Azure link the pre-rebase and post-rebase
+  commits too).
+- The bot writes no link: no `Hyperlink`, no `ArtifactLink`, no `/relations/-` PATCH (removed
+  2026-12-11: duplicate hashes on the card, HTTP 409 TF26071 against Azure's own auto-link write,
+  PAT 401 on the repository lookup).
 - Tests `daily_work::mention_ids_put_the_parent_first_and_drop_duplicates`,
-  `a_card_with_a_parent_mentions_and_links_both_on_the_merge_commit`,
-  `a_group_mentions_and_links_the_parent_and_every_child`,
-  `a_card_without_a_parent_mentions_and_links_only_itself`,
-  `an_existing_merge_link_is_no_warning_and_the_row_still_deploys`,
-  `a_failed_merge_link_warns_once_and_the_row_still_proceeds`.
+  `a_card_with_a_parent_mentions_both_only_on_the_merge_commit`,
+  `a_group_mentions_the_parent_and_every_child_only_on_the_merge_commit`,
+  `a_card_without_a_parent_mentions_only_itself_on_the_merge_commit`,
+  `the_deploy_gate_arms_without_any_link_write` (all assert no relation PATCH).
 
 ## Prompts
 - `prompt::conflict_fix_prompt(base, branch, files)`: English; the rebase stopped on these files,
@@ -859,7 +851,7 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   `work: AZDO_WORK_DAYS fallback`, `work: work hours ignored`, `work: ticket token disabled`,
   `work: azdo retryable status, retrying`, `work: azdo transport error, retrying`,
   `work: review re-check skipped`, `work: card re-read after Code Review failed`,
-  `work: commit link skipped`, `work: comments unreadable`,
+  `work: comments unreadable`,
   `work: workspace repo not pulled` (dir, fetched, reason: `dirty` / `no upstream` / git error;
   `work: workspace sync panicked` is ERROR and the card goes on with no sync line),
   `work: azdo error body` (the response body of a 4xx, cut at 300 chars),
@@ -884,7 +876,7 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   `work: deploy ancestor check failed`, `work: deploy re-arm refused`; ERROR `work: deploy gate
   failed` (ids, sha, build, result, stage, pipeline).
 - ERROR: `work: AzDO auth failed`, `work: AzDO read failed`, `work: state write failed`,
-  `work: link write failed`, `work: already-done comment failed` (id, sha, error),
+  `work: already-done comment failed` (id, sha, error),
   `work: branch moved before implementation`, `work: commit failed`,
   `work: push failed`, `work: merge failed`, `work: turn panicked`, `work: row update refused`,
   `work: row upsert failed`, `work: rows read failed`, `work: row read failed`,

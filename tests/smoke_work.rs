@@ -414,16 +414,10 @@ fn work_auto_takes_a_card_to_code_review() {
         .map(|p| p[0]["value"].as_str().unwrap_or_default().to_owned())
         .collect();
     assert_eq!(states, ["In Progress", "Code Review"], "{patches:?}");
-    let link = patches
-        .iter()
-        .find(|p| p[0]["path"] == "/relations/-")
-        .expect("the commit hyperlink");
+    // The bot writes no link: Azure Repos auto-links the merge commit from its `#id` mention.
     assert!(
-        link[0]["value"]["url"]
-            .as_str()
-            .unwrap_or_default()
-            .ends_with(row.sha.as_deref().unwrap()),
-        "{link}"
+        !patches.iter().any(|p| p[0]["path"] == "/relations/-"),
+        "{patches:?}"
     );
     assert!(
         git(&clone, &["log", "--oneline", "origin/main"])

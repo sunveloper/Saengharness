@@ -1710,9 +1710,6 @@ pub struct Work {
     /// One deploy check at a time ([`Work::deploy_tick`]); never `poll_lock`, so a long card or
     /// batch never starves the watcher (docs/designs/work-deploy-decouple.md D1).
     deploy_lock: tokio::sync::Mutex<()>,
-    /// `(repository id, project id)` of `AZDO_REPO_NAME`, read once on the first merge link
-    /// (docs/designs/work-parent-link.md B); a failed read is not cached.
-    repo_ids: tokio::sync::OnceCell<(String, String)>,
 }
 
 /// Least spacing of the progress card's repaints (a step change repaints at once).
@@ -1896,7 +1893,6 @@ impl Work {
             deploy_cancelled: Mutex::new(HashSet::new()),
             deploy_queued: Mutex::new(HashSet::new()),
             deploy_lock: tokio::sync::Mutex::new(()),
-            repo_ids: tokio::sync::OnceCell::new(),
         })
     }
 
@@ -4750,17 +4746,10 @@ impl Work {
                 tracing::warn!(parent = p1, branch = %branch_name, error = %e, next = "docs commit still tried", "work: diff unreadable after sync-docs");
             }
         }
-        let parents: Vec<String> = done.iter().map(|r| format!("#{}", r.head.id)).collect();
+        // No `#id` anywhere: only the merge commit may auto-link the card (Azure Repos).
+        let parents: Vec<String> = done.iter().map(|r| r.head.id.to_string()).collect();
         let subject = format!("docs: sync docs (WI {})", parents.join(", "));
-        let mention = done
-            .iter()
-            .map(|r| mention_line(&r.mention_ids()))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let body = format!(
-            "{mention}\nbranch {branch_name} · backend {}",
-            self.cfg.backend
-        );
+        let body = format!("branch {branch_name} · backend {}", self.cfg.backend);
         match self.commit_with_hooks(p1, thread, &subject, &body).await {
             Ok(sha) => {
                 tracing::info!(parent = p1, branch = %branch_name, sha = %sha, "work: committed");
@@ -5327,11 +5316,9 @@ impl Work {
             }
         }
         // ROADMAP3 M1: a Conventional Commits subject (the target repo's `commit-msg` hook judges
-        // it), body = the `#<parent> #<id>` mention line + card url + branch; a hook rejection
-        // gets a fix turn and a retry.
-        // W2: every target on one line, then each target's url. docs/designs/work-parent-link.md:
-        // the line is `#<parent> #<c1> ...` (Azure Repos mentions), also the merge trailer.
-        let mention = mention_line(&run.mention_ids());
+        // it), body = each target's card url + branch; a hook rejection gets a fix turn and a retry.
+        // No `#id` mention here: only the merge message carries it, so Azure Repos links exactly
+        // the merge commit (docs/designs/work-parent-link.md addendum 2026-12-11).
         let subject = prompt::commit_subject(
             &self.cfg.commit_subject_format,
             &branch::branch_type_for(&self.cfg.branch, &head.work_item_type),
@@ -5341,7 +5328,7 @@ impl Work {
         );
         let urls: Vec<String> = run.targets.iter().map(|t| self.card_url(&t.item)).collect();
         let body = format!(
-            "{mention}\n{}\nbranch {branch_name} · backend {}",
+            "{}\nbranch {branch_name} · backend {}",
             urls.join("\n"),
             self.cfg.backend
         );
@@ -5537,12 +5524,8 @@ impl Work {
         } else {
             format!("docs(WI-{id}): {title}")
         };
-        let mentions: Vec<String> = runs
-            .iter()
-            .map(|r| mention_line(&r.mention_ids()))
-            .collect();
         let merge_sha: String = merge_full.chars().take(9).collect();
-        let body = format!("{}\ncode merge {merge_sha}", mentions.join(" "));
+        let body = format!("code merge {merge_sha}");
         self.commit_wrapper_files(id, thread, since, &subject, &body)
             .await;
     }
@@ -5573,8 +5556,7 @@ impl Work {
         } else {
             format!("docs(WI-{id}): {title}")
         };
-        let ids: Vec<i64> = rows.iter().map(|r| r.work_item_id).collect();
-        let mut body = mention_line(&ids);
+        let mut body = String::new();
         // `note` of a deploying row is the merge sha (DEPLOYING doc); other rows may carry free text
         if let Some(sha) = rows
             .iter()
@@ -5583,7 +5565,7 @@ impl Work {
             .filter(|n| n.len() >= 7 && n.chars().all(|c| c.is_ascii_hexdigit()))
         {
             body.push_str(&format!(
-                "\ncode merge {}",
+                "code merge {}",
                 sha.chars().take(9).collect::<String>()
             ));
         }
@@ -5705,17 +5687,15 @@ impl Work {
         .await;
     }
 
-    /// After the merge, per run (one parent of a batch): the `ArtifactLink` to the merge commit,
-    /// then the deploy gate (commit link + `deploying`) or the commit link + Code Review. Returns
-    /// the rows that went on.
+    /// After the merge, per run (one parent of a batch): the deploy gate (`deploying`) or Code
+    /// Review. The bot writes no link: Azure Repos auto-links the merge commit from its `#id`
+    /// mention. Returns the rows that went on.
     async fn land(&self, run: &Run<'_>, thread: u64, sha: &str, merge_full: &str) -> Vec<i64> {
-        self.add_merge_links(run, thread, merge_full).await;
         // Discord text shows 7 chars; the deploy row keeps a prefix `own_build` matches.
         let merge_sha: String = merge_full.chars().take(7).collect();
         // Deploy gate (docs/designs/work-deploy-gate.md): the link now, Code Review only once
         // `watch_deploys` sees the pipeline stage pass.
         if self.cfg.deploy_pipeline_id > 0 {
-            self.add_links(run, thread, sha).await;
             self.arm_deploy(run, sha, &merge_sha)
         } else {
             self.link_and_review(run, thread, sha, "").await
@@ -5968,12 +5948,10 @@ impl Work {
         true
     }
 
-    /// After the change is on the base branch: the commit link under Related Work and
-    /// `code_review_state` on every target, then the Impediment bookkeeping on the rows that
+    /// After the change is on the base branch: `code_review_state` on every target, then the Impediment bookkeeping on the rows that
     /// made it (`note` lands in their row). A failed state write fails that row only. Returns the
     /// targets now in Code Review.
     async fn link_and_review(&self, run: &Run<'_>, thread: u64, sha: &str, note: &str) -> Vec<i64> {
-        self.add_links(run, thread, sha).await;
         let children: Vec<(i64, bool)> = run.targets.iter().map(|t| (t.item.id, false)).collect();
         let (reviewed, reread) = self
             .send_to_review(run.head.id, run.group.is_some(), thread, &children)
@@ -6024,86 +6002,6 @@ impl Work {
         }
         tracing::info!(id = run.head.id, ids = ?armed, sha, merge = merge_sha, pipeline = self.cfg.deploy_pipeline_id, stage = %self.cfg.deploy_stage, "work: deploy armed");
         armed
-    }
-
-    /// docs/designs/work-parent-link.md B: an `ArtifactLink` to the merge commit `merge_sha`
-    /// (full) on the parent and every target. A failure logs and warns in the thread; it never
-    /// fails a row.
-    async fn add_merge_links(&self, run: &Run<'_>, thread: u64, merge_sha: &str) {
-        let ids = run.mention_ids();
-        let name = self.cfg.repo_name.trim();
-        if name.is_empty() {
-            tracing::warn!(id = run.head.id, ids = ?ids, sha = %merge_sha, reason = "no AZDO_REPO_NAME", "work: merge link skipped");
-            return;
-        }
-        let looked_up = self
-            .repo_ids
-            .get_or_try_init(|| self.azdo.repository(name))
-            .await;
-        let (repo_id, project_id) = match looked_up {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::warn!(id = run.head.id, ids = ?ids, sha = %merge_sha, repo = %name, reason = %format!("repository lookup failed: {e}"), "work: merge link skipped");
-                return;
-            }
-        };
-        for child in ids {
-            match self
-                .azdo
-                .add_commit_link(child, project_id, repo_id, merge_sha)
-                .await
-            {
-                Ok(()) => {
-                    tracing::info!(id = child, sha = %merge_sha, "work: merge link added");
-                }
-                Err(e)
-                    if e.to_string().contains("HTTP 400")
-                        && e.to_string().contains("already exists") =>
-                {
-                    tracing::info!(id = child, sha = %merge_sha, "work: merge link exists");
-                }
-                Err(e) => {
-                    tracing::error!(id = child, sha = %merge_sha, error = %e, next = "row continues", "work: merge link failed");
-                    self.say(
-                        thread,
-                        &t!(
-                            th: format!("⚠️ เพิ่ม link merge commit ใน WI #{child} ไม่ได้: {e}"),
-                            en: format!("⚠️ Could not link the merge commit on WI #{child}: {e}")
-                        ),
-                    )
-                    .await;
-                }
-            }
-        }
-    }
-
-    /// The commit link under Related Work of every target (a failure WARNs in the thread only).
-    async fn add_links(&self, run: &Run<'_>, thread: u64, sha: &str) {
-        let link = self.commit_url(sha);
-        for t in &run.targets {
-            let child = t.item.id;
-            if link.is_empty() {
-                tracing::warn!(
-                    id = child,
-                    reason = "no AZDO_REPO_NAME",
-                    "work: commit link skipped"
-                );
-            } else if let Err(e) = self
-                .azdo
-                .add_link(child, &link, &format!("commit {sha}"))
-                .await
-            {
-                tracing::error!(id = child, url = %link, error = %e, "work: link write failed");
-                self.say(
-                    thread,
-                    &t!(
-                        th: format!("⚠️ เพิ่ม link commit ใน Related Work ของ WI #{child} ไม่ได้: {e}"),
-                        en: format!("⚠️ Could not add the commit link under Related Work of WI #{child}: {e}")
-                    ),
-                )
-                .await;
-            }
-        }
     }
 
     /// `code_review_state` on every `(child, with fields)` in one PATCH each (`with fields` = also

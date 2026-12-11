@@ -102,3 +102,8 @@ off goes to Code Review on the next poll.
   `AzdoError::Auth`.
 - Failure behaviour above (rows `failed`, card stays `In Progress`, `!work deploy <id>` to
   re-check) is the default; alternative: set the card to `Impediment` automatically.
+
+## Addendum 2026-12-11
+`add_links` (the commit `Hyperlink`) no longer exists: `land` goes straight to `arm_deploy`, and
+`link_and_review` is only `send_to_review` + row bookkeeping. See
+[work-parent-link](work-parent-link.md#addendum-2026-12-11-owner-mention-only-in-the-merge-message-no-bot-link-writes).
