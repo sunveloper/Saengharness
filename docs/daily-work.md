@@ -920,6 +920,16 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
 
 ## Open
 - `docs/setup.md` does not exist; setting explanations live here.
+- Built 2026-12-11, unit tests only, not yet seen live on real cards: one-thread sprint batch
+  (`10b0537`), wrapper commit on merge and after an owner turn (`349b9da`, `3efa128`),
+  `waiting_key` + the auth notice (`1e74499`), the summary pick / Bug only (`fca667e`). A summary
+  posted before `fca667e` (batches 13, 14) has no pick controls: post a fresh `!work now`.
+  Known gaps: the pick select shows no "and N more" past 25 cards; the `AuthAlert` state is
+  in-memory, so a restart can repeat one notice; shell-only wrapper edits stay uncommitted.
+- Left as is 2026-12-11 (owner to decide): 5 rows `failed` with `deploy: queue timeout` on
+  2026-12-09 (403469, 403476, 403478, 403580, 403623); a re-arm needs `status='deploying'`, `sha`
+  and `note` = merge sha ([Git gotchas](#git-gotchas)). Old local Cost Production branches kept,
+  one with no remote (`fix/WI-395875-2026120302`).
 - ROADMAP3 close-out (2026-11-24; ROADMAP3.md deleted on owner order the same day — M1–M4 are the
   flow above, measured test/smoke numbers in its last commit `c4a25d3`): not yet seen live against the owner's real wrapper — a real backend turn 0
   (`repo_instruction_prompt` on `C:/1/Wrapper`), its real hooks (version bump, eslint) through the
