@@ -2007,6 +2007,42 @@ fn merge_into_base_rebases_when_the_base_moved_without_overlap() {
 }
 
 #[test]
+fn rebased_branch_push_rejected_still_merges() {
+    let (_tmp, clone) = repo();
+    let dir = clone.to_str().unwrap();
+    work::git::create_branch(dir, "main", "feature/x").unwrap();
+    std::fs::write(clone.join("apps/api/b.txt"), "work\n").unwrap();
+    work::git::commit_all(dir, "WI #42", "b").unwrap();
+    work::git::push(dir, "feature/x").unwrap();
+    // a pre-push hook (installed after the first push) rejects any update of the card branch
+    let hook = clone.join(".git/hooks/pre-push");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\ngrep -q refs/heads/feature/x && { echo 'not a fast-forward' >&2; exit 1; }\nexit 0\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    git(&clone, &["switch", "-q", "main"]);
+    std::fs::write(clone.join("apps/api/c.txt"), "other\n").unwrap();
+    git(&clone, &["add", "-A"]);
+    git(&clone, &["commit", "-q", "-m", "main edit"]);
+    git(&clone, &["push", "-q", "origin", "main"]);
+    let pre = git(&clone, &["rev-parse", "origin/feature/x"]);
+    let merge = work::git::merge_into_base(dir, "main", "feature/x", "").unwrap();
+    assert_eq!(git(&clone, &["rev-parse", "origin/main"]).trim(), merge);
+    assert!(clone.join("apps/api/b.txt").exists() && clone.join("apps/api/c.txt").exists());
+    assert_eq!(
+        git(&clone, &["rev-parse", "origin/feature/x"]),
+        pre,
+        "the remote card branch kept its pre-rebase commits"
+    );
+}
+
+#[test]
 fn conflict_fix_prompt_names_files_and_forbids_continue() {
     let p =
         work::prompt::conflict_fix_prompt("main", "feature/x", &["a.txt".into(), "b.txt".into()]);

@@ -576,7 +576,8 @@ leaves it alone (owner 2026-11-20).
    owner's reply in the thread resumes it. An answer turn that errors stops the card.
 11. Merge (design `designs/work-merge-conflict.md`): the card branch is rebased on `origin/<base>`
     first (`git::merge_into_base`; rewritten branch = `push --force-with-lease=<name>:<sha>`, own
-    branch only), then `merge --no-ff` + push; a rejected base push retries the rebase once. A real
+    branch only; best effort: a rejected push, e.g. by a target-repo pre-push hook, logs warn
+    `work: rebased branch push rejected` and the merge continues), then `merge --no-ff` + push; a rejected base push retries the rebase once. A real
     conflict stops the rebase: up to `conflict_fix_rounds` fix turns (`prompt::conflict_fix_prompt`),
     judged by git (no unmerged files, no markers) and `GIT_EDITOR=true git rebase --continue` (the
     repo's hooks run). Failure (turn error, markers, hook, rounds spent, dirty clone, other push/merge

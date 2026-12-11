@@ -240,8 +240,17 @@ fn rebase_onto_base(dir: &str, base: &str, name: &str) -> Result<(), MergeError>
     }
     let head = git(dir, &["rev-parse", "HEAD"], &[])?;
     if head != git(dir, &["rev-parse", &format!("origin/{name}")], &[])? {
-        push_force_with_lease(dir, name)?;
-        tracing::info!(branch = name, base, "work: branch rebased");
+        // Best effort: the remote card branch is only refreshed; a target-repo hook may reject
+        // the force-push, and the base merge does not need it.
+        match push_force_with_lease(dir, name) {
+            Ok(()) => tracing::info!(branch = name, base, "work: branch rebased"),
+            Err(error) => tracing::warn!(
+                branch = name,
+                error,
+                next = "remote card branch keeps its pre-rebase commits; base merge continues",
+                "work: rebased branch push rejected"
+            ),
+        }
     }
     Ok(())
 }
