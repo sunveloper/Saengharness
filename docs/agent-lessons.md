@@ -1370,3 +1370,22 @@ this page is only for what bites every task. Append; correct a fact only with "(
   pass-unverified (same as the 2026-12-07 entry); handover then needs `override_reason`.
 - `clippy -p bot --tests -- -D warnings` is red on main from `crates/common/src/efficiency/elide.rs:86`
   (`too_many_arguments`), not from the changed files; use plain clippy + grep for the touched files.
+
+## ge_web live check / install lessons (2026-12-11)
+- Offline tests passed while the live route returned our own prompt: a DOM-scraping driver needs
+  its page script run on the real page before it is called done. Cheap way: evaluate the exact
+  script string from `selectors.rs` over CDP with node's global `WebSocket`
+  (`Runtime.evaluate`, `returnByValue`), no rebuild.
+- Git Bash `/tmp` is not Python's `/tmp` on Windows: pass `cygpath -w /tmp` to a Python helper.
+- `cargo xtask install` run inside a bot turn takes the staged path (`saengharness.exe.new`): the
+  swap waits until the bot is idle, i.e. after the current turn ends. Live checks of the new exe
+  belong to the next turn; never `--now` from a turn (kills the bot mid-turn).
+- Release incremental (`CARGO_PROFILE_RELEASE_INCREMENTAL=true`, set by install) cut a bot-only
+  rebuild from ~4m37s to 43-111 s; one later run still took 199 s under load. A root config
+  change rebuilds from `common` (~5 min) regardless.
+- `keep` children of a thread end when the bot restarts: relaunch the bot Chrome after each
+  install.
+- Anvil `harness run` in a non-git cwd logs ERROR `write ledger: path not in a repo` per write
+  (reaches the error webhook); harmless for scratch runs, not yet fixed.
+- Bot crate tests are one target `all`: a brief verify must be `cargo test -p bot --test all <filter>`
+  (the agent tool refuses `--test daily_work`).

@@ -19,7 +19,7 @@ Gemini Enterprise (aipass seat) web chat as an Anvil provider. Design:
 ## Setup (owner)
 1. Start the bot's own Chrome with CDP on the bot profile (`[browser] own_chrome` does it on a browser turn; by hand: `keep start ge-chrome -- chrome.exe --remote-debugging-port=0 --user-data-dir=<data>/browser-profile --no-first-run --no-default-browser-check <ge url>`).
 2. In THAT window sign in: aipass page `de.aipass.net/sign-in` -> `LINE` or `Microsoft` button (not Google, see Login constraint). If Google Cloud asks for a provider name: `aip-prd-citizens/aipass`.
-3. `config.toml`: `[saengharness] ge_web = true`, `[ge_web] url = "<GE home URL>"`; restart the bot.
+3. `config.toml`: `[saengharness] ge_web = true`, `[ge_web] url = "<GE home URL>"`. Edit both the installed `<exe dir>/config.toml` (read at runtime) and the repo-root `config.toml` (embedded by install), then install/restart. Check: `GET http://127.0.0.1:8766/ge/v1/models` = 200 (404 = `ge_web` still off in the running exe).
 4. Dashboard: backend Anvil -> provider `Gemini Enterprise (aipass)` -> model `Gemini 4 Neon`.
 
 ## Config
@@ -45,7 +45,8 @@ Gemini Enterprise (aipass seat) web chat as an Anvil provider. Design:
 
 ## Login constraint (troubleshooting, 2026-12-10)
 - Google sign-in inside a `--remote-debugging-port` Chrome: `This browser or app may not be secure`. Cause: Google refuses automated browsers (confirmed by behaviour). Fix: aipass LINE/Microsoft button.
-- Login made without CDP, then relaunch with CDP: tabs restore (with `Continue where you left off`) but aipass and Google show signed out (`auth.cloud.google/select-session` lists the session as `Signed out`). Cause suspected: DBSC / cookie handling under remote debugging (unverified). Fix: log in inside the CDP Chrome and never restart it; any restart = log in again.
+- Login made without CDP, then relaunch with CDP: tabs restore (with `Continue where you left off`) but aipass and Google show signed out (`auth.cloud.google/select-session` lists the session as `Signed out`). Cause suspected: DBSC / cookie handling under remote debugging (unverified). Fix: log in inside the CDP Chrome with LINE. A LINE login made there survived two CDP relaunches of the same profile (2026-12-11), so the Google-path loss above does not apply to it.
+- The bot Chrome started with `keep start ge-chrome` dies when the bot restarts (keep children end with their owner): relaunch it with the Setup step 1 command after every install/restart until `!ge login` exists; the GE session survives (LINE).
 - Stale `<profile>/DevToolsActivePort` after Chrome exits: the port in it may not listen. Probe it (`curl http://127.0.0.1:<port>/json/version`) before trusting it; the route re-reads it on attach.
 - Logged-out URLs: host `auth.cloud.google` (`/signin`, `/select-session`, `/submit`), `accounts.google.com`, `de.aipass.net/sign-in`. Signed in = `vertexaisearch.cloud.google`.
 - UI facts (shadow DOM, selectors, model list) are in [spikes](spikes.md) under `UI recon`; selectors live in `ge_web/selectors.rs` only.
