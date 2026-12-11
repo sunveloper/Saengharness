@@ -98,6 +98,9 @@ pub const STATE: &str = "const n=answers();const last=n[n.length-1];return {coun
 /// Focuses the composer; true when found.
 pub const FOCUS_COMPOSER: &str =
     "const e=deep($COMPOSER)[0];if(!e)return false;e.focus();return true;";
+/// `{composer, ready}` of an app-host tab: the composer is in the (shadow) DOM, `ready` =
+/// `document.readyState`. The readiness check's signed-in evidence.
+pub const APP_STATE: &str = "return {composer:deep($COMPOSER).length>0,ready:document.readyState};";
 /// Clicks the send host (fallback selector); true when found.
 pub const CLICK_SEND: &str = "return click(deep($SEND)[0]||deep($SEND_ALT)[0]);";
 /// Current model chip text, or null.

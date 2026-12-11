@@ -18,7 +18,7 @@ use crate::t;
 const GOOGLE_SIGN_IN: &str = "accounts.google.com";
 const LAUNCH_WAIT: Duration = Duration::from_secs(15);
 /// How long the readiness check waits for the GE tab to settle on a known host.
-const LOAD_WAIT: Duration = Duration::from_secs(15);
+const LOAD_WAIT: Duration = Duration::from_secs(25);
 /// How long it waits for the provider page to react to `Next`.
 const FILL_WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(500);
@@ -604,6 +604,35 @@ async fn page_state(cdp: &mut Cdp) -> Option<(String, String, bool, bool)> {
     Some((s("href"), s("title"), form, s("ready") == "complete"))
 }
 
+/// Signed-in evidence of an app-host tab: the GE composer is in the DOM of a loaded document.
+/// The url host alone is not enough: a signed-out GE url sits on the app host ~600 ms (longer on
+/// a cold Chrome) before its JS redirects to `auth.cloud.google/signin`.
+pub fn app_tab_ready(composer: bool, complete: bool) -> bool {
+    composer && complete
+}
+
+/// `(composer present, document complete)` of an app-host tab; `None` = no answer (connect
+/// failed or mid-navigation), the caller polls again.
+async fn app_state(ws: &str) -> Option<(bool, bool)> {
+    let mut cdp = match Cdp::connect(ws, Duration::from_secs(5)).await {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::info!(op = "ge_web.ready", step = "app_connect", cause = %e, next = "poll");
+            return None;
+        }
+    };
+    let v = match eval(&mut cdp, selectors::script(selectors::APP_STATE, "")).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::info!(op = "ge_web.ready", step = "app_eval", cause = %e, next = "poll");
+            return None;
+        }
+    };
+    let composer = v.get("composer").and_then(Value::as_bool) == Some(true);
+    let complete = v.get("ready").and_then(Value::as_str) == Some("complete");
+    Some((composer, complete))
+}
+
 /// Types `[ge_web] provider_name` into the `Provider Sign in` form and presses `Next`.
 async fn fill_provider(cdp: &mut Cdp, name: &str) -> Result<(), String> {
     if eval(cdp, selectors::provider_focus()).await? != Value::Bool(true) {
@@ -672,21 +701,25 @@ pub async fn check(ge: &Ge) -> (Ready, Outcome) {
 async fn settle(ge: &Ge, port: u16) -> Ready {
     let cfg = &ge.config;
     let deadline = tokio::time::Instant::now() + LOAD_WAIT;
-    // ponytail: "signed in" = the app host for 3 polls in a row (1 s), so a signed-out GE url
-    // that redirects a moment later is not taken as signed in; raise if redirects get slower.
-    let mut app_polls = 0;
+    // "signed in" = the GE composer on a loaded app-host tab ([`app_tab_ready`]); a signed-out
+    // GE url redirects to a sign-in host first and is handled by `signed_out_tab` below.
     let mut last_url = String::new();
     loop {
         let tabs = list_tabs(port).await;
-        let app = tabs
+        let app_tab = tabs
             .iter()
-            .any(|(u, _)| classify_tab(u) == TabState::SignedIn);
-        app_polls = if app { app_polls + 1 } else { 0 };
-        if app_polls >= 3 {
+            .find(|(u, _)| classify_tab(u) == TabState::SignedIn);
+        let app = app_tab.is_some();
+        if let Some((_, ws)) = app_tab
+            && !ws.is_empty()
+            && let Some((composer, complete)) = app_state(ws).await
+            && app_tab_ready(composer, complete)
+        {
             tracing::info!(
                 op = "ge_web.ready",
                 outcome = "signed_in",
                 host = selectors::APP_HOST,
+                composer = true,
                 filled = false
             );
             return Ready::SignedIn;
@@ -704,6 +737,16 @@ async fn settle(ge: &Ge, port: u16) -> Ready {
             last_url.clone_from(u);
         }
         if tokio::time::Instant::now() >= deadline {
+            if app {
+                tracing::warn!(
+                    op = "ge_web.ready",
+                    step = "app_no_composer",
+                    outcome = "needs_login",
+                    wait_s = LOAD_WAIT.as_secs(),
+                    host = ?host_of(&last_url)
+                );
+                return Ready::NeedsLogin;
+            }
             break;
         }
         tokio::time::sleep(POLL).await;

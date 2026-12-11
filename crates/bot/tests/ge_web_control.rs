@@ -7,8 +7,8 @@ use crate::fake;
 
 use bot::ge_web::control::{Outcome, Plan, Status, TabState, classify_tab, login_plan};
 use bot::ge_web::control::{
-    Ready, classify_ready, friendly_route_error, render_check, render_login, render_ready,
-    render_status, route_error_ready,
+    Ready, app_tab_ready, classify_ready, friendly_route_error, render_check, render_login,
+    render_ready, render_status, route_error_ready,
 };
 use bot::ge_web::login_card::{self, Gate, PendingOpen};
 use bot::ge_web::page::PageError;
@@ -21,6 +21,15 @@ const OTHER: &str = "https://example.com/";
 
 fn tabs(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn app_tab_ready_needs_composer_on_a_loaded_page() {
+    // 2026-12-11: the url host alone counted as signed in before the redirect to sign-in.
+    assert!(app_tab_ready(true, true));
+    assert!(!app_tab_ready(false, true));
+    assert!(!app_tab_ready(true, false));
+    assert!(!app_tab_ready(false, false));
 }
 
 #[test]
