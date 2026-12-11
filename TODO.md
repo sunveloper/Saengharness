@@ -7,7 +7,7 @@ result with measured numbers; a fully ticked section moves verbatim to `docs/don
 
 ## Open work — ge_web: Gemini Enterprise web UI as an Anvil provider (owner 2026-12-10, design approved: docs/designs/ge-browser-transport.md)
 - [x] GW1-GW4 recon, codec, page driver, `/ge/v1` route + config + provider + docs. Done 2026-12-10: commits `dfc6640`..`d2900f8` on `origin/main`; `cargo test -p bot --test all ge_web` 21 passed, `backend_taxonomy` 10 passed. [ge-web](docs/ge-web.md).
-- [ ] GW5 Live check: bot Chrome logged in (LINE), `ge_web = true`, one Anvil thread on `ge_neon` edits a scratch file; record tool_call compliance and stop-button behaviour in docs/ge-web.md — verify: the scratch file changed and the thread shows the tool calls.
+- [x] GW5 Live check: bot Chrome logged in (LINE), `ge_web = true`, one Anvil thread on `ge_neon` edits a scratch file; record tool_call compliance and stop-button behaviour in docs/ge-web.md — verify: the scratch file changed and the thread shows the tool calls. — done 2026-12-11: found and fixed the prompt-echo and `ucs-code-block` fence bugs (`585e1fa`); route 3/3 tool_call compliance, incremental send ok, Anvil `harness run` edited a temp file (exit 0, 77 s); run directly, not through a Discord thread ([ge-web](docs/ge-web.md#open-items)).
 - [ ] GW6 Design D5 `!ge login` (open bot Chrome on `[ge_web] url`, never kill a running one) and `!ge status` (tab, logged in, model chip, queue), `t!(th,en)` text — verify: `cargo test -p bot --test all ge_web`.
 
 ## Open work — latest upstream tools

@@ -58,6 +58,20 @@ Gemini Enterprise (aipass seat) web chat as an Anvil provider. Design:
 ## Open items
 - `!ge login|status` owner commands (design D5) not built.
 - Usage numbers are estimates; no rate-limit bar.
-- Tool-call format: first live probe (2026-12-11): Gemini 4 Neon answered with exactly one ```tool_call block, correct name and arguments. One sample only.
-- Never run live (design step 5): one Anvil thread on `ge_neon` editing a scratch file.
-- Stop button while generating never observed (answers < 2 s); done = mic back + `Copy response` + text stable 1 s.
+- Live check GW5 (2026-12-11, exe of `585e1fa`):
+  - `/ge/v1/chat/completions` with one `write_file` tool: `finish_reason: tool_calls`, correct
+    name and arguments, 41-46 s (new chat + model pick + answer). Same session with the tool
+    result appended: `new_chat=false`, `sent_chars=91` (only the new message), plain text answer,
+    29 s.
+  - Anvil (`saengharness harness run --model gemini-4-neon`, `SAENGHARNESS_LLM_BASE_URL` = the
+    route) in a temp dir appended a line to `notes.txt`: 2 tool calls (`read_files`,
+    `str_replace`), exit 0, 77 s. Run directly, not through a Discord thread.
+  - Tool-call format compliance: 3 of 3 answers that needed a tool used the ```tool_call fence.
+  - Client abort mid-answer (curl `-m 6`): the request future is dropped, no `turn done` line,
+    the lock is released; the next request opened a new chat and answered normally. Whatever GE
+    was still generating in the old chat is left there.
+  - Stop button while generating: still not seen in the DOM; done detection (answer node count
+    up, mic back, text stable) worked on every call.
+- Harness side note: an Anvil turn whose cwd is not a git repo logs ERROR `write ledger: path not
+  in a repo` per write (harness `write_ledger`), which reaches the error webhook. Not ge_web
+  specific.
