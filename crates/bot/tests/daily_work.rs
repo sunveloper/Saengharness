@@ -2843,6 +2843,12 @@ async fn the_deploy_gate_arms_without_any_link_write() {
         !note.is_empty() && merge.starts_with(&note),
         "the deploy note is a prefix of the merge sha: {note} vs {merge}"
     );
+    // The watched sha is the merge commit (on the base branch), not the pre-rebase card head.
+    let watched = row.sha.clone().unwrap_or_default();
+    assert!(
+        watched.len() >= 7 && merge.starts_with(&watched),
+        "row sha must be the merge commit: {watched} vs {merge}"
+    );
     assert_no_relation_patch(&fake);
 }
 

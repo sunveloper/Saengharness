@@ -1415,3 +1415,4 @@ this page is only for what bites every task. Append; correct a fact only with "(
   one process; carry the fact in the output type (`Output::Error.kind`) instead.
 - Widening an enum variant (`Output::Error { kind }`) touches every test file that builds it:
   grep the variant across `src` and `tests` before briefing, and put all hits in `files.write`.
+- Deploy gate rows stuck `deploying` with `work: deploy wait ids=[..] sha=.. builds=-` after a green pipeline: the row sha was the pre-rebase card head (`git::merge_into_base` rebases onto origin/<base>), never an ancestor of any base build. Fix: `Work::land` arms with the merge commit (`arm_deploy(run, merge_full, ..)`); test `the_deploy_gate_arms_without_any_link_write`.

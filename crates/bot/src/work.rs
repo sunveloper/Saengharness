@@ -5696,7 +5696,9 @@ impl Work {
         // Deploy gate (docs/designs/work-deploy-gate.md): the link now, Code Review only once
         // `watch_deploys` sees the pipeline stage pass.
         if self.cfg.deploy_pipeline_id > 0 {
-            self.arm_deploy(run, sha, &merge_sha)
+            // Watch the merge commit: `sha` is the pre-rebase card head (not on the base branch),
+            // so no build would ever contain it.
+            self.arm_deploy(run, merge_full, &merge_sha)
         } else {
             self.link_and_review(run, thread, sha, "").await
         }

@@ -258,7 +258,7 @@ leaves it alone (owner 2026-11-20).
    (`sync_docs_turn` key) committed as `docs: sync docs (WI P1, P2)` (no `#`) (`batch_docs_commit`; no
    change = no commit; commit failure = ERROR `work: docs commit failed`, docs dropped, merge goes
    on), one `push_and_merge` with trailer `#P1 #c.. #P2 #c..` (committed parents only), then
-   `Work::land` per committed parent: `deploying` (sha = tip, note = merge sha) or Code Review when the gate
+   `Work::land` per committed parent: `deploying` (sha = merge commit, note = 7-char merge sha) or Code Review when the gate
    is off. One summary line (`### 🚀 merge เข้า ..` / `### 🔍 ส่งรีวิวแล้ว ..` + `⚠️ parent ที่ไม่ได้
    merge` list); INFO `work: parent batch start|done`. A merge conflict fails every committed row.
    Impediment / waiting rounds stay per parent (`rerun_group(parent)`, the stored batch thread,
@@ -432,8 +432,9 @@ leaves it alone (owner 2026-11-20).
    diff (inline up to 1500 chars, else a file attachment). `Work::link_and_review` =
    `send_to_review` (state PATCH, rev re-read) + the row bookkeeping.
 8b. Deploy gate (`deploy_pipeline_id` > 0, [design](designs/work-deploy-gate.md)): after the merge
-   `arm_deploy` sets every target row `deploying` (`sha` = commit, `note` =
-   merge sha, `attempts`/`last_comment_id` as step 8), INFO `work: deploy armed`, thread message
+   `arm_deploy` sets every target row `deploying` (`sha` = the MERGE commit, not the card commit: `git::merge_into_base` rebases the card onto
+   origin/<base>, so the pre-rebase head is on no base build and `deploy_builds` would match nothing; `note` =
+   7-char merge sha, `attempts`/`last_comment_id` as step 8), INFO `work: deploy armed`, thread message
    `### 🚀 merge เข้า <base> แล้ว — รอ CI stage "<stage>" ก่อนส่งรีวิว — WI #id` + stat + diff; the card
    stays `In Progress`; the next card may start at once. v2 ([decouple design](designs/work-deploy-decouple.md)):
    `run_loop` spawns `Work::deploy_loop` (INFO `work: deploy loop start secs=`), which calls
