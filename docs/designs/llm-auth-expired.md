@@ -92,3 +92,12 @@ No new key: the behaviour is always on (an auth failure has no useful retry).
 - `cargo test -p harness auth`
 - `cargo test -p bot --test all auth`
 - `cargo test -p bot --test all daily_work`
+
+## As built (drift review 2026-12-11)
+- `AuthAlert` is a process global (`auth_alert::global()`), not a `Deps` field; tests use a
+  unique provider name each.
+- The reply names the raw provider id (`opencode_go`), not its display name; wording differs a
+  little from D3 but keeps the 🔑 / `!key <provider>` fix.
+- A paused batch stores the bare provider as its reason; the card text adds the wording.
+- The first raise logs `auth: provider rejected key` twice (turn + alert); harmless.
+- A key-parked card in a one-thread batch resumes on its own (`run_card`); the batch stays stopped.
