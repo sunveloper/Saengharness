@@ -34,7 +34,8 @@ ledger also lists it. Files changed in the wrapper but not in the ledger are lef
 in the thread (`⚠️ wrapper files not committed (not written by this card): ...`).
 
 ### D2 When
-In `Work::land` (and the batch's land loop) after a successful merge + push of the code repo, before
+As built: called from `report_run` (single card / group) and once after the batch's land loop
+(not inside `land` itself), after a successful merge + push of the code repo, before
 the thread summary: `Work::commit_wrapper(run, thread)`.
 1. `docs_path` empty or equal to `repo_path`: skip.
 2. Files from D1; none: INFO `work: wrapper commit skipped reason="no files"`.
@@ -51,7 +52,8 @@ Thread line `📝 wrapper: <sha7> · <n> files pushed` or the failure.
 `keys::AZDO_COMMIT_WRAPPER`.
 
 ### D4 Restart safety
-Runs inside the card's `work-card` busy hold (b079eb4), so an update swap waits for it.
+Runs inside the card's `work-card` busy hold (added the same day in b079eb4, after WI-403794), so an
+update swap waits for it.
 
 ### D5 Batch / group
 A group or parent batch commits the wrapper once after its single merge, files = union of the
@@ -66,9 +68,10 @@ ledger since the batch started; subject `docs(WI-<P1> +<n-1>): <title of P1>`.
    config key. Tests in `daily_work`: card that edits a wrapper doc gets a wrapper commit pushed
    to the bare remote; a foreign wrapper change stays uncommitted and is listed; key off = no
    commit; a rejected wrapper hook does not undo the code merge.
-4. Docs: docs/daily-work.md (new step after 8/8b), docs/config.md, README row.
+4. Docs: docs/daily-work.md (new step after 8/8b + `[azdo]` key bullet). docs/config.md and the
+   README list no per-key `[azdo]` settings, so they were left unchanged.
 
 ## Verification
 - `cargo test -p bot --test all daily_work::wrapper`
-- `cargo test -p bot --test all work_git`
+- `cargo test -p bot --test all work_wrapper` (unit tests: ledger, porcelain, git helpers)
 - `cargo xtask check-config`
