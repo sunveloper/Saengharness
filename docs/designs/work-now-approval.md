@@ -221,7 +221,7 @@ is split by parent: 1 parent card = 1 approval card = 1 thread.
 - In-progress write fails on any child: ERROR, every target row is `failed` with a note naming that
   child, and no code turn runs. Children written before it keep the in-progress state (logged).
 - Code-review write fails on one child: that row is `failed` with a note, and the others become
-  `codes_review`. A link write failure only WARNs, as today.
+  `codes_review`. A link write failure only WARNs, as today (superseded 2026-12-11: the bot writes no link, see work-parent-link addendum).
 - Commit, push or merge fails: every target row is `failed`, as today for one card.
 
 ## Implementation plan

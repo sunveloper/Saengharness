@@ -367,8 +367,8 @@ leaves it alone (owner 2026-11-20).
    `git fetch origin <base>` + `git switch --create <name> origin/<base>`, posts
    `🌿 ตัด branch ...`. Re-checks the current branch (moved = `failed`).
 7. Implementation turn (`AZDO_IMPL_TIMEOUT_S`, no plan step); then `git add -A` + commit. Subject
-   = `commit_subject_format` ([Commit subject](#commit-subject)), body `#<parent> #<id>` + card url
-   + `branch <name> · backend <key>`. No change in the tree = `failed`.
+   = `commit_subject_format` ([Commit subject](#commit-subject)), body card url
+   + `branch <name> · backend <key>` (no `#id`: [Merge links](#merge-links)). No change in the tree = `failed`.
 7a. Hook fix round (ROADMAP3 M1, 2026-11-24): the target repo's own hooks run on that commit
    (`pre-commit`, `commit-msg`); a rejection posts `🔁 hook ปฏิเสธ \`git commit\` — ให้ LLM แก้ (รอบ
    n/m)` and runs one fix turn (`prompt::hook_fix_prompt`: the hook's output, "fix the cause in the
@@ -722,9 +722,9 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
 - Default `{cc_type}({ticket}): {title}` -> `feat(WI-100001): [Backend] แก้ไข …`, which passes a
   Conventional `commit-msg` hook (`feature` is a branch type but not a subject type). The
   pre-ROADMAP3 subject is one config edit: `commit_subject_format = "WI #{id} {title}"`.
-- Body (not configurable): the mention line `#<parent> #<id>` (Azure Repos syntax; `AB#` is the
-  GitHub-to-Boards one and does nothing on Azure Repos), the card url, `branch <name> · backend
-  <key>`.
+- Body (not configurable): the card url, `branch <name> · backend <key>`. No `#id` mention since
+  2026-12-11: only the merge message carries it ([Merge links](#merge-links); Azure Repos syntax
+  `#<id>`, `AB#` is the GitHub-to-Boards one and does nothing on Azure Repos).
 
 ## Merge links
 - Design [work-parent-link](designs/work-parent-link.md) (addendum 2026-12-11). A card must end with
@@ -818,7 +818,12 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   previous one (`n+1`, then `n+2`), which a "+1 patch per commit" hook accepts; a squash would not
   (why the sprint one-thread batch keeps one commit per parent, design work-sprint-one-thread D2b).
 - Recovering a card by hand (merged outside the bot): set the row `deploying` with `sha` AND
-  `note` = the full merge sha (what `arm_deploy` writes); see agent-lessons "Hand re-arm".
+  `note` = the merge sha (what `arm_deploy` writes); see agent-lessons "Hand re-arm". `sha` must be
+  on the base branch: a pre-rebase card commit never matches a build (`deploy wait ... builds=-`).
+- Duplicate commit links on a card (seen 2026-12-11, before `0e50472`): Azure Repos auto-links every
+  pushed commit mentioning `#id`; a refused force-push leaves the pre-rebase card commit on the
+  remote card branch, so it got linked too. Old links stay on cards run before that commit; remove
+  by hand in Azure.
 
 ## Log lines (target `bot::work`)
 - INFO: `work: poll loop start`, `work: poll loop off`, `work: scheduled poll`, `work: poll start`,
@@ -920,6 +925,11 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   posted before `fca667e` (batches 13, 14) has no pick controls: post a fresh `!work now`.
   Known gaps: the pick select shows no "and N more" past 25 cards; the `AuthAlert` state is
   in-memory, so a restart can repeat one notice; shell-only wrapper edits stay uncommitted.
+- Fixed 2026-12-11, unit tests only: Bug only counts a Bug-typed parent with all its children
+  (`8e448d9`); one commit link per card (`0e50472`); deploy gate watches the merge commit
+  (`0bddf12`, live-confirmed on batch 16 after a hand DB fix). Not yet seen on a fresh card run.
+- `AZDO_PAT` got HTTP 401 on `GET _apis/git/repositories/{name}` (2026-12-11): no Code (Read)
+  scope. Nothing reads it since `0e50472`; matters again only if a repo API call returns.
 - Left as is 2026-12-11 (owner to decide): 5 rows `failed` with `deploy: queue timeout` on
   2026-12-09 (403469, 403476, 403478, 403580, 403623); a re-arm needs `status='deploying'`, `sha`
   and `note` = merge sha ([Git gotchas](#git-gotchas)). Old local Cost Production branches kept,

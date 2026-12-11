@@ -98,7 +98,7 @@ short sha (9 chars). Feature doc: [daily-work](../daily-work.md).
    following the existing git tests' setup.
 4. `azdo.rs` `add_comment`; `work.rs`: extract the post-merge link + Code Review step into a helper
    (normal path unchanged in behavior), empty-diff branch flow B calls it. Tests in `daily_work.rs`
-   with the fake board: claim verified -> POST comment and PATCH Hyperlink + state `Code Review` on
+   with the fake board: claim verified -> POST comment and PATCH Hyperlink (removed 2026-12-11, see work-parent-link addendum) + state `Code Review` on
    the child only, never the parent; claim on a sha not on base -> no AzDO write, row `failed`; no
    marker -> today's behavior; existing normal-path tests stay green.
 5. Docs: `docs/daily-work.md` (Settings `scope_map`, Prompts scope + marker, flow step for the

@@ -85,6 +85,6 @@ Owner gate A. A card thread stays open after its merge; an owner-typed turn ther
 `stamp >=` the turn start (unix nanos, `wrapper::now_nanos()`) intersected with `git status`; same
 key `[azdo] commit_wrapper`. Only when every `thread_rows` row is `deploying`/`codes_review`/`done`;
 else INFO `work: wrapper commit skipped reason="card not merged"`. Subject `docs(WI-<first id>): <title>`
-(`+n` for several rows), body mention line plus `code merge <sha9>` when a deploying row's `note` is a
+(`+n` for several rows), body `code merge <sha9>` (no `#id` mention since 2026-12-11, work-parent-link addendum) when a deploying row's `note` is a
 sha. The tail (pull --rebase, hooks, push, thread line) is shared with the merge path
 (`commit_wrapper_files`). Tests: `daily_work::wrapper::owner_turn_*`, `commit_wrapper_off_skips_owner_turn`.

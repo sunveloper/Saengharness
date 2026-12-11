@@ -1392,7 +1392,8 @@ this page is only for what bites every task. Append; correct a fact only with "(
 
 ## Hand re-arm of a `!work` row (2026-12-11)
 - Setting a merged-by-hand row to `deploying` in the bot DB must copy what `Work::arm_deploy`
-  writes: `sha` = the card commit or merge sha AND `note` = the full merge sha. With `note` empty,
+  writes: `sha` = the merge sha (corrected 2026-12-11: never the card commit, which a rebase takes
+  off the base branch) AND `note` = the merge sha. With `note` empty,
   the card still reaches Code Review on a green build, but `deploy_cancel` cannot find "its own
   build" and logs `work: deploy cancel skipped reason=no own build`, so the pipeline runs on
   (seen on WI 404723, build 202330). Prefer `!work deploy <id>` when the row already has a `sha`.
