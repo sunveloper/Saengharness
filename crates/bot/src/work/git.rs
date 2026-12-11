@@ -80,6 +80,42 @@ pub fn commit_all(dir: &str, subject: &str, body: &str) -> Result<String, String
     git(dir, &["rev-parse", "--short", "HEAD"], &[])
 }
 
+/// docs/designs/work-wrapper-commit.md: `git add -- paths` then one commit of exactly those paths
+/// (a file already staged by someone else stays out); the short sha. Never `add --all`.
+pub fn commit_paths(
+    dir: &str,
+    paths: &[String],
+    subject: &str,
+    body: &str,
+) -> Result<String, String> {
+    let mut add = vec!["add", "--"];
+    add.extend(paths.iter().map(String::as_str));
+    git(dir, &add, &[])?;
+    let mut commit = vec!["commit", "-m", subject, "-m", body, "--"];
+    commit.extend(paths.iter().map(String::as_str));
+    git(dir, &commit, &[])?;
+    git(dir, &["rev-parse", "--short", "HEAD"], &[])
+}
+
+/// `git pull --rebase --autostash` on the current branch (the wrapper's uncommitted files ride along).
+pub fn pull_rebase(dir: &str) -> Result<(), String> {
+    git(dir, &["pull", "--rebase", "--autostash"], &[]).map(drop)
+}
+
+/// Plain `git push` of the current branch.
+pub fn push_current(dir: &str) -> Result<(), String> {
+    git(dir, &["push"], &[]).map(drop)
+}
+
+/// `git status --porcelain` text (untracked files listed one by one).
+pub fn status_porcelain(dir: &str) -> Result<String, String> {
+    git(
+        dir,
+        &["status", "--porcelain", "--untracked-files=all"],
+        &[],
+    )
+}
+
 /// Pushes the current branch to `origin` and tracks it.
 pub fn push(dir: &str, name: &str) -> Result<(), String> {
     git(dir, &["push", "--set-upstream", "origin", name], &[]).map(drop)

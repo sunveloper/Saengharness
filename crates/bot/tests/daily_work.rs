@@ -8695,3 +8695,299 @@ async fn batch_restart_turns_running_into_stopped() {
         ["saengharness:work:batch:resume:1"]
     );
 }
+
+// ── Wrapper commit (docs/designs/work-wrapper-commit.md) ───────────────
+
+mod wrapper {
+    use super::*;
+
+    /// Host whose implement turn edits the code repo and wrapper files, writing the harness ledger
+    /// lines for `ledger` (relative wrapper paths) into the session dir.
+    struct WrapHost {
+        code: PathBuf,
+        wrapper: PathBuf,
+        session: PathBuf,
+        ledger: Vec<&'static str>,
+        foreign: bool,
+        hook_marker: bool,
+    }
+
+    impl WorkHost for WrapHost {
+        fn run(&self, _backend: &str, prompt: &str, _channel: u64, _job: &str) -> String {
+            if prompt.contains("git hook rejected the bot's `git commit`") {
+                // only the wrapper's hook reaches this prompt in these tests
+                let _ = std::fs::remove_file(self.wrapper.join(".hook-marker"));
+                return "fixed".into();
+            }
+            if bot::dispatch::pending_repo_path(prompt).is_some() {
+                return "ok".into();
+            }
+            std::fs::write(self.code.join("apps/api/made.txt"), "code\n").unwrap();
+            let mut lines = String::new();
+            for p in &self.ledger {
+                std::fs::write(self.wrapper.join(p), "edited\n").unwrap();
+                lines.push_str(&format!(
+                    "{{\"root\":\"{}\",\"path\":\"{p}\",\"agent\":\"main\",\"stamp\":{}}}\n",
+                    self.wrapper.to_string_lossy().replace("\\", "/"),
+                    bot::work::wrapper::now_nanos()
+                ));
+            }
+            std::fs::write(self.session.join("write_ledger.jsonl"), lines).unwrap();
+            if self.foreign {
+                std::fs::write(self.wrapper.join("foreign.md"), "x\n").unwrap();
+            }
+            if self.hook_marker {
+                std::fs::write(self.wrapper.join(".hook-marker"), "").unwrap();
+            }
+            "ทำเสร็จแล้ว".into()
+        }
+
+        fn prepare_session(&self, _channel: u64) -> Result<PathBuf, String> {
+            Ok(self.session.clone())
+        }
+
+        fn bind_thread(&self, _thread: u64, _backend: &str, _repo: &str) {}
+
+        fn kill_job(&self, _job: &str) {}
+    }
+
+    /// Wrapper clone (own bare origin, `main`) beside a code repo clone; returns `(tmp, code, wrapper, origin)`.
+    fn setup() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
+        let (tmp, code) = repo();
+        let origin = tmp.path().join("wrap.git");
+        let wrapper = tmp.path().join("wrap");
+        git(
+            tmp.path(),
+            &["init", "--bare", "-b", "main", origin.to_str().unwrap()],
+        );
+        git(
+            tmp.path(),
+            &[
+                "clone",
+                "-q",
+                origin.to_str().unwrap(),
+                wrapper.to_str().unwrap(),
+            ],
+        );
+        for (k, v) in [("user.email", "t@example.com"), ("user.name", "t")] {
+            git(&wrapper, &["config", k, v]);
+        }
+        std::fs::create_dir_all(wrapper.join("docs")).unwrap();
+        std::fs::write(wrapper.join("docs/a.md"), "one\n").unwrap();
+        std::fs::write(wrapper.join("foreign.md"), "orig\n").unwrap();
+        git(&wrapper, &["checkout", "-q", "-b", "main"]);
+        git(&wrapper, &["add", "-A"]);
+        git(&wrapper, &["commit", "-q", "-m", "init"]);
+        git(&wrapper, &["push", "-q", "-u", "origin", "main"]);
+        std::fs::create_dir_all(tmp.path().join("session")).unwrap();
+        (tmp, code, wrapper, origin)
+    }
+
+    async fn run_card(
+        tmp: &tempfile::TempDir,
+        code: &Path,
+        wrapper: &Path,
+        more: &[(&str, &str)],
+        foreign: bool,
+        hook_marker: bool,
+    ) -> Rig {
+        let fake = server(auto_board("New", CREATOR));
+        let mut extra = vec![("AZDO_DOCS_PATH", wrapper.to_str().unwrap())];
+        extra.extend_from_slice(more);
+        let cfg = auto_cfg_more(&fake.url, code, &extra);
+        let host = Arc::new(WrapHost {
+            code: code.to_path_buf(),
+            wrapper: wrapper.to_path_buf(),
+            session: tmp.path().join("session"),
+            ledger: vec!["docs/a.md"],
+            foreign,
+            hook_marker,
+        });
+        let (stmp, store) = store();
+        let discord = fake::Fake::new();
+        let work = Work::new(
+            cfg,
+            store.clone(),
+            host,
+            fake::new_queue(&discord),
+            Some(MAIN),
+        );
+        work.poll_at(true, work::mono_now(), thu()).await;
+        std::mem::forget(fake);
+        Rig {
+            work,
+            store,
+            host: Host::new(|_, _| String::new()),
+            discord,
+            _tmp: stmp,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_card_that_edits_a_wrapper_doc_gets_a_pushed_wrapper_commit() {
+        let (tmp, code, wrapper, origin) = setup();
+        let r = run_card(&tmp, &code, &wrapper, &[], true, false).await;
+        assert_eq!(r.store.get(42).unwrap().status, work::CODES_REVIEW);
+        let log = git(&origin, &["log", "-1", "--format=%s%n%b", "main"]);
+        assert!(
+            log.starts_with("docs(WI-7): Feature\n#7 #42\ncode merge "),
+            "{log}"
+        );
+        let files = git(&origin, &["show", "--name-only", "--format=", "main"]);
+        assert_eq!(files.trim(), "docs/a.md", "only the card's file");
+        // the foreign change stays uncommitted and is listed
+        assert!(git(&wrapper, &["status", "--porcelain"]).contains("foreign.md"));
+        let sent = r.discord.lock().sent_contents().join("\n");
+        assert!(sent.contains("📝 wrapper: "), "{sent}");
+        assert!(sent.contains("การ์ดนี้ไม่ได้เขียน): foreign.md"), "{sent}");
+    }
+
+    #[tokio::test]
+    async fn the_key_off_commits_nothing() {
+        let (tmp, code, wrapper, origin) = setup();
+        let before = git(&origin, &["rev-parse", "main"]);
+        let _r = run_card(
+            &tmp,
+            &code,
+            &wrapper,
+            &[("AZDO_COMMIT_WRAPPER", "false")],
+            false,
+            false,
+        )
+        .await;
+        assert_eq!(git(&origin, &["rev-parse", "main"]), before);
+        assert!(git(&wrapper, &["status", "--porcelain"]).contains("docs/a.md"));
+    }
+
+    #[tokio::test]
+    async fn a_rejected_wrapper_hook_does_not_undo_the_code_merge() {
+        let (tmp, code, wrapper, origin) = setup();
+        let hooks = tmp.path().join("whooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::fs::write(
+            hooks.join("pre-commit"),
+            "#!/bin/sh\necho 'WRAPPER REJECTED' >&2\nexit 1\n",
+        )
+        .unwrap();
+        git(
+            &wrapper,
+            &[
+                "config",
+                "core.hooksPath",
+                &hooks.to_string_lossy().replace("\\", "/"),
+            ],
+        );
+        let before = git(&origin, &["rev-parse", "main"]);
+        let r = run_card(&tmp, &code, &wrapper, &[], false, false).await;
+        assert_eq!(r.store.get(42).unwrap().status, work::CODES_REVIEW);
+        assert_eq!(
+            git(&origin, &["rev-parse", "main"]),
+            before,
+            "no wrapper push"
+        );
+        let sent = r.discord.lock().sent_contents().join("\n");
+        assert!(sent.contains("wrapper commit ไม่สำเร็จ"), "{sent}");
+        let code_log = git(&code, &["log", "-1", "--format=%s", "origin/main"]);
+        assert!(!code_log.is_empty());
+    }
+
+    /// Parent-batch host: each parent's implement turn edits its own wrapper doc and appends the ledger.
+    struct BatchWrapHost {
+        code: PathBuf,
+        wrapper: PathBuf,
+        session: PathBuf,
+    }
+
+    impl WorkHost for BatchWrapHost {
+        fn run(&self, _backend: &str, prompt: &str, _channel: u64, _job: &str) -> String {
+            if bot::dispatch::pending_repo_path(prompt).is_some() {
+                return "ok".into();
+            }
+            let Some(pid) = [7, 8]
+                .into_iter()
+                .find(|p| prompt.contains(&format!("(WI #{p})")))
+            else {
+                return "done".into();
+            };
+            std::fs::write(
+                self.code.join(format!("apps/api/p{pid}.txt")),
+                "code
+",
+            )
+            .unwrap();
+            let rel = format!("docs/p{pid}.md");
+            std::fs::write(
+                self.wrapper.join(&rel),
+                "edited
+",
+            )
+            .unwrap();
+            let line = format!(
+                "{{\"root\":\"{}\",\"path\":\"{rel}\",\"agent\":\"main\",\"stamp\":{}}}
+",
+                self.wrapper.to_string_lossy().replace("\\", "/"),
+                bot::work::wrapper::now_nanos()
+            );
+            let file = self.session.join("write_ledger.jsonl");
+            let old = std::fs::read_to_string(&file).unwrap_or_default();
+            std::fs::write(file, old + &line).unwrap();
+            "done".into()
+        }
+
+        fn prepare_session(&self, _channel: u64) -> Result<PathBuf, String> {
+            Ok(self.session.clone())
+        }
+
+        fn bind_thread(&self, _thread: u64, _backend: &str, _repo: &str) {}
+
+        fn kill_job(&self, _job: &str) {}
+    }
+
+    #[tokio::test]
+    async fn a_parent_batch_makes_one_wrapper_commit_after_its_single_merge() {
+        let (tmp, code, wrapper, origin) = setup();
+        let fake = server(two_parents());
+        let cfg = batch_cfg(
+            &fake.url,
+            &code,
+            &[("AZDO_DOCS_PATH", wrapper.to_str().unwrap())],
+        );
+        let host = Arc::new(BatchWrapHost {
+            code: code.clone(),
+            wrapper: wrapper.clone(),
+            session: tmp.path().join("session"),
+        });
+        let r = rig_on_host(cfg, host);
+        r.work.poll_at(true, work::mono_now(), thu()).await;
+        assert_eq!(merges_on_main(&code), 1, "one code merge");
+        let n = git(&origin, &["rev-list", "--count", "main"]);
+        assert_eq!(n.trim(), "2", "init + one wrapper commit");
+        let log = git(&origin, &["log", "-1", "--format=%s%n%b", "main"]);
+        assert!(log.starts_with("docs(WI-7 +1): "), "{log}");
+        assert!(log.contains("code merge "), "{log}");
+        let files = git(&origin, &["show", "--name-only", "--format=", "main"]);
+        assert_eq!(
+            files.lines().collect::<Vec<_>>(),
+            ["docs/p7.md", "docs/p8.md"]
+        );
+    }
+
+    fn rig_on_host(cfg: Config, host: Arc<dyn WorkHost>) -> Rig {
+        let (stmp, store) = store();
+        let discord = fake::Fake::new();
+        let work = Work::new(
+            cfg,
+            store.clone(),
+            host,
+            fake::new_queue(&discord),
+            Some(MAIN),
+        );
+        Rig {
+            work,
+            store,
+            host: Host::new(|_, _| String::new()),
+            discord,
+            _tmp: stmp,
+        }
+    }
+}

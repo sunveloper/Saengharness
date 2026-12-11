@@ -464,6 +464,21 @@ leaves it alone (owner 2026-11-20).
    sends them to review. Recover
    leaves `deploying` rows alone. `SAENGHARNESS_ALREADY_DONE` keeps the direct Code Review write.
    Tests `daily_work::deploy_*` (v2: `deploy_v2_*`).
+8c. Wrapper commit ([design](designs/work-wrapper-commit.md), `commit_wrapper`): once per run (card,
+   group; a parent batch once after its land loop) after the code merge and `land`,
+   `Work::commit_wrapper` commits the wrapper repo (`docs_path`) files the run's session wrote:
+   `<session>/write_ledger.jsonl` entries (root compared case-insensitively, slashes normalized,
+   `stamp` >= run start) intersected with `git status --porcelain --untracked-files=all` of the
+   wrapper (`work/wrapper.rs`). Skipped when `docs_path` is empty or equals `repo_path`, no
+   file qualifies, or the key is off. Then `git pull --rebase --autostash`, `git add -- <files>` +
+   commit (`commit_with_hooks` path, one hook-fix round), plain `git push`. Subject
+   `docs(WI-<P>): <title>` (batch: `docs(WI-<P1> +<n-1>): <title>`), body `#P #c..` + `code merge
+   <sha9>`. Thread: `📝 wrapper: <sha7> · <n> files pushed`; changed files the card did not write:
+   `⚠️ wrapper files not committed (not written by this card): a, b`; pull/commit/push failure:
+   `⚠️ wrapper <step> failed (the code is merged)` + WARN `work: wrapper push failed next=...`;
+   never undoes the merge. INFO `work: wrapper commit id= files= sha=` / `work: wrapper commit
+   skipped reason=`. Shell-only edits are not in the ledger and stay uncommitted. Tests
+   `daily_work::wrapper::*`, `work_wrapper`.
 9. `watch_reviews` (every poll, `fetch_by_ids([id])` only, never WIQL): `done_state` (or Closed) =
    `done`, one notice; `impediment_states` with nothing written since the card went to
    `Code Review` (`rev` <= the stored review watermark and no comment `id` > `last_comment_id`) =
@@ -617,6 +632,8 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   conflict before the merge (step 11); 0 = fail at once.
 - `sync_wrapper_repos` default true (ROADMAP3 M4): fetch + ff-only pull of every workspace repo
   before each card (step 0); false = no git call and no `🔄 sync:` line.
+- `commit_wrapper` default true: commit + push the card's wrapper files after the merge (step 8c);
+  false = wrapper files stay uncommitted.
 - `sync_docs_turn` default true (W12): one `sync_docs::PROMPT` turn after the implementation,
   before the commit (step 7d); false = no extra turn.
 - `delete_thread_on_done` default true (W13): delete the card's thread once it is Done (step 9);

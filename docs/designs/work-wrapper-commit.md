@@ -1,6 +1,6 @@
 # Commit and push the wrapper repo after a card merges (`!work`)
 
-Owner 2026-12-11 (gate answer C). Status: proposed.
+Owner 2026-12-11 (gate answer C). Status: approved and built 2026-12-11 (`[azdo] commit_wrapper`).
 
 ## Problem
 A card thread's workspace is the wrapper repo (`[azdo] docs_path`, e.g. `C:/1/CPP`); the code repo

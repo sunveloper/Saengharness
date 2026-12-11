@@ -13,6 +13,7 @@ pub mod branch;
 pub mod git;
 pub mod host;
 pub mod prompt;
+pub mod wrapper;
 
 use common::config::keys::{self, FloatKey, IntKey, ListKey, StrKey};
 use common::store::Db;
@@ -219,6 +220,8 @@ pub struct Config {
     pub batch_parents: bool,
     /// ROADMAP3 M4: fetch + ff-only pull of every workspace repo before a card ([`git::sync_workspace`]).
     pub sync_wrapper_repos: bool,
+    /// docs/designs/work-wrapper-commit.md: commit + push the card's wrapper files after the merge.
+    pub commit_wrapper: bool,
     pub work_hours: String,
     /// Monday = 0.
     pub work_days: Vec<u32>,
@@ -327,6 +330,7 @@ impl Config {
             show_prompt: s.bool(keys::AZDO_SHOW_PROMPT),
             auto_answer: s.bool(keys::AZDO_AUTO_ANSWER),
             sync_wrapper_repos: s.bool(keys::AZDO_SYNC_WRAPPER_REPOS),
+            commit_wrapper: s.bool(keys::AZDO_COMMIT_WRAPPER),
             commit_subject_format: text(keys::AZDO_COMMIT_SUBJECT_FORMAT),
             commit_fix_rounds: int(keys::AZDO_COMMIT_FIX_ROUNDS, 0, 3),
             conflict_fix_rounds: int(keys::AZDO_CONFLICT_FIX_ROUNDS, 0, 3),
@@ -4293,6 +4297,7 @@ impl Work {
             ),
         }
         let title = run.title();
+        let since = wrapper::now_nanos();
         // G4: an approved group synced before its rows were restarted; every other run syncs here.
         let sync = match run.synced.take() {
             Some(reports) => reports,
@@ -4329,8 +4334,17 @@ impl Work {
         else {
             return;
         };
-        self.report_run(&run, thread, &branch_name, &sha, &stat, full, &merge_full)
-            .await;
+        self.report_run(
+            &run,
+            thread,
+            &branch_name,
+            &sha,
+            &stat,
+            full,
+            &merge_full,
+            since,
+        )
+        .await;
     }
 
     /// W18 (docs/designs/work-auto-batch.md D4): one poll's automatic parents (rank order) in one
@@ -4348,6 +4362,7 @@ impl Work {
         let parents: Vec<i64> = runs.iter().map(|r| r.head.id).collect();
         let all: Vec<i64> = runs.iter().flat_map(Run::ids).collect();
         tracing::info!(parents = ?parents, targets = ?all, source = "auto", "work: parent batch start");
+        let since = wrapper::now_nanos();
         let sync = self.sync_workspace(p1).await;
         for run in &runs {
             for t in &run.targets {
@@ -4453,6 +4468,7 @@ impl Work {
         for run in &done {
             moved.extend(self.land(run, thread, &tip, &merge_full).await);
         }
+        self.commit_wrapper(&done, thread, since, &merge_full).await;
         let merge_sha: String = merge_full.chars().take(7).collect();
         let names = |list: &[i64]| -> String {
             list.iter()
@@ -5098,12 +5114,31 @@ impl Work {
         body: &str,
     ) -> Result<String, String> {
         let repo = self.cfg.repo_path.clone();
+        self.commit_dir_with_hooks(id, thread, &repo, None, subject, body)
+            .await
+    }
+
+    /// [`Self::commit_with_hooks`] in `repo`; `paths` = commit only those (the wrapper), else all.
+    async fn commit_dir_with_hooks(
+        &self,
+        id: i64,
+        thread: u64,
+        repo: &str,
+        paths: Option<&[String]>,
+        subject: &str,
+        body: &str,
+    ) -> Result<String, String> {
+        let repo = repo.to_owned();
         let mut hook_round = 0;
         loop {
             let (r, s, b) = (repo.clone(), subject.to_owned(), body.to_owned());
-            let committed = tokio::task::spawn_blocking(move || git::commit_all(&r, &s, &b))
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()));
+            let p = paths.map(<[String]>::to_vec);
+            let committed = tokio::task::spawn_blocking(move || match p {
+                Some(p) => git::commit_paths(&r, &p, &s, &b),
+                None => git::commit_all(&r, &s, &b),
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
             match committed {
                 Ok(sha) => return Ok(sha),
                 Err(e) => {
@@ -5223,6 +5258,139 @@ impl Work {
         Some(merge_full)
     }
 
+    /// docs/designs/work-wrapper-commit.md D2: after the code merge, commit the wrapper files the
+    /// run's session wrote (since `since`, unix nanos) and push the wrapper's branch. Never fatal:
+    /// a failure is a thread line and a WARN, the code merge stays.
+    async fn commit_wrapper(&self, runs: &[&Run<'_>], thread: u64, since: u64, merge_full: &str) {
+        let Some(first) = runs.first() else {
+            return;
+        };
+        let id = first.head.id;
+        if !self.cfg.commit_wrapper {
+            tracing::info!(
+                id,
+                reason = "commit_wrapper off",
+                "work: wrapper commit skipped"
+            );
+            return;
+        }
+        let wrapper = self.cfg.docs_path.trim().to_owned();
+        if wrapper.is_empty()
+            || wrapper::norm_root(&wrapper) == wrapper::norm_root(&self.cfg.repo_path)
+        {
+            tracing::info!(
+                id,
+                reason = "no separate wrapper",
+                "work: wrapper commit skipped"
+            );
+            return;
+        }
+        let session = match self.host.prepare_session(thread) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(id, thread, error = %e, next = "wrapper not committed", "work: wrapper commit skipped, no session dir");
+                return;
+            }
+        };
+        let w = wrapper.clone();
+        let status = tokio::task::spawn_blocking(move || git::status_porcelain(&w))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        let status = match status {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(id, wrapper = %wrapper, error = %e, next = "wrapper not committed", "work: wrapper status failed");
+                return;
+            }
+        };
+        let (files, foreign) = wrapper::wrapper_files(&session, &wrapper, since, &status);
+        if !foreign.is_empty() {
+            let list = foreign.join(", ");
+            tracing::info!(id, files = %list, "work: wrapper files not written by this card");
+            self.say(
+                thread,
+                &t!(
+                    th: format!("⚠️ ไฟล์ wrapper ที่ไม่ได้ commit (การ์ดนี้ไม่ได้เขียน): {list}"),
+                    en: format!("⚠️ wrapper files not committed (not written by this card): {list}")
+                ),
+            )
+            .await;
+        }
+        if files.is_empty() {
+            tracing::info!(id, reason = "no files", "work: wrapper commit skipped");
+            return;
+        }
+        let title = first.title();
+        let subject = if runs.len() > 1 {
+            format!(
+                "docs(WI-{id} +{}): {}",
+                runs.len() - 1,
+                common::text::clip_chars(title.trim(), prompt::SUBJECT_TITLE_MAX)
+            )
+        } else {
+            format!(
+                "docs(WI-{id}): {}",
+                common::text::clip_chars(title.trim(), prompt::SUBJECT_TITLE_MAX)
+            )
+        };
+        let mentions: Vec<String> = runs
+            .iter()
+            .map(|r| mention_line(&r.mention_ids()))
+            .collect();
+        let merge_sha: String = merge_full.chars().take(9).collect();
+        let body = format!("{}\ncode merge {merge_sha}", mentions.join(" "));
+        let w = wrapper.clone();
+        let pulled = tokio::task::spawn_blocking(move || git::pull_rebase(&w))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        if let Err(e) = pulled {
+            self.wrapper_failed(id, thread, "pull", &e).await;
+            return;
+        }
+        let sha = match self
+            .commit_dir_with_hooks(id, thread, &wrapper, Some(&files), &subject, &body)
+            .await
+        {
+            Ok(s) => s,
+            Err(e) => {
+                self.wrapper_failed(id, thread, "commit", &e).await;
+                return;
+            }
+        };
+        let w = wrapper.clone();
+        let pushed = tokio::task::spawn_blocking(move || git::push_current(&w))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        if let Err(e) = pushed {
+            self.wrapper_failed(id, thread, "push", &e).await;
+            return;
+        }
+        let sha7: String = sha.chars().take(7).collect();
+        let n = files.len();
+        tracing::info!(id, files = %files.join(","), sha = %sha7, "work: wrapper commit");
+        self.say(
+            thread,
+            &t!(
+                th: format!("📝 wrapper: {sha7} · {n} ไฟล์ push แล้ว"),
+                en: format!("📝 wrapper: {sha7} · {n} files pushed")
+            ),
+        )
+        .await;
+    }
+
+    async fn wrapper_failed(&self, id: i64, thread: u64, step: &str, error: &str) {
+        tracing::warn!(id, step, error = %error, next = "code merge stays; wrapper files stay uncommitted or unpushed", "work: wrapper push failed");
+        let why = common::text::clip_chars(error, 300);
+        self.say(
+            thread,
+            &t!(
+                th: format!("⚠️ wrapper {step} ไม่สำเร็จ (โค้ด merge แล้ว): {why}"),
+                en: format!("⚠️ wrapper {step} failed (the code is merged): {why}")
+            ),
+        )
+        .await;
+    }
+
     /// After the merge, per run (one parent of a batch): the `ArtifactLink` to the merge commit,
     /// then the deploy gate (commit link + `deploying`) or the commit link + Code Review. Returns
     /// the rows that went on.
@@ -5252,10 +5420,12 @@ impl Work {
         stat: &str,
         full: String,
         merge_full: &str,
+        since: u64,
     ) {
         let id = run.head.id;
         let ids = run.ids();
         let reviewed = self.land(run, thread, sha, merge_full).await;
+        self.commit_wrapper(&[run], thread, since, merge_full).await;
         if reviewed.is_empty() {
             return;
         }

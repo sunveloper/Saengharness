@@ -568,6 +568,11 @@ sync_sum_field = "Microsoft.VSTS.Scheduling.RemainingWork"
 # branch has an upstream, `git pull --ff-only`; never reset/stash/checkout. The thread shows one
 # `🔄 sync:` line per card.
 sync_wrapper_repos = true
+# docs/designs/work-wrapper-commit.md: after a card (group, batch) merges into the code repo, commit
+# the wrapper-repo (`docs_path`) files the card's session wrote (the harness write ledger) and push the
+# wrapper's current branch. Other changed wrapper files stay uncommitted and are listed in the thread.
+# A wrapper failure never undoes the code merge. false = wrapper files stay uncommitted.
+commit_wrapper = true
 # W12 (owner 2026-12-09): after the implementation turn changed files, one more turn sends the
 # sync-docs prompt (docs/sync-docs.md) on the card branch, so the docs it updates land in the same
 # commit and merge as the code. A failed sync-docs turn warns only; the commit goes on.
