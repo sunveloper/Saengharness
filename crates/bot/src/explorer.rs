@@ -783,22 +783,81 @@ impl Explorer {
         };
         let target = click.parent.or(click.channel).unwrap_or(card.channel);
         let backend = jobs.backend(target.get());
-        let display = jobs.display_name(&backend);
-        let out = self.queue.out().clone();
-        tracing::info!(backend = %backend, target = target.get(), path, "explorer: ping before thread");
+        let open = Open {
+            out: self.queue.out().clone(),
+            display: jobs.display_name(&backend),
+            title: (self.namer)(target.get(), leaf(path)),
+            jobs: jobs.clone(),
+            jobs_tx: self.jobs_tx.clone(),
+            channel: card.channel,
+            target,
+            backend,
+            path: path.to_owned(),
+        };
+        // The GE readiness check (docs/ge-web.md#thread-open-check): signed out = the `Logged in`
+        // card holds this open and its press runs it.
+        if jobs.new_thread_on_ge_web(&open.backend, target.get()) {
+            use crate::ge_web::login_card::{self, Gate};
+            let (out, channel) = (open.out.clone(), card.channel);
+            let held = open.clone();
+            match login_card::gate(&out, channel, Box::new(move || Box::pin(held.run()))).await {
+                Gate::Go => {}
+                Gate::Held => return,
+                Gate::Refused(text) => {
+                    tracing::warn!(
+                        op = "ge_web.open_check",
+                        path,
+                        outcome = "refused",
+                        "explorer: open refused"
+                    );
+                    self.say(channel, &text).await;
+                    return;
+                }
+            }
+        }
+        open.run().await;
+    }
+}
+
+/// One 🚀 open, owned so the GE `Logged in` card can run it later.
+#[derive(Clone)]
+struct Open {
+    out: crate::out::Out,
+    jobs: Arc<dyn JobControl>,
+    jobs_tx: UnboundedSender<Job>,
+    /// The card's channel (wait card, replies).
+    channel: Id<ChannelMarker>,
+    /// The channel whose backend the thread gets.
+    target: Id<ChannelMarker>,
+    backend: String,
+    display: String,
+    title: String,
+    path: String,
+}
+
+impl Open {
+    /// Ping, thread, first job.
+    async fn run(self) {
+        let (path, target) = (self.path.as_str(), self.target);
+        tracing::info!(backend = %self.backend, target = target.get(), path, "explorer: ping before thread");
         let ping = {
-            let (jobs, backend) = (jobs.clone(), backend.clone());
+            let (jobs, backend) = (self.jobs.clone(), self.backend.clone());
             async move {
                 tokio::task::spawn_blocking(move || jobs.ping_new_thread(&backend, target.get()))
                     .await
                     .unwrap_or_else(|error| format!("❌ ping panicked: {error}"))
             }
         };
-        let title = (self.namer)(target.get(), leaf(path));
         // ROADMAP3 M2: the thread-opening body is shared with `!work` (`card_job::open_repo_thread`).
-        let Some(thread) =
-            crate::card_job::open_repo_thread(&out, card.channel, &display, path, &title, ping)
-                .await
+        let Some(thread) = crate::card_job::open_repo_thread(
+            &self.out,
+            self.channel,
+            &self.display,
+            path,
+            &self.title,
+            ping,
+        )
+        .await
         else {
             return;
         };

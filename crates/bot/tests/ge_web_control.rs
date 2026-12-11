@@ -3,8 +3,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::fake;
+
 use bot::ge_web::control::{Outcome, Plan, Status, TabState, classify_tab, login_plan};
-use bot::ge_web::control::{render_login, render_status};
+use bot::ge_web::control::{
+    Ready, classify_ready, friendly_route_error, render_check, render_login, render_ready,
+    render_status, route_error_ready,
+};
+use bot::ge_web::login_card::{self, Gate, PendingOpen};
 use bot::ge_web::page::PageError;
 use bot::ge_web::route::{Api, Attach, Config, Driver, Fut, RouteSnapshot, routes};
 use bot::i18n::{Lang, scoped};
@@ -125,6 +131,232 @@ fn render_login_names_the_key_and_the_login_buttons() {
     assert!(render_login(&failed).contains("boom"));
 }
 
+const NAME: &str = "pool/provider";
+
+#[test]
+fn ge_web_config_reads_provider_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("config.toml");
+    std::fs::write(&path, "[ge_web]\nprovider_name = \" pool/provider \"\n").unwrap();
+    let settings = common::config::load(&path, |_| None).unwrap();
+    assert_eq!(Config::from_settings(&settings).provider_name, NAME);
+    let empty = tmp.path().join("empty.toml");
+    std::fs::write(&empty, "").unwrap();
+    let settings = common::config::load(&empty, |_| None).unwrap();
+    assert_eq!(Config::from_settings(&settings).provider_name, "");
+}
+
+fn ready(href: &str, title: &str, form: bool, filled: bool) -> Ready {
+    classify_ready(true, GE, NAME, href, title, form, filled)
+}
+
+#[test]
+fn classify_ready_covers_every_state() {
+    assert_eq!(
+        classify_ready(false, GE, NAME, GE, "", false, false),
+        Ready::Off
+    );
+    assert_eq!(
+        classify_ready(true, " ", NAME, GE, "", false, false),
+        Ready::UrlInvalid { url: String::new() }
+    );
+    // A url that lands outside GE and its sign-in hosts, or nowhere.
+    let bad = Ready::UrlInvalid { url: GE.into() };
+    assert_eq!(ready(OTHER, "", false, false), bad);
+    assert_eq!(
+        ready("chrome-error://chromewebdata/", "", false, false),
+        bad
+    );
+    assert_eq!(ready("", "", false, false), bad);
+    // Wrong provider name: Error 400 page, or still on the form after the fill.
+    let invalid = Ready::ProviderInvalid { name: NAME.into() };
+    assert_eq!(
+        ready(
+            "https://auth.cloud.google/signin/bogus",
+            "Error 400 (Bad Request)!!1",
+            false,
+            true
+        ),
+        invalid
+    );
+    assert_eq!(
+        ready(
+            "https://auth.cloud.google/signin?x=1",
+            "Provider Sign in",
+            true,
+            true
+        ),
+        invalid
+    );
+    // Provider form not filled (blank provider_name): the owner types it.
+    assert_eq!(
+        ready(
+            "https://auth.cloud.google/signin?x=1",
+            "Provider Sign in",
+            true,
+            false
+        ),
+        Ready::NeedsLogin
+    );
+    assert_eq!(ready(OUT, "aipass", false, true), Ready::NeedsLogin);
+    assert_eq!(
+        ready("https://accounts.google.com/signin", "", false, false),
+        Ready::NeedsLogin
+    );
+    assert_eq!(ready(GE, "Gemini", false, false), Ready::SignedIn);
+}
+
+#[test]
+fn render_ready_names_the_fix_in_both_languages() {
+    let _g = scoped(Lang::En);
+    let off = render_ready(&Ready::Off);
+    assert!(
+        off.contains("[saengharness] ge_web = true") && off.contains("restart"),
+        "{off}"
+    );
+    assert!(
+        render_ready(&Ready::UrlInvalid { url: String::new() }).contains("`[ge_web] url` is blank")
+    );
+    let bad = render_ready(&Ready::UrlInvalid { url: OTHER.into() });
+    assert!(bad.contains(OTHER) && bad.contains("invalid"), "{bad}");
+    let name = render_ready(&Ready::ProviderInvalid { name: NAME.into() });
+    assert!(
+        name.contains(NAME) && name.contains("provider_name"),
+        "{name}"
+    );
+    assert!(render_ready(&Ready::NeedsLogin).contains("LINE or Microsoft"));
+    assert!(render_ready(&Ready::SignedIn).contains("signed in"));
+    let check = render_check(&Outcome::Launched { port: 9 }, &Ready::NeedsLogin);
+    assert!(check.contains("Chrome port 9"), "{check}");
+    drop(_g);
+    let _g = scoped(Lang::Th);
+    assert!(render_ready(&Ready::NeedsLogin).contains("LINE"));
+}
+
+#[test]
+fn ge_web_route_errors_map_to_the_readiness_text() {
+    let _g = scoped(Lang::En);
+    let raw = "⚠️ Anvil error: Agent run error: Not Found";
+    assert_eq!(route_error_ready(raw), Some(Ready::Off));
+    let out = format!(
+        "⚠️ Anvil error: Agent run error: {}",
+        bot::ge_web::route::SIGNED_OUT
+    );
+    assert_eq!(route_error_ready(&out), Some(Ready::NeedsLogin));
+    let blank = format!("⚠️ Anvil error: {}", bot::ge_web::route::BLANK_URL);
+    assert_eq!(
+        route_error_ready(&blank),
+        Some(Ready::UrlInvalid { url: String::new() })
+    );
+    assert_eq!(
+        route_error_ready(&bot::auth_alert::reply(bot::ge_web::route::PROVIDER)),
+        Some(Ready::NeedsLogin)
+    );
+    // Not an error result, or another error: untouched.
+    assert_eq!(
+        route_error_ready("the page was Not Found, says the answer"),
+        None
+    );
+    assert_eq!(route_error_ready("⚠️ Anvil error: Gateway Timeout"), None);
+    let friendly = friendly_route_error(raw).unwrap();
+    assert!(
+        friendly.starts_with("⚠️"),
+        "stays an error result: {friendly}"
+    );
+    assert!(friendly.contains("[saengharness] ge_web"), "{friendly}");
+    assert!(friendly.contains("`!ge login`"), "{friendly}");
+    assert!(!friendly.contains("Agent run error"), "{friendly}");
+}
+
+#[test]
+fn dispatch_login_card_custom_id_round_trips() {
+    let id = login_card::custom_id(42);
+    assert_eq!(id, "saengharness:ge_login:done:42");
+    assert_eq!(login_card::parse_flow(&id), Some(42));
+    assert_eq!(login_card::parse_flow("saengharness:ge_login:done:x"), None);
+    assert_eq!(
+        login_card::parse_flow("saengharness:agy_login:done:1"),
+        None
+    );
+}
+
+fn noop() -> login_card::Resume {
+    Box::new(|| Box::pin(async {}))
+}
+
+#[test]
+fn dispatch_pending_open_put_take_newest_per_channel_wins() {
+    let pending = login_card::Pending::default();
+    let a = pending.put(PendingOpen {
+        channel: 1,
+        resume: noop(),
+    });
+    let b = pending.put(PendingOpen {
+        channel: 2,
+        resume: noop(),
+    });
+    let c = pending.put(PendingOpen {
+        channel: 1,
+        resume: noop(),
+    });
+    assert!(a != b && b != c && a != c);
+    assert!(
+        !pending.contains(a),
+        "a newer open of channel 1 replaced it"
+    );
+    assert!(pending.contains(b) && pending.contains(c));
+    assert_eq!(pending.take(c).map(|p| p.channel), Some(1));
+    assert!(pending.take(c).is_none(), "taken once");
+    assert_eq!(pending.take(b).map(|p| p.channel), Some(2));
+}
+
+#[tokio::test]
+async fn dispatch_ge_gate_holds_on_login_and_refuses_otherwise() {
+    let _g = scoped(Lang::En);
+    let fake = fake::Fake::new();
+    let out = fake::out(&fake);
+    let channel = twilight_model::id::Id::new(fake::CHANNEL);
+    let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = ran.clone();
+    let resume: login_card::Resume = Box::new(move || {
+        Box::pin(async move { flag.store(true, std::sync::atomic::Ordering::SeqCst) })
+    });
+    let gate = login_card::gate_on(&out, channel, Ready::NeedsLogin, resume).await;
+    assert!(matches!(gate, Gate::Held));
+    let card = fake.lock().sent.last().unwrap().1.clone();
+    assert!(
+        card.content.contains("LINE or Microsoft"),
+        "{}",
+        card.content
+    );
+    let flow = format!("{:?}", card.components);
+    let id = flow
+        .split('"')
+        .find(|s| s.starts_with("saengharness:ge_login:done:"))
+        .expect("button custom id")
+        .to_owned();
+    let open = login_card::pending()
+        .take(login_card::parse_flow(&id).unwrap())
+        .expect("stored open");
+    (open.resume)().await;
+    assert!(
+        ran.load(std::sync::atomic::Ordering::SeqCst),
+        "resume runs the held open"
+    );
+
+    assert!(matches!(
+        login_card::gate_on(&out, channel, Ready::SignedIn, noop()).await,
+        Gate::Go
+    ));
+    match login_card::gate_on(&out, channel, Ready::Off, noop()).await {
+        Gate::Refused(text) => {
+            assert!(text.starts_with("❌"), "{text}");
+            assert!(text.contains("[saengharness] ge_web = true"), "{text}");
+        }
+        _ => panic!("Off must refuse"),
+    }
+}
+
 struct Slow(Arc<tokio::sync::Notify>);
 
 impl Driver for Slow {
@@ -160,6 +392,7 @@ async fn snapshot_is_busy_while_a_turn_holds_the_route() {
     let cfg = Config {
         enabled: true,
         url: GE.into(),
+        provider_name: String::new(),
         model_label: "m".into(),
         answer_timeout_s: 5,
         min_gap_ms: 0,

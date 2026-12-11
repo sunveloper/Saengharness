@@ -1,6 +1,6 @@
 # ge-login-assist: `!ge login` fills the provider name; a GE thread open says why it cannot start
 
-Status: approved 2026-12-11 (owner: A + E). Feature doc: [ge-web](../ge-web.md). Parent design: [ge-browser-transport](ge-browser-transport.md) (D5 `!ge login|status`).
+Status: approved 2026-12-11 (owner: A + E); built 2026-12-11 (as-built notes below; doc of record: [ge-web](../ge-web.md#thread-open-check)). Feature doc: [ge-web](../ge-web.md). Parent design: [ge-browser-transport](ge-browser-transport.md) (D5 `!ge login|status`).
 
 ## Problem (traced 2026-12-11)
 - Owner picks provider `Gemini Enterprise (aipass)`, sends a message in the main channel: reply `⚠️ Anvil error: Agent run error: Not Found`, no thread.
@@ -60,8 +60,20 @@ Status: approved 2026-12-11 (owner: A + E). Feature doc: [ge-web](../ge-web.md).
 5. E: `harness_turn` (or the Anvil error path it renders) maps a ge_web route status (404 off, 503 blank url, 401 signed out) to `render_ready` text + `!ge login` hint; pure mapper unit-tested.
 6. Owner config: orchestrator sets `provider_name` in repo-root `config.toml` and installed config (not staged).
 
+## As built (2026-12-11)
+- `readiness` is `control::check(ge) -> (Ready, Outcome)`; `ready_now()` = check on the installed state. `classify_ready` also takes `provider_name` (it goes into `ProviderInvalid`). `Ready::name()` = log word.
+- Route busy (`Api::snapshot().busy`) = `SignedIn` without touching the tab. App host must hold 3 polls (1 s) to count as signed in.
+- Card module `ge_web/login_card.rs` (`ge_web::login_card`). Pending map = `login_card::pending()` (static); `PendingOpen{channel, resume}` holds a boxed future factory instead of a MessageRef, so dispatch and explorer share one map.
+- Dispatch resume does not refetch the message: the stored `Incoming` goes to `Dispatcher::reopen` (wired in `lifecycle.rs` with `with_reopen`, a `Weak<Bot>`).
+- E maps also the `auth_alert` reply for provider `ge_web` (a 401 tags the run `auth` before the mapper sees it). 404 is matched as the text `Not Found` in an error result.
+- Owner config (step 6) done by the orchestrator, not in this change.
+
 ## Verification
 - `cargo test -p bot --test all ge_web`
 - `cargo test -p bot --test all dispatch`
 - `cargo xtask gate --only check-config`
 - Live (owner, after install): signed-out Chrome, send a message on provider GE: card appears, provider page filled, aipass page shown; log in, press ✅, thread opens.
+
+## As built (drift review 2026-12-11)
+- Case 2 "url does not load" is host-based only: a final host outside the GE/login hosts = `UrlInvalid`. An HTTP >= 400 page on an allowed host is not detected (no `Network` domain listener). Add one if a wrong `cid` URL on `vertexaisearch.cloud.google` turns out not to redirect.
+- Live Chrome flow (provider fill, card, ✅ press, thread open) not yet run; needs install + restart.

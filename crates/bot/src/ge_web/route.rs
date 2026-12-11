@@ -28,13 +28,18 @@ use crate::api_proxy::{error_body, openai};
 pub const MODEL: &str = "gemini-4-neon";
 /// Provider key (`[provider_ge_web]`).
 pub const PROVIDER: &str = "ge_web";
-const SIGNED_OUT: &str = "Gemini Enterprise is signed out in the bot's Chrome: log in there (aipass LINE/Microsoft button) and retry";
+/// The 503 message of a blank `[ge_web] url`.
+pub const BLANK_URL: &str =
+    "ge_web is not configured: set [ge_web] url to the Gemini Enterprise home URL";
+pub const SIGNED_OUT: &str = "Gemini Enterprise is signed out in the bot's Chrome: log in there (aipass LINE/Microsoft button) and retry";
 
 /// `[saengharness] ge_web` + `[ge_web]`.
 #[derive(Debug, Clone)]
 pub struct Config {
     pub enabled: bool,
     pub url: String,
+    /// `[ge_web] provider_name`: typed into Google Cloud's `Provider Sign in` page; blank = skip.
+    pub provider_name: String,
     pub model_label: String,
     pub answer_timeout_s: u64,
     pub min_gap_ms: u64,
@@ -46,6 +51,7 @@ impl Config {
         Self {
             enabled: settings.bool(keys::SAENGHARNESS_GE_WEB),
             url: settings.str(keys::GE_WEB_URL).trim().to_owned(),
+            provider_name: settings.str(keys::GE_WEB_PROVIDER_NAME).trim().to_owned(),
             model_label: settings.str(keys::GE_WEB_MODEL_LABEL).trim().to_owned(),
             answer_timeout_s: settings.int(keys::GE_WEB_ANSWER_TIMEOUT_S, 10, 86_400) as u64,
             min_gap_ms: settings.int(keys::GE_WEB_MIN_GAP_MS, 0, 600_000) as u64,
@@ -284,11 +290,7 @@ async fn chat(State(api): State<Arc<Api>>, body: Bytes) -> Response {
             step = "config",
             cause = "[ge_web] url is blank"
         );
-        return error_body(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "ge_web is not configured: set [ge_web] url to the Gemini Enterprise home URL",
-            "api_error",
-        );
+        return error_body(StatusCode::SERVICE_UNAVAILABLE, BLANK_URL, "api_error");
     }
     let value: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,

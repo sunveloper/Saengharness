@@ -134,7 +134,7 @@
 - Required (`confirm_required(enabled, Option<&Provider>, now)`, M10.7): on, and `in_peak(provider, now)`: the provider's `peak` / `peak_<day>` windows ([config](config.md#providers-and-profiles-profilesrs)) for the ICT (UTC+7) weekday (`windows_today`), start inclusive, end exclusive. No peak key = never asks; `peak = ""` / `peak_<day> = ""` = no window.
 - Provider = `Models::backend_profile(backend, None)` for a new thread off the channel, `Some(thread)` for a thread (the resolver the badge and `!model` read) `.provider`; backend = `JobControl::backend(channel)`. Not a harness backend = `None` = no ask; resolve `Err` = WARN `peak: no profile, not asked`, no ask (the turn then says the profile error).
 - Boot fill (`profiles::seed_peak`, `src/main.rs` after `seed`): every provider whose `base_url` (trailing `/` trimmed) = `DEEPSEEK_BASE_URL` and that has no peak key at all gets `peak_mon`..`peak_fri` = `DEEPSEEK_PEAK` (`08:00-11:00,13:00-17:00`, the old DeepSeek-only hours), one `set_all`; INFO `profiles: deepseek peak hours filled`; failure = WARN `boot: peak seed failed`. An explicit `peak = ""` opts out for good.
-- Where: main channel before the pre-open ping (nothing opened yet); thread message before the job is queued. Commands, folder binds and card turns are never gated.
+- Where: main channel before the GE check and the pre-open ping (nothing opened yet); thread message before the job is queued. Commands, folder binds and card turns are never gated.
 - Flow (`Dispatcher::peak_allows`): `arm(channel, author)` then send `ask_text(provider, now, timeout)` (names `` `<provider>` `` and today's windows `08:00–11:00 / 13:00–17:00`), await `answer`. While a question is open, every message in that channel goes to `consume` right after dedupe: the asker's = the answer (consumed), anyone else's = swallowed. Answer trimmed, lowercased, in `CONFIRM_WORDS` (`!ok`) = go on; other text or timeout = send `cancel_text(provider, now)`, nothing reaches the backend.
 
 ## Log lines
@@ -155,6 +155,11 @@ Convention: [logging](logging.md#agent-log-convention-owner-2026-10-22). `dispat
   job stays in the channel.
 - INFO/WARN `dispatch: pre-open ping` channel, backend, ms, outcome (`skipped` | `ok` | `error`),
   len, preview, reason; WARN `dispatch: pre-open ping task failed` error.
+- GE check before the ping (`ge_before_open`, only when `JobControl::new_thread_on_ge_web`):
+  WARN `op=ge_web.open_check ... dispatch: no thread opened` outcome refused, preview; signed out =
+  the `Logged in` card holds the message ([ge-web](ge-web.md#thread-open-check)); its press calls
+  `Dispatcher::reopen` (INFO `dispatch: held message reopened`), which skips the duplicate check,
+  the peak gate and the GE check.
 - WARN `dispatch: reaction not set` channel, emoji, on, error.
 - WARN `dispatch: reply not sent` channel, error (also `commands.rs`).
 - INFO `dispatch: job queued` channel, new_thread, len, repo / WARN `dispatch: job not queued`

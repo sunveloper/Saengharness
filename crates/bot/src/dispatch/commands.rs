@@ -158,6 +158,13 @@ pub trait JobControl: Send + Sync {
         let _ = (backend, channel);
         String::new()
     }
+    /// Whether a new thread off `channel` on `backend` runs on the bot's ge_web provider: the
+    /// open runs the GE readiness check first (docs/ge-web.md#thread-open-check). Default: no.
+    fn new_thread_on_ge_web(&self, backend: &str, channel: u64) -> bool {
+        // silent-ok: default no-op for test fakes discards its arguments; no error exists
+        let _ = (backend, channel);
+        false
+    }
     /// Starts `job` now; its id and a receiver of `(is_error, result)` (closes without a value
     /// when the job ends early). Default: `None` (test fakes).
     fn start_watched(

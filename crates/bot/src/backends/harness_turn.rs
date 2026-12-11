@@ -1247,6 +1247,19 @@ impl Backends {
                 text
             }
         };
+        // Design ge-login-assist E: a ge_web route error (404 off, 503 blank url, 401 signed out)
+        // reads as the readiness text + the `!ge login` hint, not the raw harness error.
+        let text = match self
+            .on_ge_web(&resolved)
+            .then(|| crate::ge_web::control::friendly_route_error(&text))
+            .flatten()
+        {
+            Some(friendly) => {
+                tracing::warn!(op = "ge_web.turn", channel = channel_id, job = job_id, ping, raw = %log_preview(&text), "harness: ge_web route error mapped");
+                friendly
+            }
+            None => text,
+        };
         self.strip_followups(channel_id, text)
     }
 

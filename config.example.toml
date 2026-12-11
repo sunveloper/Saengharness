@@ -908,6 +908,9 @@ context_tokens = 1000000
 [ge_web]
 # The owner's Gemini Enterprise home URL; blank = /ge/v1/chat/completions answers 503.
 url = ""
+# Workforce provider name typed into Google Cloud's "Provider Sign in" page by `!ge login` and
+# the thread-open check (e.g. "pool/provider"); blank = the owner types it by hand.
+provider_name = ""
 # The model chip label the route picks in the GE page before every send.
 model_label = "Gemini 4 Neon"
 # Seconds to wait for a finished answer (504 after).

@@ -22,6 +22,40 @@ pub const NEW_TAB_NOTE: &str = "opens in a new tab";
 pub const APP_HOST: &str = "vertexaisearch.cloud.google";
 /// Hosts a logged-out tab sits on.
 pub const LOGIN_HOSTS: &[&str] = &["auth.cloud.google", "de.aipass.net"];
+/// Host of Google Cloud's `Provider Sign in` page (workforce provider name form; light DOM).
+pub const PROVIDER_HOST: &str = "auth.cloud.google";
+pub const PROVIDER_INPUT: &str = "input[name=providerName]";
+pub const PROVIDER_NEXT: &str = "form button[type=submit]";
+/// Title of the page a wrong provider name lands on (`auth.cloud.google/signin/<name>`).
+pub const PROVIDER_ERROR_TITLE: &str = "Error 400";
+
+/// Light-DOM script on the provider page: `body` sees `input` / `next` (the elements or null).
+fn provider_script(body: &str) -> String {
+    let q = |s: &str| serde_json::Value::from(s).to_string();
+    format!(
+        "(()=>{{const input=document.querySelector({});const next=document.querySelector({});{body}}})()",
+        q(PROVIDER_INPUT),
+        q(PROVIDER_NEXT)
+    )
+}
+
+/// Focuses and clears the provider name input; true when found.
+pub fn provider_focus() -> String {
+    provider_script("if(!input)return false;input.focus();input.value='';return true;")
+}
+
+/// Clicks the provider form's `Next`; true when found.
+pub fn provider_next() -> String {
+    provider_script("if(!next)return false;next.click();return true;")
+}
+
+/// `{href, title, form, ready}` of the page (`form` = the provider name input is there, `ready`
+/// = `document.readyState`).
+pub fn provider_state() -> String {
+    provider_script(
+        "return {href:location.href,title:document.title,form:!!input,ready:document.readyState};",
+    )
+}
 
 /// Walks `document` and every open shadow root in DOM order; `deep(sel)` = matching elements.
 const DEEP_JS: &str = "const deep=(sel)=>{const out=[];const walk=(n)=>{for(const e of n.children||[]){if(e.matches(sel))out.push(e);if(e.shadowRoot)walk(e.shadowRoot);walk(e);}};walk(document);return out;};\

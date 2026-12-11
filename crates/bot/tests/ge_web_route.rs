@@ -61,6 +61,7 @@ fn config(url: &str) -> Config {
     Config {
         enabled: true,
         url: url.into(),
+        provider_name: String::new(),
         model_label: "Gemini 4 Neon".into(),
         answer_timeout_s: 5,
         min_gap_ms: 0,

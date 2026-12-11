@@ -6,6 +6,7 @@
 pub mod cdp;
 pub mod codec;
 pub mod control;
+pub mod login_card;
 pub mod page;
 pub mod route;
 pub mod selectors;

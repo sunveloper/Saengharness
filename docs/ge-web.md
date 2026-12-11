@@ -18,13 +18,13 @@ Gemini Enterprise (aipass seat) web chat as an Anvil provider. Design:
 
 ## Setup (owner)
 1. Owner sends `!ge login` in Discord (starts the bot's Chrome with CDP on the bot profile, see Owner commands; by hand instead: `keep start ge-chrome -- chrome.exe --remote-debugging-port=0 --user-data-dir=<data>/browser-profile --no-first-run --no-default-browser-check <ge url>`; it dies on a bot restart).
-2. In THAT window sign in: aipass page `de.aipass.net/sign-in` -> `LINE` or `Microsoft` button (not Google, see Login constraint). If Google Cloud asks for a provider name: `aip-prd-citizens/aipass`.
-3. `config.toml`: `[saengharness] ge_web = true`, `[ge_web] url = "<GE home URL>"`. Edit both the installed `<exe dir>/config.toml` (read at runtime) and the repo-root `config.toml` (embedded by install), then install/restart. Check: `GET http://127.0.0.1:8766/ge/v1/models` = 200 (404 = `ge_web` still off in the running exe).
+2. In THAT window sign in: aipass page `de.aipass.net/sign-in` -> `LINE` or `Microsoft` button (not Google, see Login constraint). Google Cloud's `Provider Sign in` page is filled by the bot from `[ge_web] provider_name` (blank = type the workforce provider name by hand).
+3. `config.toml`: `[saengharness] ge_web = true`, `[ge_web] url = "<GE home URL>"`, `[ge_web] provider_name = "<pool>/<provider>"`. Edit both the installed `<exe dir>/config.toml` (read at runtime) and the repo-root `config.toml` (embedded by install), then install/restart. Check: `GET http://127.0.0.1:8766/ge/v1/models` = 200 (404 = `ge_web` still off in the running exe).
 4. Dashboard: backend Anvil -> provider `Gemini Enterprise (aipass)` -> model `Gemini 4 Neon`.
 
 ## Config
 - `[saengharness] ge_web` (default false).
-- `[ge_web]`: `url` (GE home URL; blank = 503), `model_label` (`Gemini 4 Neon`), `answer_timeout_s` (600), `min_gap_ms` (1500), `max_result_chars` (30000).
+- `[ge_web]`: `url` (GE home URL; blank = 503), `provider_name` (workforce provider typed into `auth.cloud.google` `Provider Sign in`; default `""` = skipped), `model_label` (`Gemini 4 Neon`), `answer_timeout_s` (600), `min_gap_ms` (1500), `max_result_chars` (30000).
 - Profile dir = `[browser] profile_dir`, blank = `<data>/browser-profile` (same rule as `harness_turn`); `DevToolsActivePort` inside it names the CDP port.
 
 ## Route
@@ -55,13 +55,26 @@ Gemini Enterprise (aipass seat) web chat as an Anvil provider. Design:
 
 ## Owner commands
 `ge_web/control.rs` (design D5); `Commands` dispatches `!ge <sub>` to `control::command`, state installed at boot by `wiring.rs` (`control::install`: route `Api` when `ge_web` is on, profile dir, `Config`, `[browser] chrome_path`). Text via `t!`.
-- `!ge login`: `ge_web` off: says so (names `[saengharness] ge_web`), no launch. Blank `[ge_web] url`: says so. Chrome live on the profile (`DevToolsActivePort` present AND its port answers `/json/version`): never launched or killed; replies port + tab state (`signed in`/`signed out` by tab host: `vertexaisearch.cloud.google` / `selectors::LOGIN_HOSTS` / `accounts.google.com`); no GE tab: opens one with `PUT /json/new?<url>`. No live Chrome: removes a stale port file, launches `find_chrome([browser] chrome_path)` visible with `--remote-debugging-port=0 --user-data-dir=<profile> --no-first-run --no-default-browser-check <url>`, waits up to 15 s for the new port, replies port + `log in with the LINE or Microsoft button (Google is refused in this window)`.
+- `!ge login` = `control::check` (readiness) + `render_check` (`render_ready` text + `(Chrome port N)`); same texts as the Thread open check. `ge_web` off: names `[saengharness] ge_web`, `url`, `provider_name`, no launch. Blank `[ge_web] url`: says so. Chrome start/attach as below (`control::login`), then the provider fill and classification of the Thread open check. Chrome live on the profile (`DevToolsActivePort` present AND its port answers `/json/version`): never launched or killed; replies port + tab state (`signed in`/`signed out` by tab host: `vertexaisearch.cloud.google` / `selectors::LOGIN_HOSTS` / `accounts.google.com`); no GE tab: opens one with `PUT /json/new?<url>`. No live Chrome: removes a stale port file, launches `find_chrome([browser] chrome_path)` visible with `--remote-debugging-port=0 --user-data-dir=<profile> --no-first-run --no-default-browser-check <url>`, waits up to 15 s for the new port, replies port + `log in with the LINE or Microsoft button (Google is refused in this window)`.
 - `!ge status`: enabled, url set/blank, Chrome port or `not running (use !ge login)`, tab state, model chip (Runtime.evaluate of `MODEL_LABEL`, only signed in and route idle; failure `?`), route `idle|busy` + known sessions. Busy = `Api::snapshot` (`try_lock`, never waits); only `/json/list` is called then.
 - Other sub: usage line `!ge login | !ge status`.
 - Logs: INFO `op=ge_web.login outcome=attached|launched|tab_opened port=`; WARN `op=ge_web.login step= cause=`; INFO `op=ge_web.status`.
 
+## Thread open check
+Design [ge-login-assist](designs/ge-login-assist.md) (A + E).
+- Trigger: a new thread whose resolved profile runs on the ge_web provider (`JobControl::new_thread_on_ge_web` = `Backends::new_thread_on_ge_web` = `on_ge_web` of `models.backend_profile(backend, None)`). Paths: `dispatch::ge_before_open` (main-channel message, after the peak gate, before `ping_before_open`) and `explorer` `open_thread` (🚀).
+- Check = `control::check(ge)`: `Off` when `[saengharness] ge_web` off or nothing installed; `UrlInvalid{url:""}` when url blank; route busy = `SignedIn` (tab untouched); else `login(ge)` (attach/launch/open tab) then poll `/json/list` every 500 ms up to 15 s. App host 3 polls in a row = `SignedIn`. A sign-in tab: CDP connect, wait `document.readyState == complete`, read `{href,title,form}` (`selectors::provider_state`). On `auth.cloud.google` with `input[name=providerName]` and `provider_name` set: focus+clear, `Input.insertText`, click `form button[type=submit]`, poll up to 10 s for host/title/form change. Pure `classify_ready(enabled,url,provider_name,href,title,provider_form,filled)`:
+  - not enabled = `Off`; blank url or no/unknown host (incl. `chrome-error://`) = `UrlInvalid{url}`.
+  - `vertexaisearch.cloud.google` = `SignedIn`.
+  - `auth.cloud.google` + title contains `Error 400`, or form still there after the fill = `ProviderInvalid{name}`; otherwise `NeedsLogin`.
+  - `de.aipass.net` / `accounts.google.com` = `NeedsLogin`. CDP failures = `Failed{step,cause}`.
+- Outcome (`ge_web::login_card::gate`): `SignedIn` = ping + thread as before. `NeedsLogin` = card (`render_ready` + "press ✅") with button `saengharness:ge_login:done:<flow>` (✅ `Logged in`); the open is stored in `login_card::pending()` (in memory, one per channel, newest wins; restart = lost, owner resends); ⏳ stays. Other = `❌ No new thread was created: Gemini Enterprise is not ready:\n<render_ready>`, ❌ reaction, no thread.
+- Press (`router/ge_login.rs`): unknown flow = card edited to `expired_text`, button disabled. Else ack, `check` again; not `SignedIn` = card text updated, button stays; `SignedIn` = take the pending open, card edited to done (button disabled), run it: dispatch = `Dispatcher::reopen(Incoming)` (wired in `lifecycle.rs` via `with_reopen`; skips the duplicate check, peak gate and GE check, then ping + thread + job as a normal open); explorer = the stored `Open::run` (ping, `card_job::open_repo_thread`, job).
+- In-thread (E): `harness_turn` run on the ge_web provider maps the reply through `control::friendly_route_error`: `auth_alert` reply for provider `ge_web` or text with `route::SIGNED_OUT` (401) = `NeedsLogin`; `route::BLANK_URL` (503) = `UrlInvalid`; `Not Found` (404, route not mounted) = `Off`; only error results (`kill_job::is_error_result`). Reply = `⚠️ <render_ready>\nSend \`!ge login\` to check and fix it`. Also applies to the pre-open ping.
+- Logs: INFO `op=ge_web.ready outcome= host= filled=`, `op=ge_web.ready step=provider_filled provider=`; WARN `op=ge_web.ready step= cause=`; INFO/WARN `op=ge_web.open_check channel= outcome=held|refused flow=`; ERROR `op=ge_web.open_check ... next="open refused"` (card send failed); WARN `op=ge_web.turn raw=` (mapped turn error). Never page text, cookies or tokens.
+
 ## Tests
-`cargo test -p bot --test all ge_web` (`tests/ge_web_route.rs` uses a fake `Driver`; no browser; `ge_web_control.rs` plan/classify/render/snapshot, never starts Chrome), `backend_taxonomy`.
+`cargo test -p bot --test all ge_web` (`tests/ge_web_route.rs` uses a fake `Driver`; no browser; `ge_web_control.rs` plan/classify/render/snapshot, `classify_ready`/`render_ready`/route-error mapper, `Config` `provider_name`, never starts Chrome); `cargo test -p bot --test all dispatch` (`ge_web_control::dispatch_*`: custom id round trip, pending put/take, `gate_on` hold/refuse; `commands::dispatch_refuses_a_ge_web_thread_when_ge_web_is_off`), `backend_taxonomy`.
 
 ## Open items
 - Usage numbers are estimates; no rate-limit bar.

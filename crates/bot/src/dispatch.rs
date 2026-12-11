@@ -508,7 +508,17 @@ pub struct Dispatcher {
     /// Held message cards (`held_message`): a thread message while a turn runs is held behind a
     /// card; `None` = switch off, every message queues its own turn.
     held: Option<(Arc<crate::cards::Cards>, Arc<dyn commands::JobControl>)>,
+    /// Re-runs a main-channel message a GE `Logged in` press released
+    /// (docs/ge-web.md#thread-open-check); `None` = the card cannot resume (tests).
+    reopen: Option<Reopen>,
 }
+
+/// Hands a held message back to the bot's dispatcher ([`Dispatcher::reopen`]).
+pub type Reopen = Arc<
+    dyn Fn(Incoming) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        + Send
+        + Sync,
+>;
 
 impl Dispatcher {
     /// `main`: the channel whose plain messages start jobs; `None` = only [`TRIGGER`] or
@@ -535,7 +545,26 @@ impl Dispatcher {
             explorer: None,
             key_entry: None,
             held: None,
+            reopen: None,
         }
+    }
+
+    /// Lets the GE `Logged in` card re-run the message it held.
+    pub fn with_reopen(mut self, reopen: Reopen) -> Self {
+        self.reopen = Some(reopen);
+        self
+    }
+
+    /// A main-channel message the GE login card held: dispatched again with the duplicate
+    /// check, the peak gate and the GE check skipped (the owner answered them already).
+    pub async fn reopen(&self, message: Incoming) {
+        tracing::info!(
+            op = "ge_web.open_check",
+            channel = message.channel.get(),
+            message_id = message.id.get(),
+            "dispatch: held message reopened"
+        );
+        self.message_at(message, true).await;
     }
 
     /// Holds a thread message behind a held card while `jobs` runs a turn there
@@ -605,6 +634,11 @@ impl Dispatcher {
     }
 
     async fn message(&self, message: Incoming) {
+        self.message_at(message, false).await;
+    }
+
+    /// `resumed` = a GE login card released it ([`Self::reopen`]).
+    async fn message_at(&self, message: Incoming, resumed: bool) {
         let channel_id = message.channel.get();
         if message.own {
             tracing::debug!(
@@ -622,7 +656,7 @@ impl Dispatcher {
             );
             return;
         }
-        if !self.seen.first(message.id) {
+        if !resumed && !self.seen.first(message.id) {
             tracing::info!(
                 channel = channel_id,
                 message_id = message.id.get(),
@@ -797,7 +831,10 @@ impl Dispatcher {
         if message.parent.is_none() {
             // The gate runs before the pre-open ping, on the backend
             // and model the new thread gets.
-            if !self.peak_allows(asked, message.author.get(), true).await {
+            if !resumed && !self.peak_allows(asked, message.author.get(), true).await {
+                return;
+            }
+            if !resumed && !self.ge_before_open(asked, &message).await {
                 return;
             }
             if !self.ping_before_open(asked).await {
@@ -1008,6 +1045,55 @@ impl Dispatcher {
         self.react(asked, PENDING_REACTION, false).await;
         self.react(asked, ERROR_REACTION, true).await;
         false
+    }
+
+    /// The GE readiness check when the new thread runs on the ge_web provider (design
+    /// ge-login-assist D3): `true` = go on with the ping. Signed out = the `Logged in` card holds
+    /// `message` (⏳ stays); any other state = the reason, ❌, no thread.
+    async fn ge_before_open(&self, asked: MessageRef, message: &Incoming) -> bool {
+        use crate::ge_web::login_card::{self, Gate, Resume};
+        let Some(commands) = &self.commands else {
+            return true;
+        };
+        let channel = asked.channel.get();
+        let backend = commands.jobs.backend(channel);
+        if !commands.jobs.new_thread_on_ge_web(&backend, channel) {
+            return true;
+        }
+        self.react(asked, PENDING_REACTION, true).await;
+        let resume: Resume = match &self.reopen {
+            Some(reopen) => {
+                let (reopen, message) = (reopen.clone(), message.clone());
+                Box::new(move || reopen(message))
+            }
+            None => {
+                tracing::warn!(
+                    op = "ge_web.open_check",
+                    channel,
+                    reason = "no reopen wired",
+                    "dispatch: login card cannot resume"
+                );
+                Box::new(|| Box::pin(async {}))
+            }
+        };
+        match login_card::gate(&self.out, asked.channel, resume).await {
+            Gate::Go => true,
+            Gate::Held => false,
+            Gate::Refused(text) => {
+                tracing::warn!(
+                    op = "ge_web.open_check",
+                    channel,
+                    backend = %backend,
+                    outcome = "refused",
+                    preview = %log_preview(&text),
+                    "dispatch: no thread opened"
+                );
+                self.say(asked.channel, &text).await;
+                self.react(asked, PENDING_REACTION, false).await;
+                self.react(asked, ERROR_REACTION, true).await;
+                false
+            }
+        }
     }
 
     /// The peak gate for `asked`: `true` = go on. The provider is the one the harness profile

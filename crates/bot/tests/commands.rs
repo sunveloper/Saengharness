@@ -68,6 +68,8 @@ struct FakeJobs {
     muted: Mutex<Vec<String>>,
     ping: Mutex<String>,
     pings: Mutex<Vec<(String, u64)>>,
+    /// New threads run on the ge_web provider (the GE readiness check runs before the ping).
+    ge_web: Mutex<bool>,
     armed: Mutex<Vec<u64>>,
     arm_fails: Mutex<bool>,
     forgotten: Mutex<Vec<u64>>,
@@ -194,6 +196,9 @@ impl JobControl for FakeJobs {
             .unwrap()
             .push((backend.to_owned(), channel));
         self.ping.lock().unwrap().clone()
+    }
+    fn new_thread_on_ge_web(&self, _backend: &str, _channel: u64) -> bool {
+        *self.ge_web.lock().unwrap()
     }
     fn forget_sub_agent_models(&self, channel: u64) {
         self.forgotten.lock().unwrap().push(channel);
@@ -2212,6 +2217,32 @@ async fn a_good_pre_open_ping_opens_the_thread() {
     assert_eq!(rig.jobs.pings.lock().unwrap().len(), 1);
     assert_eq!(rig.fake.lock().opened_threads.len(), 1);
     assert!(jobs.try_recv().unwrap().new_thread);
+}
+
+/// Design ge-login-assist D3: a new thread on the ge_web provider runs the GE check first; with
+/// no ge_web state installed (route off) it refuses with the `Off` text, no ping, no thread.
+#[tokio::test]
+async fn dispatch_refuses_a_ge_web_thread_when_ge_web_is_off() {
+    let rig = rig();
+    *rig.jobs.ping.lock().unwrap() = "pong".into();
+    *rig.jobs.ge_web.lock().unwrap() = true;
+    let (dispatcher, mut jobs) = dispatcher(&rig);
+    dispatcher.handle(upload(1, MAIN, "hello")).await;
+    assert!(
+        rig.jobs.pings.lock().unwrap().is_empty(),
+        "no ping after a refusal"
+    );
+    assert!(rig.fake.lock().opened_threads.is_empty());
+    assert!(jobs.try_recv().is_err(), "no job without a thread");
+    let sent = rig.fake.lock().sent_contents();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].starts_with("❌"), "{}", sent[0]);
+    assert!(
+        sent[0].contains("[saengharness] ge_web = true"),
+        "{}",
+        sent[0]
+    );
+    assert!(sent[0].contains("[ge_web] provider_name"), "{}", sent[0]);
 }
 
 #[tokio::test]

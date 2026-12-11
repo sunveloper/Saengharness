@@ -17,6 +17,11 @@ use crate::t;
 /// Hosts that mean "signed out" besides [`selectors::LOGIN_HOSTS`].
 const GOOGLE_SIGN_IN: &str = "accounts.google.com";
 const LAUNCH_WAIT: Duration = Duration::from_secs(15);
+/// How long the readiness check waits for the GE tab to settle on a known host.
+const LOAD_WAIT: Duration = Duration::from_secs(15);
+/// How long it waits for the provider page to react to `Next`.
+const FILL_WAIT: Duration = Duration::from_secs(10);
+const POLL: Duration = Duration::from_millis(500);
 
 /// What the commands need; installed once at boot ([`install`]).
 pub struct Ge {
@@ -214,13 +219,170 @@ pub fn render_status(s: &Status) -> String {
     out.join("\n")
 }
 
+/// Whether Gemini Enterprise can take a turn (design ge-login-assist D2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ready {
+    /// `[saengharness] ge_web` off: the `/ge/v1` route is not mounted.
+    Off,
+    /// `[ge_web] url` blank (`url` empty) or it does not land on a GE / sign-in page.
+    UrlInvalid {
+        url: String,
+    },
+    /// Google Cloud refused `[ge_web] provider_name`.
+    ProviderInvalid {
+        name: String,
+    },
+    /// Sign-in page reached: the owner logs in by hand in the bot's Chrome.
+    NeedsLogin,
+    SignedIn,
+    Failed {
+        step: &'static str,
+        cause: String,
+    },
+}
+
+impl Ready {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Ready::Off => "off",
+            Ready::UrlInvalid { .. } => "url_invalid",
+            Ready::ProviderInvalid { .. } => "provider_invalid",
+            Ready::NeedsLogin => "needs_login",
+            Ready::SignedIn => "signed_in",
+            Ready::Failed { .. } => "failed",
+        }
+    }
+}
+
+/// The state of the GE tab after the load (and the provider fill, `filled`): `href`/`title` of
+/// the page, `provider_form` = the `Provider Sign in` input is still there. Pure.
+pub fn classify_ready(
+    enabled: bool,
+    url: &str,
+    provider_name: &str,
+    href: &str,
+    title: &str,
+    provider_form: bool,
+    filled: bool,
+) -> Ready {
+    if !enabled {
+        return Ready::Off;
+    }
+    let invalid_url = || Ready::UrlInvalid {
+        url: url.trim().to_owned(),
+    };
+    if url.trim().is_empty() {
+        return invalid_url();
+    }
+    let Some(host) = host_of(href) else {
+        return invalid_url();
+    };
+    if host == selectors::APP_HOST {
+        return Ready::SignedIn;
+    }
+    if host == selectors::PROVIDER_HOST {
+        let refused = title.contains(selectors::PROVIDER_ERROR_TITLE) || (filled && provider_form);
+        return if refused {
+            Ready::ProviderInvalid {
+                name: provider_name.to_owned(),
+            }
+        } else {
+            Ready::NeedsLogin
+        };
+    }
+    if selectors::LOGIN_HOSTS.contains(&host.as_str()) || host == GOOGLE_SIGN_IN {
+        return Ready::NeedsLogin;
+    }
+    invalid_url()
+}
+
+pub fn render_ready(r: &Ready) -> String {
+    match r {
+        Ready::Off => t!(
+            th: "ge_web ปิดอยู่ (route `/ge/v1` ไม่ได้เปิด): ตั้ง `[saengharness] ge_web = true`, `[ge_web] url` และ `[ge_web] provider_name` ใน config.toml แล้วรีสตาร์ทบอต".to_owned(),
+            en: "ge_web is off (the `/ge/v1` route is not mounted): set `[saengharness] ge_web = true`, `[ge_web] url` and `[ge_web] provider_name` in config.toml, then restart the bot".to_owned(),
+        ),
+        Ready::UrlInvalid { url } if url.is_empty() => t!(
+            th: "`[ge_web] url` ว่าง: ใส่ URL หน้าแรกของ Gemini Enterprise ใน config.toml แล้วรีสตาร์ทบอต".to_owned(),
+            en: "`[ge_web] url` is blank: set the Gemini Enterprise home URL in config.toml, then restart the bot".to_owned(),
+        ),
+        Ready::UrlInvalid { url } => t!(
+            th: format!("`[ge_web] url` ไม่ถูกต้อง: `{url}` ไม่ได้เปิดหน้า Gemini Enterprise หรือหน้าล็อกอิน แก้ใน config.toml แล้วรีสตาร์ทบอต"),
+            en: format!("`[ge_web] url` is invalid: `{url}` does not open Gemini Enterprise or its sign-in page. Fix it in config.toml, then restart the bot"),
+        ),
+        Ready::ProviderInvalid { name } => t!(
+            th: format!("provider name ไม่ถูกต้อง: Google Cloud ไม่รับ `{name}` (`[ge_web] provider_name`) แก้ใน config.toml แล้วรีสตาร์ทบอต"),
+            en: format!("The provider name is invalid: Google Cloud refused `{name}` (`[ge_web] provider_name`). Fix it in config.toml, then restart the bot"),
+        ),
+        Ready::NeedsLogin => t!(
+            th: "Gemini Enterprise ยังไม่ล็อกอิน: ล็อกอินใน Chrome ของบอตด้วยปุ่ม LINE หรือ Microsoft (Google ถูกปฏิเสธในหน้าต่างนี้)".to_owned(),
+            en: "Gemini Enterprise is signed out: log in in the bot's Chrome with the LINE or Microsoft button (Google is refused in that window)".to_owned(),
+        ),
+        Ready::SignedIn => t!(
+            th: "Gemini Enterprise ล็อกอินแล้วใน Chrome ของบอต".to_owned(),
+            en: "Gemini Enterprise is signed in in the bot's Chrome".to_owned(),
+        ),
+        Ready::Failed { step, cause } => t!(
+            th: format!("ตรวจ Gemini Enterprise ไม่สำเร็จ ({step}): {cause}"),
+            en: format!("Could not check Gemini Enterprise ({step}): {cause}"),
+        ),
+    }
+}
+
+/// `!ge login`'s reply: the readiness text plus the Chrome port when one runs.
+pub fn render_check(outcome: &Outcome, ready: &Ready) -> String {
+    let text = render_ready(ready);
+    match outcome {
+        Outcome::Attached { port, .. }
+        | Outcome::TabOpened { port }
+        | Outcome::Launched { port } => {
+            format!("{text}\n(Chrome port {port})")
+        }
+        _ => text,
+    }
+}
+
+/// A ge_web route error in an Anvil reply (design E): 401 signed out, 503 blank url, 404 route
+/// not mounted. `None` = not one of them (or not an error reply). Pure.
+pub fn route_error_ready(reply: &str) -> Option<Ready> {
+    // A 401 tags the run `auth`: the turn reply is already the key-rejected text for `ge_web`.
+    if crate::auth_alert::provider_of(reply) == Some(super::route::PROVIDER) {
+        return Some(Ready::NeedsLogin);
+    }
+    if !crate::kill_job::is_error_result(reply) {
+        return None;
+    }
+    if reply.contains(super::route::SIGNED_OUT) {
+        Some(Ready::NeedsLogin)
+    } else if reply.contains(super::route::BLANK_URL) {
+        Some(Ready::UrlInvalid { url: String::new() })
+    } else if reply.contains("Not Found") {
+        Some(Ready::Off)
+    } else {
+        None
+    }
+}
+
+/// [`route_error_ready`] as the owner-facing reply (stays an error result) + the `!ge login` hint.
+pub fn friendly_route_error(reply: &str) -> Option<String> {
+    let ready = route_error_ready(reply)?;
+    let hint = t!(
+        th: "ส่ง `!ge login` เพื่อตรวจและแก้",
+        en: "Send `!ge login` to check and fix it"
+    );
+    Some(format!("⚠️ {}\n{hint}", render_ready(&ready)))
+}
+
 /// One Discord reply for `!ge <arg>`.
 pub async fn command(arg: &str) -> String {
     let Some(ge) = installed() else {
-        return render_login(&Outcome::Off);
+        return render_ready(&Ready::Off);
     };
     match arg.trim().to_lowercase().as_str() {
-        "login" => render_login(&login(&ge).await),
+        "login" => {
+            let (ready, outcome) = check(&ge).await;
+            render_check(&outcome, &ready)
+        }
         "status" => render_status(&status(&ge).await),
         _ => "`!ge login` | `!ge status`".to_owned(),
     }
@@ -391,6 +553,233 @@ pub async fn login(ge: &Ge) -> Outcome {
             }
         }
     }
+}
+
+/// [`check`] on the installed state; nothing installed = [`Ready::Off`].
+pub async fn ready_now() -> Ready {
+    match installed() {
+        Some(ge) => check(&ge).await.0,
+        None => Ready::Off,
+    }
+}
+
+/// The Chrome port a login outcome left running.
+fn outcome_port(o: &Outcome) -> Option<u16> {
+    match o {
+        Outcome::Attached { port, .. }
+        | Outcome::TabOpened { port }
+        | Outcome::Launched { port } => Some(*port),
+        _ => None,
+    }
+}
+
+/// One `Runtime.evaluate`, value by JSON.
+async fn eval(cdp: &mut Cdp, expression: String) -> Result<Value, String> {
+    let r = cdp
+        .call(
+            "Runtime.evaluate",
+            json!({"expression": expression, "returnByValue": true}),
+            Duration::from_secs(5),
+        )
+        .await?;
+    if let Some(ex) = r.get("exceptionDetails") {
+        return Err(format!("script: {ex}"));
+    }
+    Ok(r.pointer("/result/value").cloned().unwrap_or(Value::Null))
+}
+
+/// `(href, title, provider form present, document complete)`; `None` = the page did not answer
+/// (mid-navigation).
+async fn page_state(cdp: &mut Cdp) -> Option<(String, String, bool, bool)> {
+    // silent-ok: a navigation in flight drops the context; the caller polls again
+    let v = eval(cdp, selectors::provider_state()).await.ok()?;
+    let s = |k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
+            // silent-ok: Option lookup, a missing field is an empty string
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let form = v.get("form").and_then(Value::as_bool).unwrap_or(false);
+    Some((s("href"), s("title"), form, s("ready") == "complete"))
+}
+
+/// Types `[ge_web] provider_name` into the `Provider Sign in` form and presses `Next`.
+async fn fill_provider(cdp: &mut Cdp, name: &str) -> Result<(), String> {
+    if eval(cdp, selectors::provider_focus()).await? != Value::Bool(true) {
+        return Err("provider input not found".into());
+    }
+    cdp.call(
+        "Input.insertText",
+        json!({"text": name}),
+        Duration::from_secs(5),
+    )
+    .await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    if eval(cdp, selectors::provider_next()).await? != Value::Bool(true) {
+        return Err("provider Next button not found".into());
+    }
+    Ok(())
+}
+
+fn ready_failed(step: &'static str, cause: String) -> Ready {
+    tracing::warn!(op = "ge_web.ready", step, cause = %cause);
+    Ready::Failed { step, cause }
+}
+
+/// The readiness check (`!ge login`, the thread-open check, the `Logged in` button): starts or
+/// finds the bot's Chrome like [`login`], waits for the GE tab, fills the provider name on the
+/// `Provider Sign in` page once, and classifies. DOM over CDP only; never reads cookies.
+pub async fn check(ge: &Ge) -> (Ready, Outcome) {
+    let cfg = &ge.config;
+    if !cfg.enabled {
+        return (Ready::Off, Outcome::Off);
+    }
+    if cfg.url.trim().is_empty() {
+        return (Ready::UrlInvalid { url: String::new() }, Outcome::BlankUrl);
+    }
+    // A turn holds the route: the tab is signed in, never touch it.
+    if ge.api.as_ref().is_some_and(|a| a.snapshot().busy) {
+        tracing::info!(
+            op = "ge_web.ready",
+            outcome = "signed_in",
+            reason = "route busy"
+        );
+        let (_, live) = probe(&ge.profile).await;
+        let outcome = live.map_or(Outcome::Off, |port| Outcome::Attached {
+            port,
+            tab: TabState::SignedIn,
+        });
+        return (Ready::SignedIn, outcome);
+    }
+    let outcome = login(ge).await;
+    let Some(port) = outcome_port(&outcome) else {
+        let ready = match &outcome {
+            Outcome::Failed { step, cause } => Ready::Failed {
+                step,
+                cause: cause.clone(),
+            },
+            _ => Ready::Off,
+        };
+        return (ready, outcome);
+    };
+    let ready = settle(ge, port).await;
+    (ready, outcome)
+}
+
+/// Polls the tabs until a GE or sign-in tab shows up and stays, then classifies it (with the
+/// provider fill on the `Provider Sign in` page).
+async fn settle(ge: &Ge, port: u16) -> Ready {
+    let cfg = &ge.config;
+    let deadline = tokio::time::Instant::now() + LOAD_WAIT;
+    // ponytail: "signed in" = the app host for 3 polls in a row (1 s), so a signed-out GE url
+    // that redirects a moment later is not taken as signed in; raise if redirects get slower.
+    let mut app_polls = 0;
+    let mut last_url = String::new();
+    loop {
+        let tabs = list_tabs(port).await;
+        let app = tabs
+            .iter()
+            .any(|(u, _)| classify_tab(u) == TabState::SignedIn);
+        app_polls = if app { app_polls + 1 } else { 0 };
+        if app_polls >= 3 {
+            tracing::info!(
+                op = "ge_web.ready",
+                outcome = "signed_in",
+                host = selectors::APP_HOST,
+                filled = false
+            );
+            return Ready::SignedIn;
+        }
+        let out = tabs
+            .iter()
+            .find(|(u, w)| classify_tab(u) == TabState::SignedOut && !w.is_empty());
+        if !app && let Some((_, ws)) = out {
+            return signed_out_tab(ge, ws, deadline).await;
+        }
+        if let Some((u, _)) = tabs
+            .iter()
+            .find(|(u, _)| !u.starts_with("about:") && !u.starts_with("chrome://") && !u.is_empty())
+        {
+            last_url.clone_from(u);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    // No GE or sign-in tab: the url went elsewhere (or a `chrome-error://` page).
+    let ready = classify_ready(
+        true,
+        &cfg.url,
+        &cfg.provider_name,
+        &last_url,
+        "",
+        false,
+        false,
+    );
+    tracing::info!(op = "ge_web.ready", outcome = ready.name(), host = ?host_of(&last_url), filled = false);
+    ready
+}
+
+/// A tab on a sign-in host: fill the provider name when the form shows, then classify.
+async fn signed_out_tab(ge: &Ge, ws: &str, deadline: tokio::time::Instant) -> Ready {
+    let cfg = &ge.config;
+    let mut cdp = match Cdp::connect(ws, Duration::from_secs(5)).await {
+        Ok(c) => c,
+        Err(e) => return ready_failed("connect", e),
+    };
+    let mut state = None;
+    while tokio::time::Instant::now() < deadline {
+        if let Some(s) = page_state(&mut cdp).await
+            && s.3
+        {
+            state = Some(s);
+            break;
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    let Some((href, title, form, _)) = state else {
+        return ready_failed(
+            "load",
+            format!("page not loaded within {} s", LOAD_WAIT.as_secs()),
+        );
+    };
+    let on_provider = host_of(&href).as_deref() == Some(selectors::PROVIDER_HOST);
+    let name = cfg.provider_name.trim();
+    if !(on_provider && form && !name.is_empty()) {
+        let ready = classify_ready(true, &cfg.url, name, &href, &title, form, false);
+        tracing::info!(op = "ge_web.ready", outcome = ready.name(), host = ?host_of(&href), filled = false);
+        return ready;
+    }
+    if let Err(e) = fill_provider(&mut cdp, name).await {
+        return ready_failed("fill_provider", e);
+    }
+    tracing::info!(
+        op = "ge_web.ready",
+        step = "provider_filled",
+        provider = name
+    );
+    let fill_deadline = tokio::time::Instant::now() + FILL_WAIT;
+    let (mut href, mut title, mut form) = (href, title, form);
+    loop {
+        tokio::time::sleep(POLL).await;
+        if let Some((h, t, f, done)) = page_state(&mut cdp).await {
+            let moved = host_of(&h).as_deref() != Some(selectors::PROVIDER_HOST)
+                || t.contains(selectors::PROVIDER_ERROR_TITLE)
+                || !f;
+            (href, title, form) = (h, t, f);
+            if moved && done {
+                break;
+            }
+        }
+        if tokio::time::Instant::now() >= fill_deadline {
+            break;
+        }
+    }
+    let ready = classify_ready(true, &cfg.url, name, &href, &title, form, true);
+    tracing::info!(op = "ge_web.ready", outcome = ready.name(), host = ?host_of(&href), filled = true);
+    ready
 }
 
 async fn read_model(ws_url: &str) -> Option<String> {

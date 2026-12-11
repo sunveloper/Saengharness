@@ -177,6 +177,12 @@ pub trait RunBackend: Send + Sync {
         let _ = (backend, channel_id);
         String::new()
     }
+    /// `JobControl::new_thread_on_ge_web`.
+    fn new_thread_on_ge_web(&self, backend: &str, channel_id: u64) -> bool {
+        // silent-ok: unused default-method parameters, not an error
+        let _ = (backend, channel_id);
+        false
+    }
     /// The curated memory turn hooks (`memory_ui`); `None` = no memory hooks.
     fn memory(&self) -> Option<Arc<MemoryUi>> {
         None
@@ -429,6 +435,9 @@ impl RunBackend for Backends {
     }
     fn ping_new_thread(&self, backend: &str, channel_id: u64) -> String {
         Backends::ping_new_thread(self, backend, channel_id)
+    }
+    fn new_thread_on_ge_web(&self, backend: &str, channel_id: u64) -> bool {
+        Backends::new_thread_on_ge_web(self, backend, channel_id)
     }
     fn memory(&self) -> Option<Arc<MemoryUi>> {
         Backends::memory(self)
@@ -5507,6 +5516,9 @@ impl JobControl for Jobs {
     }
     fn ping_new_thread(&self, backend: &str, channel: u64) -> String {
         self.p.backend.ping_new_thread(backend, channel)
+    }
+    fn new_thread_on_ge_web(&self, backend: &str, channel: u64) -> bool {
+        self.p.backend.new_thread_on_ge_web(backend, channel)
     }
 }
 

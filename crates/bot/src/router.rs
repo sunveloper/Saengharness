@@ -6,6 +6,7 @@
 
 mod agy_login;
 mod clicks;
+mod ge_login;
 mod held;
 mod login;
 
@@ -342,6 +343,7 @@ impl Router {
             }
             Some(crate::self_repair::KIND) => self.repair(click).await,
             Some(crate::agy::login::KIND) => self.agy_login(click).await,
+            Some(crate::ge_web::login_card::KIND) => self.ge_login(click).await,
             Some(crate::bsk_setup::KIND) => {
                 let setup = self.commands.as_ref().and_then(|c| c.bsk.clone());
                 crate::bsk_setup::click(setup, &self.queue, click).await

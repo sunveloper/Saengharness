@@ -452,6 +452,19 @@ impl Backends {
             .is_some_and(|url| crate::ge_web::route::serves(&resolved.provider.base_url, url))
     }
 
+    /// Whether a new thread off `channel_id` on `backend` resolves to the ge-web provider (the
+    /// thread-open readiness check, docs/ge-web.md#thread-open-check).
+    pub fn new_thread_on_ge_web(&self, backend: &str, channel_id: u64) -> bool {
+        match self.d.models.backend_profile(backend, None) {
+            Some(Ok(r)) => self.on_ge_web(&r),
+            Some(Err(error)) => {
+                tracing::warn!(op = "ge_web.ready", channel = channel_id, backend, %error, next = "no GE check", "backend: new thread profile unresolved");
+                false
+            }
+            None => false,
+        }
+    }
+
     /// Whether the turn reaches a local endpoint: it gets the thread key (`profile_env`).
     fn on_own_api(&self, resolved: &crate::profiles::Resolved) -> bool {
         self.on_cc_api(resolved)

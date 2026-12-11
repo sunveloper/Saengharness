@@ -994,6 +994,21 @@ impl Bot {
             if let Some(commands) = commands {
                 router = router.with_commands(commands);
             }
+            // The GE `Logged in` card re-runs the message it held (docs/ge-web.md#thread-open-check).
+            let reopen_me = me.clone();
+            dispatcher = dispatcher.with_reopen(Arc::new(move |message| {
+                let me = reopen_me.clone();
+                Box::pin(async move {
+                    match me.upgrade() {
+                        Some(bot) => bot.dispatcher.reopen(message).await,
+                        None => tracing::warn!(
+                            op = "ge_web.open_check",
+                            reason = "bot gone",
+                            "gateway: held message dropped"
+                        ),
+                    }
+                })
+            }));
             Self {
                 settings,
                 out,
