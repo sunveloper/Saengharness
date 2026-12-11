@@ -487,6 +487,11 @@ base_branch = "main"
 # parent (a failed parent's edits are dropped), one sync-docs commit, one merge and one push.
 # false = one run (thread, branch, merge) per parent.
 batch_parents = true
+# docs/designs/work-sprint-one-thread.md: `!work now` ▶️ Run all / ▶️ Resume runs every open approval
+# card as ONE parent batch (like batch_parents): one thread, one branch with a commit per parent, one
+# merge commit that every card links; a failed card is dropped, the others merge; ⏹ stops before the
+# next parent. false = one run (thread, branch, merge) per card, stopping at the first failed card.
+batch_sprint_one_thread = true
 branch_date_format = "%Y%m%d"
 branch_default_type = "feature"
 branch_format = "{type}/{ticket}-{date}{seq}"

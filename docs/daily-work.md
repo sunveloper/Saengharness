@@ -178,7 +178,22 @@ leaves it alone (owner 2026-11-20).
     (`stopped`, `stop_reason`, summary with ▶️ Resume, one main line `⏸ <sprint>: หยุดรันทั้งหมดที่
     WI #P — <reason> · <#thread>`); later cards stay `open`. ⏹: `running -> stopping`, the running
     card finishes. `recover`: `running|stopping` -> `stopped` (`bot restarted`), repainted. Tests
-    `daily_work::batch_*`.
+    `    daily_work::batch_*`.
+  One-thread mode (`[azdo] batch_sprint_one_thread` / `AZDO_BATCH_SPRINT_ONE_THREAD`, default true,
+  [design](designs/work-sprint-one-thread.md)): `run_batch` holds `poll_lock` once and calls
+  `run_batch_one_thread`: per `open` card `approval_cas(open -> approved)` + `Work::approval_run`
+  (the read half of `run_approval`: parent + not-Done children, `restart_row`, comments,
+  `GroupEdit` with the ✏️ edit; a read failure puts the card back to `open` and lists it), then ONE
+  `run_parent_batch(runs, "sprint", Some(stop))` (step 3b: one thread, one branch, a commit per
+  parent, one `--no-ff` merge, one wrapper commit). `stop` reads the batch row before each parent
+  (`status != running`): the current parent finishes, later parents are not started (their card goes
+  back to `open`, ▶️ Resume runs them), committed ones still merge. Per card `batch_outcome` on its
+  child rows: a failed/parked card is dropped (listed in the main-channel summary
+  `✅ <sprint>: k/n cards merged in one thread · <#thread>` with `⚠️ Not merged: <reason>`), the
+  batch ends `done`; `stopped` only on ⏹ or when no card committed. Key false = the per-card loop
+  above, unchanged. Tests `daily_work::batch::one_thread_*`; the per-card tests use
+  `per_card_cfg` (key false).
+
 - The automatic loop keeps its rule: `AZDO_AUTO_STATES` only, `AZDO_AUTO_CREATOR`, one run per
   `rev`. D4: it skips a target on an `open` approval card (`Store::open_approval_children`, INFO
   `work: card skipped` reason `pending owner approval`) or whose row has a `group_id` (reason
@@ -222,6 +237,9 @@ leaves it alone (owner 2026-11-20).
    when 2+ parents are ready after rank and the cap, `auto_groups` builds one `Run` per parent
    (`Work::auto_targets`, same rows as `work_parent`) and calls `Work::run_parent_batch` instead of
    one `run_group` each; one parent = plain `run_group`; key off = one `run_group` per parent.
+   Signature `run_parent_batch(runs, source, stop)`: `source` (`auto` | `sprint`) is a log field;
+   `stop` (None for the poll) is polled before each parent and returns the never-started parents.
+   The `!work now` sprint batch calls it too (one-thread mode, see the sprint batch bullet).
    Steps: one `sync_workspace`; one thread `[WI-<P1> +<n-1>][<backend>]` (`thread_of(head, ids,
    title)`), every row `thread_id` = it, `group_id` = its own parent; `cut_branch` once from
    `origin/<base>` named from P1 (clean-tree check first). Per parent in rank order (INFO `work:
@@ -640,6 +658,9 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   false = the thread stays and gets the Done line.
 - `batch_parents` default true (W18): one automatic poll's 2+ parents run as one batch (step 3b:
   one thread, session, branch, merge, push); false = one run per parent.
+- `batch_sprint_one_thread` default true: `!work now` ▶️ Run all / Resume runs every open approval
+  card through one `run_parent_batch` (step 3b; one thread, one merge commit); false = one
+  `run_approval` per card, stopping at the first failed card.
 - `poll_seconds` 300 (60..86400); `max_cards_per_poll` 2 (1..20; caps parents per automatic poll,
   W17); `settle_seconds` 600
   (0..3600); `settle_max_seconds` 1800 (60..7200); `autostart` true.

@@ -1,6 +1,6 @@
 # Run a whole sprint in one thread and one merge (`!work now` ▶️ Run all)
 
-Owner 2026-12-11. Status: proposed (revision 3: D2 = A fixed by D2b; step 4 dropped; wrapper commit noted).
+Owner 2026-12-11. Status: approved (rev 3, D2 = A) and built 2026-12-11 (`[azdo] batch_sprint_one_thread`).
 
 ## Problem
 `▶️ รันทั้งหมด (<sprint>)` ([work-sprint-batch](work-sprint-batch.md)) runs each approval card

@@ -56,6 +56,11 @@ fail + stop button, D multi-select, E one group run): the owner chose C.
 - `⏹` click: CAS `running -> stopping`, summary shows `⏹ stopping after WI #<current>`.
 - A deploy gate wait is not a failure: `deploying` counts as clean (CI is checked asynchronously).
 
+### One-thread mode (2026-12-11, [work-sprint-one-thread](work-sprint-one-thread.md))
+With `[azdo] batch_sprint_one_thread = true` (default) the loop above is replaced: all `open` cards
+run as one `run_parent_batch` (one thread, one branch, one merge commit); a failed card is dropped
+instead of stopping the batch, ⏹ stops before the next parent. `false` = the per-card loop above.
+
 ### Restart (`recover`)
 - `running`/`stopping` batches -> `stopped` with reason `bot restarted`. The interrupted card is
   already failed by today's recover. The summary is repainted with `▶️ Resume`.

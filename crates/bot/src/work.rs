@@ -222,6 +222,8 @@ pub struct Config {
     pub sync_wrapper_repos: bool,
     /// docs/designs/work-wrapper-commit.md: commit + push the card's wrapper files after the merge.
     pub commit_wrapper: bool,
+    /// docs/designs/work-sprint-one-thread.md: the sprint batch runs every card as one parent batch.
+    pub batch_sprint_one_thread: bool,
     pub work_hours: String,
     /// Monday = 0.
     pub work_days: Vec<u32>,
@@ -331,6 +333,7 @@ impl Config {
             auto_answer: s.bool(keys::AZDO_AUTO_ANSWER),
             sync_wrapper_repos: s.bool(keys::AZDO_SYNC_WRAPPER_REPOS),
             commit_wrapper: s.bool(keys::AZDO_COMMIT_WRAPPER),
+            batch_sprint_one_thread: s.bool(keys::AZDO_BATCH_SPRINT_ONE_THREAD),
             commit_subject_format: text(keys::AZDO_COMMIT_SUBJECT_FORMAT),
             commit_fix_rounds: int(keys::AZDO_COMMIT_FIX_ROUNDS, 0, 3),
             conflict_fix_rounds: int(keys::AZDO_CONFLICT_FIX_ROUNDS, 0, 3),
@@ -1441,6 +1444,23 @@ struct GroupEdit {
     approval: i64,
     title: Option<String>,
     instructions: Option<String>,
+}
+
+/// An approved card read and restarted by [`Work::approval_run`], ready to become a [`Run`].
+struct Prepared {
+    parent: WorkItem,
+    comments: Vec<Comment>,
+    targets: Vec<Target>,
+    edit: GroupEdit,
+    synced: Option<Vec<git::SyncReport>>,
+}
+
+/// Why [`Work::approval_run`] has nothing to run (the card is repainted already).
+enum ApprovalSkip {
+    /// AzDO unreadable (the text): the card is `open` again.
+    Reopened(String),
+    /// Every child is Done: the card is `empty`.
+    Empty,
 }
 
 /// What [`Work::run`] works on. One card: `head` = the card, `parent` its parent, one target.
@@ -3553,7 +3573,7 @@ impl Work {
                 })
                 .collect();
             worked = runs.len();
-            self.run_parent_batch(runs).await;
+            self.run_parent_batch(runs, "auto", None).await;
         } else {
             for (parent, kids) in &ready {
                 self.work_parent(parent, kids).await;
@@ -4353,15 +4373,23 @@ impl Work {
     /// dropped ([`git::discard_uncommitted`]) and its rows stay failed / parked. Then one
     /// sync-docs commit, one merge with every committed parent's mention line, one push, and
     /// [`Self::land`] per committed parent with the one tip sha and merge sha.
-    async fn run_parent_batch(&self, runs: Vec<Run<'_>>) {
+    /// `source` (`auto` | `sprint`) only names the caller in logs. `stop` is polled before each
+    /// parent starts (the sprint batch's ⏹): true = this and later parents are not started, the
+    /// committed ones still merge. Returns the parent ids that were never started.
+    async fn run_parent_batch(
+        &self,
+        runs: Vec<Run<'_>>,
+        source: &str,
+        stop: Option<&(dyn Fn() -> bool + Sync)>,
+    ) -> Vec<i64> {
         let Some(first) = runs.first() else {
-            return;
+            return Vec::new();
         };
         let head = first.head;
         let p1 = head.id;
         let parents: Vec<i64> = runs.iter().map(|r| r.head.id).collect();
         let all: Vec<i64> = runs.iter().flat_map(Run::ids).collect();
-        tracing::info!(parents = ?parents, targets = ?all, source = "auto", "work: parent batch start");
+        tracing::info!(parents = ?parents, targets = ?all, source, "work: parent batch start");
         let since = wrapper::now_nanos();
         let sync = self.sync_workspace(p1).await;
         for run in &runs {
@@ -4371,7 +4399,8 @@ impl Work {
         }
         let name = format!("WI-{p1} +{}", runs.len() - 1);
         let Some(thread) = self.thread_of(head, &all, &name).await else {
-            return self.fail_all(&all, "could not open a Discord thread");
+            self.fail_all(&all, "could not open a Discord thread");
+            return Vec::new();
         };
         if !sync.is_empty() {
             let cells: Vec<String> = sync.iter().map(git::SyncReport::cell).collect();
@@ -4379,14 +4408,20 @@ impl Work {
                 .await;
         }
         let Some(branch_name) = self.cut_branch(head, &first.title(), thread, &all).await else {
-            return;
+            return Vec::new();
         };
         let repo = self.cfg.repo_path.clone();
         // (run index, commit sha) of every parent committed on the branch, in order.
         let mut committed: Vec<(usize, String)> = Vec::new();
         let mut dropped: Vec<i64> = Vec::new();
+        let mut unstarted: Vec<i64> = Vec::new();
         for (k, run) in runs.iter().enumerate() {
             let pid = run.head.id;
+            if stop.is_some_and(|s| s()) {
+                unstarted = runs[k..].iter().map(|r| r.head.id).collect();
+                tracing::info!(parent = pid, k = k + 1, n = runs.len(), unstarted = ?unstarted, "work: parent batch stopped by owner");
+                break;
+            }
             let title = run.title();
             tracing::info!(parent = pid, k = k + 1, n = runs.len(), branch = %branch_name, "work: parent batch parent");
             let earlier: Vec<i64> = committed.iter().map(|(i, _)| runs[*i].head.id).collect();
@@ -4442,7 +4477,7 @@ impl Work {
                 ),
             )
             .await;
-            return;
+            return unstarted;
         };
         let done: Vec<&Run<'_>> = committed.iter().map(|(i, _)| &runs[*i]).collect();
         let ids: Vec<i64> = done.iter().flat_map(|r| r.ids()).collect();
@@ -4462,7 +4497,7 @@ impl Work {
             .push_and_merge(p1, thread, &ids, &branch_name, &trailer)
             .await
         else {
-            return;
+            return unstarted;
         };
         let mut moved: Vec<i64> = Vec::new();
         for run in &done {
@@ -4503,6 +4538,7 @@ impl Work {
             self.say_not_reviewed(thread, &ids, &moved).await;
         }
         tracing::info!(parents = ?parents, merged = ?done.iter().map(|r| r.head.id).collect::<Vec<_>>(), dropped = ?dropped, sha = %tip, merge = %merge_full, branch = %branch_name, "work: parent batch done");
+        unstarted
     }
 
     /// The batch's one sync-docs turn after its last parent, committed as `docs: sync docs (WI
@@ -6314,7 +6350,10 @@ impl Work {
             return;
         };
         let n = batch.approval_ids.len();
-        tracing::info!(batch = id, sprint = %batch.sprint_path, n, "work: batch start");
+        tracing::info!(batch = id, sprint = %batch.sprint_path, n, one_thread = self.cfg.batch_sprint_one_thread, "work: batch start");
+        if self.cfg.batch_sprint_one_thread {
+            return self.run_batch_one_thread(id, &batch).await;
+        }
         for (k, &aid) in batch.approval_ids.iter().enumerate() {
             let Some(now) = self.store.batch(id) else {
                 tracing::error!(batch = id, next = "loop ends", "work: batch row unreadable");
@@ -6386,6 +6425,135 @@ impl Work {
             .map_or(0, |b| self.batch_progress(&b).1);
         tracing::info!(batch = id, sprint = %batch.sprint_path, k = ran, n, stored = done, "work: batch done");
         self.repaint_batch(id).await;
+    }
+
+    /// `[azdo] batch_sprint_one_thread` (docs/designs/work-sprint-one-thread.md): every still-`open`
+    /// card becomes one [`Run`] and all of them go through one [`Self::run_parent_batch`]: one
+    /// thread, one branch, one merge commit. A failed card is dropped, the rest merge; ⏹ is polled
+    /// between parents. Ends `done` (with the dropped list) or `stopped` (⏹, or nothing committed).
+    /// The caller (`run_batch`) holds the `work-card` busy mark.
+    async fn run_batch_one_thread(&self, id: i64, batch: &approval::Batch) {
+        let _guard = self.poll_lock.lock().await;
+        let n = batch.approval_ids.len();
+        let started = now_ts();
+        // (approval, prepared card) in card order; `lost` = cards left out with the reason.
+        let mut cards: Vec<(Approval, Prepared)> = Vec::new();
+        let mut lost: Vec<String> = Vec::new();
+        for &aid in &batch.approval_ids {
+            let Some(row) = self.store.approval(aid) else {
+                tracing::warn!(
+                    batch = id,
+                    approval = aid,
+                    reason = "approval row missing",
+                    "work: batch card skipped"
+                );
+                continue;
+            };
+            if row.status != approval::OPEN
+                || !self
+                    .store
+                    .approval_cas(aid, approval::OPEN, approval::APPROVED)
+            {
+                tracing::info!(batch = id, approval = aid, parent = row.parent_id, status = %row.status, reason = "not open", "work: batch card skipped");
+                continue;
+            }
+            self.repaint_card(&row, approval::APPROVED).await;
+            if let Err(e) = self.store.set_batch_current(id, aid) {
+                tracing::error!(batch = id, approval = aid, error = %e, next = "progress shows the previous card", "work: batch row write failed");
+            }
+            match self.approval_run(&row, false).await {
+                Ok(prepared) => cards.push((row, prepared)),
+                Err(ApprovalSkip::Reopened(e)) => {
+                    lost.push(format!(
+                        "WI #{} could not read Azure DevOps: {e}",
+                        row.parent_id
+                    ));
+                }
+                Err(ApprovalSkip::Empty) => {}
+            }
+        }
+        self.repaint_batch(id).await;
+        let stop = || {
+            self.store
+                .batch(id)
+                .is_none_or(|b| b.status != approval::RUNNING)
+        };
+        let runs: Vec<Run<'_>> = cards
+            .iter()
+            .map(|(_, p)| Run {
+                head: &p.parent,
+                parent: None,
+                parent_comments: &p.comments,
+                targets: p.targets.clone(),
+                owner_answer: None,
+                group: Some(p.edit.clone()),
+                synced: None,
+            })
+            .collect();
+        tracing::info!(
+            batch = id,
+            cards = cards.len(),
+            lost = lost.len(),
+            n,
+            "work: batch one thread"
+        );
+        let unstarted = self.run_parent_batch(runs, "sprint", Some(&stop)).await;
+        // Cards never started go back to `open`: ▶️ Resume runs them.
+        for (row, p) in &cards {
+            if unstarted.contains(&p.parent.id)
+                && self
+                    .store
+                    .approval_cas(row.id, approval::APPROVED, approval::OPEN)
+            {
+                self.repaint_card(row, approval::OPEN).await;
+            }
+        }
+        let (mut merged, mut thread) = (0usize, None);
+        for (row, p) in &cards {
+            if unstarted.contains(&p.parent.id) {
+                continue;
+            }
+            let rows: Vec<Row> = row
+                .child_ids
+                .iter()
+                .filter(|c| self.store.updated_at(**c).is_some_and(|t| t >= started))
+                .filter_map(|c| self.store.get(*c))
+                .collect();
+            thread = thread.or_else(|| rows.iter().find_map(|r| r.thread_id));
+            match batch_outcome(&rows) {
+                BatchOutcome::Clean => merged += 1,
+                BatchOutcome::Failed(reason) | BatchOutcome::Parked(reason) => lost.push(reason),
+            }
+        }
+        tracing::info!(batch = id, merged, lost = ?lost, unstarted = ?unstarted, "work: batch one thread done");
+        if !unstarted.is_empty() {
+            return self.stop_batch(id, "stopped by owner", thread).await;
+        }
+        if merged == 0 {
+            let reason = lost
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "nothing committed".into());
+            return self.stop_batch(id, &reason, thread).await;
+        }
+        let done = [approval::RUNNING, approval::STOPPING]
+            .iter()
+            .any(|from| self.store.batch_cas(id, from, approval::FINISHED, None));
+        tracing::info!(batch = id, sprint = %batch.sprint_path, k = merged, n, stored = done, "work: batch done");
+        self.repaint_batch(id).await;
+        let Some(main) = self.main else { return };
+        let link = thread.map(|t| format!(" · <#{t}>")).unwrap_or_default(); // silent-ok: None = no thread opened, no link shown
+        let mut text = t!(
+            th: format!("✅ {}: รวมเป็น merge เดียว {merged}/{n} การ์ด{link}", batch.sprint_name),
+            en: format!("✅ {}: {merged}/{n} cards merged in one thread{link}", batch.sprint_name)
+        );
+        for reason in &lost {
+            text.push_str(&t!(
+                th: format!("\n⚠️ ไม่ได้ merge: {reason}"),
+                en: format!("\n⚠️ Not merged: {reason}")
+            ));
+        }
+        self.say(main, &text).await;
     }
 
     /// Stop = `running|stopping -> stopped` with `reason`, the summary repainted with ▶️ Resume and
@@ -6568,6 +6736,19 @@ impl Work {
         let _guard = self.poll_lock.lock().await;
         // Held as long as poll_lock: update swap / idle restart wait (WI-403794, 2026-12-11).
         let _busy = common::busy::hold("work-card");
+        // silent-ok: approval_run logs and repaints every skip itself
+        if let Ok(p) = self.approval_run(&row, true).await {
+            self.run_group(&p.parent, &p.comments, p.targets, None, p.edit, p.synced)
+                .await;
+        }
+    }
+
+    /// The read half of an approved card (caller holds `poll_lock`; the row is `approved`):
+    /// parent + not-Done children from AzDO, rows restarted in the group, comments and the
+    /// owner's edit. `sync` runs the workspace sync first (G4 step 1); the sprint one-thread run
+    /// syncs once itself. Err = nothing to run, the card is already repainted: `Reopened` (read
+    /// failed, `open` again) or `Empty` (every child Done).
+    async fn approval_run(&self, row: &Approval, sync: bool) -> Result<Prepared, ApprovalSkip> {
         let mut ids = vec![row.parent_id];
         ids.extend(row.child_ids.iter().copied());
         let read = match self.azdo.fetch_by_ids(&ids).await {
@@ -6597,7 +6778,7 @@ impl Work {
                         en: format!("❌ WI #{}: could not read Azure DevOps — nothing started, press ✅ again: {e}", row.parent_id)
                     )).await;
                 }
-                return;
+                return Err(ApprovalSkip::Reopened(e));
             }
         };
         let mut targets: Vec<WorkItem> = items
@@ -6617,10 +6798,15 @@ impl Work {
                 stored,
                 "work: group start"
             );
-            return self.repaint_card(&row, approval::EMPTY).await;
+            self.repaint_card(row, approval::EMPTY).await;
+            return Err(ApprovalSkip::Empty);
         }
         // G4: step 1 workspace sync, then step 2 the row restarts.
-        let synced = self.sync_workspace(row.parent_id).await;
+        let synced = if sync {
+            Some(self.sync_workspace(row.parent_id).await)
+        } else {
+            None
+        };
         for item in &targets {
             self.restart_row(item, row.parent_id);
         }
@@ -6643,8 +6829,13 @@ impl Work {
             title: row.title.clone(),
             instructions: row.instructions.clone(),
         };
-        self.run_group(&parent, &parent_comments, run, None, edit, Some(synced))
-            .await;
+        Ok(Prepared {
+            parent,
+            comments: parent_comments,
+            targets: run,
+            edit,
+            synced,
+        })
     }
 
     /// A later round of a group (Impediment fix, owner answer): reads the parent `group` (the

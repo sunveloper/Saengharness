@@ -8408,6 +8408,12 @@ async fn batch_summary_per_sprint_follows_its_cards_in_sprint_order() {
     );
 }
 
+/// The sprint batch in per-card mode (`batch_sprint_one_thread = false`): these tests drive one
+/// `run_approval` per card; the one-thread mode has its own tests in `mod batch`.
+fn per_card_cfg(url: &str, repo: &Path) -> Config {
+    auto_cfg_more(url, repo, &[("AZDO_BATCH_SPRINT_ONE_THREAD", "false")])
+}
+
 /// Three solo cards 60, 61, 62 in one sprint (the pinned `Proj\Sprint 1`).
 fn batch_board() -> Board {
     Board {
@@ -8477,7 +8483,7 @@ async fn batch_run_all_runs_every_card_in_order() {
     let (_tmp, clone) = repo();
     let fake = server(batch_board());
     let host = batch_host(&clone, None, None, |_| {});
-    let r = rig(auto_cfg(&fake.url, &clone), host.clone());
+    let r = rig(per_card_cfg(&fake.url, &clone), host.clone());
     work_now(&r).await;
     assert_eq!(r.store.batch(1).unwrap().approval_ids, [1, 2, 3]);
     run_all(&r, "run").await;
@@ -8508,7 +8514,7 @@ async fn batch_failed_card_stops_and_later_cards_stay_open() {
     let (_tmp, clone) = repo();
     let fake = server(batch_board());
     let host = batch_host(&clone, Some(61), None, |_| {});
-    let r = rig(auto_cfg(&fake.url, &clone), host.clone());
+    let r = rig(per_card_cfg(&fake.url, &clone), host.clone());
     work_now(&r).await;
     run_all(&r, "run").await;
     assert_eq!(batch_turns(&host), [60, 61]);
@@ -8536,7 +8542,7 @@ async fn batch_failed_card_stops_and_later_cards_stay_open() {
 async fn batch_parked_card_stops_the_batch() {
     let (_tmp, clone) = repo();
     let fake = server(batch_board());
-    let mut cfg = auto_cfg(&fake.url, &clone);
+    let mut cfg = per_card_cfg(&fake.url, &clone);
     cfg.auto_answer = false;
     let host = batch_host(&clone, None, Some(60), |_| {});
     let r = rig(cfg, host.clone());
@@ -8563,7 +8569,7 @@ async fn batch_stop_mid_run_stops_after_the_current_card() {
     let host = batch_host(&clone, None, None, move |_| {
         seen.batch_cas(1, "running", "stopping", None);
     });
-    let r = rig_on(auto_cfg(&fake.url, &clone), host.clone(), store, tmp);
+    let r = rig_on(per_card_cfg(&fake.url, &clone), host.clone(), store, tmp);
     work_now(&r).await;
     run_all(&r, "run").await;
     assert_eq!(batch_turns(&host), [60]);
@@ -8600,7 +8606,7 @@ async fn batch_stop_click_marks_a_running_batch_stopping() {
 async fn batch_resume_runs_only_the_remaining_open_cards() {
     let (_tmp, clone) = repo();
     let fake = server(batch_board());
-    let mut cfg = auto_cfg(&fake.url, &clone);
+    let mut cfg = per_card_cfg(&fake.url, &clone);
     cfg.auto_answer = false;
     let host = batch_host(&clone, None, Some(61), |_| {});
     let r = rig(cfg, host.clone());
@@ -8620,7 +8626,7 @@ async fn batch_skips_a_card_rejected_by_hand() {
     let (_tmp, clone) = repo();
     let fake = server(batch_board());
     let host = batch_host(&clone, None, None, |_| {});
-    let r = rig(auto_cfg(&fake.url, &clone), host.clone());
+    let r = rig(per_card_cfg(&fake.url, &clone), host.clone());
     work_now(&r).await;
     r.work
         .click(work_click("reject", 2, card_message(&r, 2), &[]))
@@ -8989,5 +8995,135 @@ mod wrapper {
             discord,
             _tmp: stmp,
         }
+    }
+}
+
+/// docs/designs/work-sprint-one-thread.md: the sprint batch as one parent batch.
+mod batch {
+    use super::*;
+
+    /// Parents 7 and 8 (children 42, 52) approved as cards 1 and 2 of one sprint batch.
+    async fn rig_two(clone: &Path, fake: &FakeAzdo, host: Arc<Host>, more: &[(&str, &str)]) -> Rig {
+        let cfg = auto_cfg_more(&fake.url, clone, more);
+        let r = rig(cfg, host);
+        work_now(&r).await;
+        assert_eq!(r.store.batch(1).unwrap().approval_ids, [1, 2]);
+        r
+    }
+
+    #[tokio::test]
+    async fn one_thread_two_cards_one_merge() {
+        let (_tmp, clone) = repo();
+        let fake = link_server(two_parents(), None);
+        let host = parents_batch_host(&clone, &[]);
+        let r = rig_two(&clone, &fake, host, &[]).await;
+        run_all(&r, "run").await;
+        let threads = r.discord.lock().opened_threads.clone();
+        assert_eq!(threads.len(), 1, "one thread: {threads:?}");
+        assert!(threads[0].1.starts_with("[WI-7 +1]"), "{threads:?}");
+        assert_eq!(merges_on_main(&clone), 1, "one merge commit");
+        let merge_sha = git(&clone, &["rev-parse", "origin/main"]).trim().to_owned();
+        let links = artifact_links(&fake);
+        for id in [7, 42, 8, 52] {
+            assert!(links.iter().any(|(i, _)| *i == id), "{links:?}");
+        }
+        assert!(
+            links.iter().all(|(_, u)| u.ends_with(&merge_sha)),
+            "{links:?}"
+        );
+        for id in [42, 52] {
+            assert_eq!(r.store.get(id).unwrap().status, work::CODES_REVIEW);
+        }
+        assert_eq!(r.store.get(42).unwrap().sha, r.store.get(52).unwrap().sha);
+        let b = r.store.batch(1).unwrap();
+        assert_eq!(b.status, "done");
+        assert!(r.texts().contains("2/2"), "{}", r.texts());
+    }
+
+    #[tokio::test]
+    async fn one_thread_failed_card_dropped_other_merges() {
+        let (_tmp, clone) = repo();
+        let fake = server(two_parents());
+        let host = parents_batch_host(&clone, &[8]);
+        let r = rig_two(&clone, &fake, host, &[]).await;
+        run_all(&r, "run").await;
+        assert_eq!(r.store.get(42).unwrap().status, work::CODES_REVIEW);
+        assert_eq!(r.store.get(52).unwrap().status, work::FAILED);
+        assert_eq!(merges_on_main(&clone), 1);
+        let files = git(&clone, &["ls-tree", "-r", "--name-only", "origin/main"]);
+        assert!(files.contains("apps/api/p7.txt") && !files.contains("apps/api/p8.txt"));
+        let b = r.store.batch(1).unwrap();
+        assert_eq!(b.status, "done", "{b:?}");
+        assert!(r.texts().contains("WI #52 failed"), "{}", r.texts());
+        assert!(r.texts().contains("1/2"), "{}", r.texts());
+    }
+
+    #[tokio::test]
+    async fn one_thread_stop_after_first_parent() {
+        let (_tmp, clone) = repo();
+        let fake = server(two_parents());
+        let (tmp, store) = store();
+        let seen = store.clone();
+        let dir = clone.clone();
+        // ⏹ pressed while parent 7's turn runs.
+        let host = Host::new(move |prompt, _| {
+            seen.batch_cas(1, "running", "stopping", None);
+            if prompt != common::rule_hook::sync_docs::PROMPT {
+                let pid = if prompt.contains("(WI #7)") { 7 } else { 8 };
+                std::fs::write(dir.join(format!("apps/api/p{pid}.txt")), "code\n").unwrap();
+            }
+            "done".into()
+        });
+        let r = rig_on(auto_cfg(&fake.url, &clone), host.clone(), store, tmp);
+        work_now(&r).await;
+        run_all(&r, "run").await;
+        assert_eq!(impl_prompts(&host).len(), 1, "parent 8 never started");
+        assert_eq!(
+            merges_on_main(&clone),
+            1,
+            "the committed parent still merges"
+        );
+        assert_eq!(r.store.get(42).unwrap().status, work::CODES_REVIEW);
+        let b = r.store.batch(1).unwrap();
+        assert_eq!(
+            (b.status.as_str(), b.stop_reason.as_deref()),
+            ("stopped", Some("stopped by owner"))
+        );
+        assert_eq!(r.store.approval(1).unwrap().status, "approved");
+        assert_eq!(r.store.approval(2).unwrap().status, "open", "resumable");
+    }
+
+    #[tokio::test]
+    async fn one_thread_key_off_keeps_per_card_runs() {
+        let (_tmp, clone) = repo();
+        let fake = server(two_parents());
+        let host = parents_batch_host(&clone, &[]);
+        let r = rig_two(
+            &clone,
+            &fake,
+            host,
+            &[("AZDO_BATCH_SPRINT_ONE_THREAD", "false")],
+        )
+        .await;
+        run_all(&r, "run").await;
+        assert_eq!(r.discord.lock().opened_threads.len(), 2, "two threads");
+        assert_eq!(merges_on_main(&clone), 2, "one merge per card");
+    }
+
+    /// A ✏️ edit reaches only its own parent's prompt.
+    #[tokio::test]
+    async fn one_thread_edit_reaches_only_its_parent() {
+        let (_tmp, clone) = repo();
+        let fake = server(two_parents());
+        let host = parents_batch_host(&clone, &[]);
+        let r = rig_two(&clone, &fake, host.clone(), &[]).await;
+        r.store
+            .set_approval_edit(2, None, Some("ONLY-FOR-EIGHT"))
+            .unwrap();
+        run_all(&r, "run").await;
+        let prompts = impl_prompts(&host);
+        assert_eq!(prompts.len(), 2, "{prompts:?}");
+        assert!(!prompts[0].contains("ONLY-FOR-EIGHT"), "{}", prompts[0]);
+        assert!(prompts[1].contains("ONLY-FOR-EIGHT"), "{}", prompts[1]);
     }
 }
