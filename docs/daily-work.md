@@ -800,6 +800,16 @@ one but `open` is final for a click (it repaints the stored status + `ℹ️ ต
   without upstream only fetches (`origin/*` moves, the tree does not), a non-repo dir reports the
   `git fetch` error; `pull --ff-only` on a diverged branch fails and is reported the same way. The
   code repo is synced too, so step 6's `fetch origin <base>` finds nothing new in the common case.
+- A target repo whose pre-push hook bans every non-fast-forward push (CPP `cpp-git-guard.sh`)
+  rejects the `--force-with-lease` of a rebased card branch. That push is best effort (WARN
+  `work: rebased branch push rejected`, 2026-12-11 WI-404723): the merge uses the local branch, so
+  only the remote card branch keeps its pre-rebase commits. Before the fix the whole merge failed
+  with "merge failed ... ต้องแก้ conflict เอง" though nothing conflicted.
+- Version bumps across parents of one batch do not conflict: each parent commits on top of the
+  previous one (`n+1`, then `n+2`), which a "+1 patch per commit" hook accepts; a squash would not
+  (why the sprint one-thread batch keeps one commit per parent, design work-sprint-one-thread D2b).
+- Recovering a card by hand (merged outside the bot): set the row `deploying` with `sha` AND
+  `note` = the full merge sha (what `arm_deploy` writes); see agent-lessons "Hand re-arm".
 
 ## Log lines (target `bot::work`)
 - INFO: `work: poll loop start`, `work: poll loop off`, `work: scheduled poll`, `work: poll start`,

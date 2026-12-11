@@ -1383,8 +1383,8 @@ this page is only for what bites every task. Append; correct a fact only with "(
 - Release incremental (`CARGO_PROFILE_RELEASE_INCREMENTAL=true`, set by install) cut a bot-only
   rebuild from ~4m37s to 43-111 s; one later run still took 199 s under load. A root config
   change rebuilds from `common` (~5 min) regardless.
-- `keep` children of a thread end when the bot restarts: relaunch the bot Chrome after each
-  install.
+- `keep` children of a thread end when the bot restarts: after each install send `!ge login`
+  (GW6; its Chrome breaks away from the bot job and survives later restarts).
 - Anvil `harness run` in a non-git cwd logs ERROR `write ledger: path not in a repo` per write
   (reaches the error webhook); harmless for scratch runs, not yet fixed.
 - Bot crate tests are one target `all`: a brief verify must be `cargo test -p bot --test all <filter>`
@@ -1396,3 +1396,22 @@ this page is only for what bites every task. Append; correct a fact only with "(
   the card still reaches Code Review on a green build, but `deploy_cancel` cannot find "its own
   build" and logs `work: deploy cancel skipped reason=no own build`, so the pipeline runs on
   (seen on WI 404723, build 202330). Prefer `!work deploy <id>` when the row already has a `sha`.
+
+## `!work` incidents and orchestrator lessons (2026-12-11)
+- An install from another thread swapped the exe 17 ms before a card's `git commit`: the busy
+  check counted only LLM turns, not the git/AzDO steps between them. Fix `b079eb4`: card, approval
+  and batch runs hold `common::busy::hold("work-card")`. Any multi-step job outside a turn needs a
+  busy hold, or the update swap can cut it.
+- Diagnose a card thread from the bot log: `grep channel=<thread id>` for the turn chain, then
+  `grep "work: "` around the last `turn done` for commit/push/merge lines; the Discord text
+  ("conflict") can mislead, the log line names the real step (here a pre-push hook).
+- OpenCode "This API key has expired" is the provider's text, not ours: a usage probe answering
+  200 minutes earlier does not prove the key will last. Since `8add008`/`1e74499` auth failures
+  are not retried, post one notice per provider and park `!work` cards as `waiting_key`.
+- A reviewer citing `test result: ok. 0 passed` (filter matched nothing, e.g. `cargo test -p
+  common llm` hits only the doc-test target) is no evidence: rerun with the right target
+  (`-p common --lib llm`).
+- A process-global side channel (static) between harness run and CLI output leaks across runs in
+  one process; carry the fact in the output type (`Output::Error.kind`) instead.
+- Widening an enum variant (`Output::Error { kind }`) touches every test file that builds it:
+  grep the variant across `src` and `tests` before briefing, and put all hits in `files.write`.
